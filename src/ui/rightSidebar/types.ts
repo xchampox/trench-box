@@ -10,6 +10,10 @@ export interface RightSidebarCallbacks {
   onOpenPasteModal: () => void;
   onLayoutResize?: () => void;
   onInspect3D?: (target: { kind: "terrain" | "marker"; id: string }) => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
 }
 
 export interface InheritedWarbandRuleEntry {

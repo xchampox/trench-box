@@ -420,6 +420,8 @@ export interface CanvasRenderContext {
   readonly domTerrainTooltipActive?: boolean;
   readonly movementContourCache?: MovementContourCache;
   readonly scoutGhosts?: ReadonlyMap<string, ScoutGhostPose>;
+  readonly highlightedPartnerUnitId?: string | null;
+  readonly highlightedPartnerAnchorUnitId?: string | null;
   getVisualUnitPose?(unitId: string, logicalPose: Point3D): VisualUnitPose;
   worldToScreen(wx: number, wy: number): Point2D;
   screenToWorld(sx: number, sy: number): Point2D;

@@ -149,6 +149,23 @@ export const SIDE_TOKEN_THEME: SideTokenTheme = {
   codeLabelFill: "#f7f3e8",
 };
 
+/**
+ * Rules-agnostic visual tokens for transient UI-hover partner locator rings,
+ * rim badges, and anchor->partner dashed tethers (`M8A.3`).
+ */
+export const PARTNER_LOCATOR_THEME = {
+  haloOuterGlow: "rgba(56, 189, 248, 0.24)",
+  obsidianBacking: "rgba(8, 10, 14, 0.88)",
+  outerRingStroke: "#38bdf8",
+  innerRingStroke: "#ffe07d",
+  tetherBacking: "rgba(8, 10, 14, 0.82)",
+  tetherStroke: "rgba(255, 224, 125, 0.92)",
+  tetherAccentStroke: "#38bdf8",
+  rimPillBg: "rgba(10, 22, 34, 0.95)",
+  rimPillBorder: "#38bdf8",
+  rimPillFg: "#e0f2fe",
+} as const;
+
 export const TERRAIN_MATERIAL_THEME = {
   sunkenTrench: {
     fill: "rgba(33, 25, 20, 0.8)",

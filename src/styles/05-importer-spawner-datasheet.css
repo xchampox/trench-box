@@ -993,14 +993,41 @@
   flex-shrink: 0;
 }
 
+.assist-toast-card.is-resolved-fail {
+  border-color: var(--status-bad-border);
+}
+
+.assist-toast-card.is-resolved-pass {
+  border-color: var(--status-ok-border);
+}
+
 .assist-hint-badge {
   font-size: 11.5px;
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 5px;
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(52, 211, 153, 0.5);
-  color: #a7f3d0;
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok-fg);
+}
+
+.assist-result-banner {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 5px;
+}
+
+.assist-result-banner.is-pass {
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok-fg);
+}
+
+.assist-result-banner.is-fail {
+  background: var(--status-bad-bg);
+  border: 1px solid var(--status-bad-border);
+  color: var(--status-bad-fg);
 }
 
 .assist-mod-row {

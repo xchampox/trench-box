@@ -1,3 +1,10 @@
+import {
+  DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+  measureVisiblePieceInspector3DRect,
+  resolveToastContainerPlacement,
+  type ToastContainerPlacementResult,
+} from "./bottomHudClearance";
+
 export type ToastTone = "info" | "success" | "warn" | "error";
 
 export const TOAST_RESOLUTION_DURATION_MS = 10_000;
@@ -87,6 +94,52 @@ export function getToastDurationMs(
   return TOAST_UI_TOGGLE_DURATION_MS;
 }
 
+/**
+ * Synchronizes `#toast-container` horizontal/vertical offset so bottom-left roll toasts
+ * shift cleanly clear of an open `#piece-inspector-3d` (never covering its `↺ Reset` controls).
+ */
+export function syncToastContainerPlacement(
+  toastContainerEl: HTMLElement,
+  stageEl?: HTMLElement | null
+): ToastContainerPlacementResult | null {
+  const stage = stageEl ?? toastContainerEl.parentElement;
+  if (!stage || typeof stage.getBoundingClientRect !== "function") {
+    return null;
+  }
+  const sr = stage.getBoundingClientRect();
+  if (!sr || !(sr.width > 20 && sr.height > 20)) return null;
+
+  const rawClearance =
+    typeof stage.style?.getPropertyValue === "function"
+      ? stage.style.getPropertyValue("--bottom-hud-clearance")
+      : "";
+  const parsedClearance = Number.parseFloat(rawClearance);
+  const bottomClearancePx =
+    Number.isFinite(parsedClearance) && parsedClearance > 0
+      ? parsedClearance
+      : DEFAULT_BOTTOM_HUD_CLEARANCE_PX;
+
+  const inspRect = measureVisiblePieceInspector3DRect(stage);
+  const placed = resolveToastContainerPlacement({
+    stageRect: {
+      left: sr.left,
+      top: sr.top,
+      width: sr.width,
+      height: sr.height,
+    },
+    bottomClearancePx,
+    pieceInspectorRect: inspRect,
+  });
+
+  if (toastContainerEl.style) {
+    toastContainerEl.style.left = `${placed.leftPx}px`;
+    toastContainerEl.style.bottom = placed.avoidedInspector
+      ? `${placed.bottomPx}px`
+      : "";
+  }
+  return placed;
+}
+
 export interface ManagedToastHandle {
   element: HTMLDivElement;
   durationMs: number;
@@ -168,6 +221,7 @@ export function mountHoverSafeToast(input: {
   item.setAttribute("title", "Hover to pause • Click to dismiss");
   item.textContent = input.message;
   input.container.appendChild(item);
+  syncToastContainerPlacement(input.container);
 
   let remainingMs = durationMs;
   let startedAt = now();

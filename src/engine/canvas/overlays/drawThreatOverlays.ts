@@ -741,18 +741,29 @@ export function drawDynamicFirstMovementRing(
   const boardWpx = state.board.width * rc.pxPerInch;
   const boardHpx = state.board.height * rc.pxPerInch;
   const sp = rc.worldToScreen(anchorPos.x, anchorPos.y);
-  const flatRadiusPx = spec.innerMoveRadiusInches * rc.pxPerInch;
+  const { rx, ry, isRound } = getBaseRadiiInches(profile.base);
+  // Outer base-rim visual radius (`M + R`), while pill labels always display true tabletop `M` (`M8A.4`).
+  const flatRxPx = (spec.innerMoveRadiusInches + rx) * rc.pxPerInch;
+  const flatRyPx = (spec.innerMoveRadiusInches + ry) * rc.pxPerInch;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(boardTopLeft.x, boardTopLeft.y, boardWpx, boardHpx);
   ctx.clip();
 
-  // 1. Subtle low-opacity dashed Euclidean reference circle at flat `remainingMove` when shrunk
+  // 1. Subtle low-opacity dashed Euclidean reference circle at flat `remainingMove + R` when shrunk
   if (!contour || contour.isShrunkFromFlat) {
     ctx.save();
+    ctx.translate(sp.x, sp.y);
+    if (!isRound) {
+      ctx.rotate((anchorRot * Math.PI) / 180);
+    }
     ctx.beginPath();
-    ctx.arc(sp.x, sp.y, flatRadiusPx, 0, Math.PI * 2);
+    if (isRound) {
+      ctx.arc(0, 0, flatRxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, flatRxPx, flatRyPx, 0, 0, Math.PI * 2);
+    }
     ctx.setLineDash([5, 5]);
     ctx.lineWidth = 1.15;
     ctx.strokeStyle = flatRefStroke;
@@ -761,7 +772,7 @@ export function drawDynamicFirstMovementRing(
     ctx.restore();
   }
 
-  // 2. Solid dynamic 2.5D reachable movement contour
+  // 2. Solid dynamic 2.5D reachable movement contour (outer base-rim envelope)
   if (contour && contour.loops.length > 0) {
     traceContourLoopsPath(rc, ctx, contour.loops);
     ctx.fillStyle = fill;
@@ -774,13 +785,23 @@ export function drawDynamicFirstMovementRing(
     ctx.stroke();
   } else {
     // Graceful fallback if contour produced zero loops
+    ctx.save();
+    ctx.translate(sp.x, sp.y);
+    if (!isRound) {
+      ctx.rotate((anchorRot * Math.PI) / 180);
+    }
     ctx.beginPath();
-    ctx.arc(sp.x, sp.y, flatRadiusPx, 0, Math.PI * 2);
+    if (isRound) {
+      ctx.arc(0, 0, flatRxPx, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, flatRxPx, flatRyPx, 0, 0, Math.PI * 2);
+    }
     ctx.fillStyle = fill;
     ctx.fill();
     ctx.lineWidth = 1.9;
     ctx.strokeStyle = stroke;
     ctx.stroke();
+    ctx.restore();
   }
   ctx.restore();
 
@@ -788,7 +809,7 @@ export function drawDynamicFirstMovementRing(
   if (spec.innerMoveLabel) {
     const labelSc = contour
       ? rc.worldToScreen(contour.topLabelAnchor.x, contour.topLabelAnchor.y)
-      : { x: sp.x, y: sp.y - flatRadiusPx };
+      : { x: sp.x, y: sp.y - flatRyPx };
     const tagX = Math.max(40, Math.min(rc.cssWidth - 40, labelSc.x));
     const tagY = Math.max(16, Math.min(rc.cssHeight - 16, labelSc.y));
     ctx.save();

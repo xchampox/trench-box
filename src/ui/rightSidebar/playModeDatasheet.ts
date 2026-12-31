@@ -1042,8 +1042,16 @@ export function buildUnitDatasheetParts(
     ? state.rosters[profile.side].profiles.find((p) => p.id === ftPartnerId)
     : undefined;
   const ftBadgeHtml = ftShortTag
-    ? `<span class="ds-ft-badge" title="Paired Fireteam${
-        ftPartnerProf ? ` with [${escapeHtml(ftPartnerProf.code)}] ${escapeHtml(ftPartnerProf.name)}` : ""
+    ? `<span class="ds-ft-badge"${
+        ftPartnerId
+          ? ` data-ft-partner-id="${escapeHtml(ftPartnerId)}" data-ft-anchor-id="${escapeHtml(
+              profile.id
+            )}" tabindex="0"`
+          : ""
+      } title="Paired Fireteam${
+        ftPartnerProf
+          ? ` with [${escapeHtml(ftPartnerProf.code)}] ${escapeHtml(ftPartnerProf.name)}`
+          : ""
       }">🔗 ${escapeHtml(ftShortTag)}${
         ftPartnerProf ? ` +[${escapeHtml(ftPartnerProf.code)}]` : ""
       }</span>`
@@ -2104,6 +2112,24 @@ export function buildUnitInspectorDOM(
   notesIn?.addEventListener("change", () => {
     store.updateUnitState(unitId, { notes: notesIn.value });
   });
+
+  inspectorBodyEl
+    .querySelectorAll<HTMLElement>(".ds-ft-badge[data-ft-partner-id]")
+    .forEach((badge) => {
+      const partnerId = badge.dataset.ftPartnerId ?? null;
+      const anchorId = badge.dataset.ftAnchorId ?? unitId;
+      if (!partnerId) return;
+      const enter = (): void => {
+        callbacks.onHoverPartnerUnit?.(partnerId, anchorId);
+      };
+      const leave = (): void => {
+        callbacks.onHoverPartnerUnit?.(null);
+      };
+      badge.addEventListener("pointerenter", enter);
+      badge.addEventListener("pointerleave", leave);
+      badge.addEventListener("focus", enter);
+      badge.addEventListener("blur", leave);
+    });
 
   // 1-Click Dice & Log Pre-Fill handlers (no auto-roll)
   inspectorBodyEl

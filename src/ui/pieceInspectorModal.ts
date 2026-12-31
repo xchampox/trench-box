@@ -16,6 +16,10 @@ import {
   makeDraggable,
   type DraggableController,
 } from "./draggable";
+import {
+  DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+  resolvePieceInspector3DInitialPlacement,
+} from "./bottomHudClearance";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -34,6 +38,7 @@ export interface PieceInspectorModalCallbacks {
   getScoutGhosts?: () => ReadonlyMap<string, ScoutGhostPose>;
   getActiveRays?: (compound: InspectableCompoundResult) => Inspector3DRaySpec[];
   isSuppressed?: () => boolean;
+  onLayoutChanged?: () => void;
 }
 
 const CANVAS_CSS_W = 372;
@@ -53,6 +58,7 @@ export class PieceInspectorModal {
   private cutawayBtn: HTMLButtonElement;
   private openingsBtn: HTMLButtonElement;
   private store: EngineStore;
+  private stageContainer: HTMLElement;
   private callbacks: PieceInspectorModalCallbacks;
   private draggable: DraggableController | null = null;
 
@@ -75,6 +81,7 @@ export class PieceInspectorModal {
     store: EngineStore,
     callbacks: PieceInspectorModalCallbacks = {}
   ) {
+    this.stageContainer = stageContainer;
     this.store = store;
     this.callbacks = callbacks;
 
@@ -129,6 +136,13 @@ export class PieceInspectorModal {
       this.draggable = makeDraggable(this.rootEl, ".pi3d-header", {
         boundsEl: stageContainer,
         paddingPx: 10,
+        onDragMove: () => {
+          this.callbacks.onLayoutChanged?.();
+        },
+        onReset: () => {
+          this.syncDefaultPlacement();
+          this.callbacks.onLayoutChanged?.();
+        },
       });
     }
 
@@ -149,6 +163,71 @@ export class PieceInspectorModal {
 
   getLastRayTraces(): readonly Inspector3DRayTraceResult[] {
     return this.lastRayTraces;
+  }
+
+  /**
+   * Aligns un-dragged `#piece-inspector-3d` cleanly above the live bottom HUD
+   * (`--bottom-hud-clearance` + `>= 12px` margin, clamped `top >= 56px`).
+   */
+  syncDefaultPlacement(): void {
+    if (!this.isOpen()) return;
+    if (this.draggable?.isCustomPositioned()) {
+      this.draggable.clampIntoBounds();
+      return;
+    }
+    const stageRect =
+      typeof this.stageContainer.getBoundingClientRect === "function"
+        ? this.stageContainer.getBoundingClientRect()
+        : null;
+    if (!stageRect || !(stageRect.width > 20 && stageRect.height > 20)) return;
+
+    const rawClearance =
+      typeof this.stageContainer.style?.getPropertyValue === "function"
+        ? this.stageContainer.style.getPropertyValue("--bottom-hud-clearance")
+        : "";
+    const parsedClearance = Number.parseFloat(rawClearance);
+    let bottomHudClearancePx =
+      Number.isFinite(parsedClearance) && parsedClearance > 0
+        ? parsedClearance
+        : DEFAULT_BOTTOM_HUD_CLEARANCE_PX;
+
+    const bottomHudEl =
+      typeof this.stageContainer.querySelector === "function"
+        ? this.stageContainer.querySelector<HTMLElement>("#bottom-center-hud")
+        : null;
+    if (
+      bottomHudEl &&
+      !bottomHudEl.classList?.contains("hidden") &&
+      typeof bottomHudEl.getBoundingClientRect === "function"
+    ) {
+      const br = bottomHudEl.getBoundingClientRect();
+      if (br && br.height > 1 && stageRect.bottom >= br.top) {
+        bottomHudClearancePx = Math.max(
+          bottomHudClearancePx,
+          Math.ceil(Math.max(br.height, stageRect.bottom - br.top) + 12)
+        );
+      }
+    }
+
+    const panelRect =
+      typeof this.rootEl.getBoundingClientRect === "function"
+        ? this.rootEl.getBoundingClientRect()
+        : null;
+    const placed = resolvePieceInspector3DInitialPlacement({
+      stageRect: {
+        left: stageRect.left,
+        top: stageRect.top,
+        width: stageRect.width,
+        height: stageRect.height,
+      },
+      bottomHudClearancePx,
+      panelWidthPx: panelRect?.width,
+      panelHeightPx: panelRect?.height,
+    });
+    this.rootEl.style.left = `${placed.leftPx}px`;
+    this.rootEl.style.top = `${placed.topPx}px`;
+    this.rootEl.style.bottom = "auto";
+    this.rootEl.style.right = "auto";
   }
 
   open(target: PieceInspectorTarget): boolean {
@@ -174,7 +253,8 @@ export class PieceInspectorModal {
     this.rootEl.classList.remove("hidden");
     this.rootEl.setAttribute("aria-hidden", "false");
     this.refresh();
-    this.draggable?.clampIntoBounds();
+    this.syncDefaultPlacement();
+    this.callbacks.onLayoutChanged?.();
     return true;
   }
 
@@ -187,6 +267,7 @@ export class PieceInspectorModal {
     this.lastRayTraces = [];
     this.rootEl.classList.add("hidden");
     this.rootEl.setAttribute("aria-hidden", "true");
+    this.callbacks.onLayoutChanged?.();
     return true;
   }
 
@@ -195,6 +276,7 @@ export class PieceInspectorModal {
       if (!this.rootEl.classList.contains("hidden")) {
         this.rootEl.classList.add("hidden");
         this.rootEl.setAttribute("aria-hidden", "true");
+        this.callbacks.onLayoutChanged?.();
       }
       return;
     }
@@ -202,6 +284,8 @@ export class PieceInspectorModal {
       this.rootEl.classList.remove("hidden");
       this.rootEl.setAttribute("aria-hidden", "false");
       this.refresh();
+      this.syncDefaultPlacement();
+      this.callbacks.onLayoutChanged?.();
     }
   }
 

@@ -223,6 +223,8 @@ export interface CombatLogTargetSummary {
     fallOutcomeLabel: string;
     immuneToFallInjury?: boolean;
   };
+  /** Concise forced-displacement telemetry for combat logs & toasts (e.g. `Pushed 1.2" (stopped by terrain)`). */
+  forcedMoveTelemetry?: string;
   notes: string[];
 }
 

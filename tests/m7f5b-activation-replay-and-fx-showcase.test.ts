@@ -463,7 +463,7 @@ describe("Milestone M7F.5b — Zero-MatchState Activation Replay, Deterministic 
       );
     }
 
-    // Station 3: Light of Samael pushes [YT1] up +3.0" open_slope ramp & off back drop
+    // Station 3: Light of Samael slams [YT1] flush into the +3.0" Ramped Earthwork Bastion South face (blocking ΔZ > +1.0" ladder/wall knockback)
     {
       const step = bench.tourSteps[2];
       const st = prepareBenchStateForTourStep({
@@ -486,8 +486,22 @@ describe("Milestone M7F.5b — Zero-MatchState Activation Replay, Deterministic 
       assert.equal(r1.ok, true);
       const afterTgt = r1.state.units[tgtId];
       assert.ok(
-        afterTgt && !afterTgt.flags.includes("ooa") && afterTgt.y >= 20.8 && afterTgt.z === 0,
-        `Station 3 Light of Samael must sweep [YT1] over ramp & off back edge (got y=${afterTgt?.y}, z=${afterTgt?.z})`
+        afterTgt &&
+          !afterTgt.flags.includes("ooa") &&
+          afterTgt.y > 15.5 &&
+          afterTgt.y <= 16.35 &&
+          afterTgt.z === 0,
+        `Station 3 Light of Samael must slam [YT1] flush against the +3.0" bastion face (got y=${afterTgt?.y}, z=${afterTgt?.z})`
+      );
+      assert.equal(
+        /NO_ROLL/.test(r1.toastMessage ?? ""),
+        false,
+        `Station 3 toast must not leak raw NO_ROLL enum (got "${r1.toastMessage}")`
+      );
+      assert.match(
+        r1.toastMessage ?? "",
+        /Pushed .*stopped by terrain/i,
+        `Station 3 toast must include forced-move stop telemetry (got "${r1.toastMessage}")`
       );
     }
 

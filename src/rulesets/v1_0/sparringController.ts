@@ -1089,19 +1089,101 @@ function extractPacketActorUnitId(
   return null;
 }
 
-function formatInjuryOutcomeBadge(rawOutcome: string): string {
+function humanizeRawOutcomeEnum(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned) return "Resolved";
+  if (/^[A-Z0-9]+(?:_[A-Z0-9]+)+$/.test(cleaned)) {
+    return cleaned
+      .split("_")
+      .map((part) =>
+        part.length > 0 ? part[0].toUpperCase() + part.slice(1).toLowerCase() : ""
+      )
+      .join(" ");
+  }
+  return cleaned;
+}
+
+function extractMarkerDeltaHint(
+  kind: "blood" | "infection" | "sin",
+  ctx?: {
+    bloodPlaced?: number;
+    sinGainedByAttacker?: number;
+    outcomeLabel?: string;
+    notes?: readonly string[];
+  }
+): number {
+  if (kind === "blood" && typeof ctx?.bloodPlaced === "number" && ctx.bloodPlaced > 0) {
+    return Math.round(ctx.bloodPlaced);
+  }
+  if (
+    kind === "sin" &&
+    typeof ctx?.sinGainedByAttacker === "number" &&
+    ctx.sinGainedByAttacker > 0
+  ) {
+    return Math.round(ctx.sinGainedByAttacker);
+  }
+  const haystack = [ctx?.outcomeLabel ?? "", ...(ctx?.notes ?? [])].join(" ");
+  const re =
+    kind === "blood"
+      ? /\+(\d+)\s*blood\b/i
+      : kind === "infection"
+      ? /\+(\d+)\s*infect(?:ion)?\b/i
+      : /\+(\d+)\s*sin\b/i;
+  const m = haystack.match(re);
+  if (m) {
+    const parsed = Number.parseInt(m[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 1;
+}
+
+export function formatInjuryOutcomeBadge(
+  rawOutcome: string,
+  ctx?: {
+    bloodPlaced?: number;
+    sinGainedByAttacker?: number;
+    outcomeLabel?: string;
+    notes?: readonly string[];
+  }
+): string {
   switch (rawOutcome.trim().toUpperCase()) {
     case "OUT_OF_ACTION":
       return "☠ OoA";
     case "DOWN":
+    case "TAKEN_DOWN":
       return "↓ Down";
     case "MINOR":
     case "MINOR_HIT":
       return "🩸 Minor";
     case "NO_EFFECT":
       return "🛡 No Effect";
+    case "BLOOD_ONLY": {
+      const n = extractMarkerDeltaHint("blood", ctx);
+      return `🩸 +${n} Blood`;
+    }
+    case "INFECTION_ONLY": {
+      const n = extractMarkerDeltaHint("infection", ctx);
+      return `☣ +${n} Infection`;
+    }
+    case "SIN_ONLY": {
+      const n = extractMarkerDeltaHint("sin", ctx);
+      return `😈 +${n} Sin`;
+    }
+    case "NO_ROLL":
+      return "Auto (No Roll)";
+    case "AUTO_HIT":
+    case "AUTO_SUCCESS":
+      return "Auto-Hit";
+    case "CRITICAL":
+      return "Crit";
+    case "SUCCESS":
+      return "Hit";
+    case "FAIL":
+      return "Miss";
+    case "FUMBLE":
+      return "Fumble";
     default:
-      return rawOutcome;
+      return humanizeRawOutcomeEnum(rawOutcome);
   }
 }
 
@@ -1192,7 +1274,10 @@ export function formatBotActivationStepLabel(
       if (isAutoHitOrNoActionRoll) {
         const primaryTarget = latestEntry?.targets?.[0] ?? null;
         if (primaryTarget) {
-          const injOutcomeTag = formatInjuryOutcomeBadge(primaryTarget.outcome);
+          const injOutcomeTag = formatInjuryOutcomeBadge(
+            primaryTarget.outcome,
+            primaryTarget
+          );
           const injTotal =
             typeof primaryTarget.injuryTotal === "number"
               ? primaryTarget.injuryTotal
@@ -1235,10 +1320,11 @@ export function formatBotActivationStepLabel(
           actionRoll.diceMod !== 0
             ? ` (${formatSignedInt(actionRoll.diceMod)}D)`
             : "";
-        const targetOutcome = latestEntry?.targets?.[0]?.outcome;
+        const primaryTarget = latestEntry?.targets?.[0] ?? null;
+        const targetOutcome = primaryTarget?.outcome;
         const targetSuffix =
           outcomeWord !== "Miss" && targetOutcome
-            ? ` (${formatInjuryOutcomeBadge(targetOutcome)})`
+            ? ` (${formatInjuryOutcomeBadge(targetOutcome, primaryTarget ?? undefined)})`
             : "";
         return `${verb} ${weaponName} → ${outcomeWord} ${actionRoll.total}${modSuffix}${targetSuffix}`;
       }
@@ -1248,8 +1334,10 @@ export function formatBotActivationStepLabel(
       return "Cast Left-Hand Path";
     case "cast_slavemaster":
       return `Slavemaster (${packet.command})`;
-    case "unit_special_action":
-      return rawSummary.replace(/^\[[^\]]+\]\s*/, "").trim() || packet.actionId;
+    case "unit_special_action": {
+      const cleaned = rawSummary.replace(/^\[[^\]]+\]\s*/, "").trim();
+      return cleaned || humanizeRawOutcomeEnum(packet.actionId.toUpperCase());
+    }
     case "arm_taedium_operandi":
       return "Armed Taedium";
     case "break_vessel":

@@ -46,6 +46,11 @@ export {
   buildAffectedTargetInjuryPreviews,
 } from "./combat/previewAndOdds";
 export {
+  type RulesetForcedDisplacementInput,
+  type RulesetForcedDisplacementResult,
+  resolveRulesetForcedDisplacement,
+} from "./combat/forcedDisplacement";
+export {
   type PreComputedCombatHitSlot,
   type PreComputedCombatStep1,
   type PerTargetInjuryDecision,

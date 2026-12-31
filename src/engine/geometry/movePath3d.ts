@@ -16,9 +16,11 @@ import {
   FLUSH_CONTACT_MARGIN_IN,
   areBaseAndPolygonOverlapping2D,
   pointInPolygon,
+  polygonCentroid,
   distanceToSegment,
   distanceToPolygonEdges,
   roundCoord,
+  signedPolygonArea2,
   collectSegmentEdgeParamTs,
 } from "./primitives";
 import {
@@ -2696,3 +2698,283 @@ export function evaluateMovePath3D(
 /* ============================================================================
  * 2.5D Vertical Line-of-Sight Raycasting
  * ========================================================================== */
+
+/* ============================================================================
+ * Rules-Agnostic 2.5D Sloped Ramp (`open_slope`) Gradient & Elevation Helpers
+ * ========================================================================== */
+
+export interface SlopedRampGradient {
+  lowZ: number;
+  highZ: number;
+  upslope: Point2D;
+  centroid: Point2D;
+  minProj: number;
+  maxProj: number;
+  span: number;
+  crestPieceId: string | null;
+  crestEdgeIndex: number;
+}
+
+/**
+ * Rules-agnostic detector for gradual walkable `open_slope` / ramp pieces.
+ * Strictly excludes ladders, stairs, non-standable barriers, impassable blocks, and smoke.
+ */
+export function isSlopedRampPiece(
+  piece: TerrainPiece | null | undefined,
+  slopeTags: readonly string[] = ["slope", "ramp"]
+): boolean {
+  if (!piece || piece.points.length < 3) return false;
+  if (
+    piece.partRole === "ladder" ||
+    piece.tags.includes("ladder") ||
+    piece.tags.includes("stairs") ||
+    piece.tags.includes("smoke") ||
+    piece.tags.includes("impassable") ||
+    piece.tags.includes("non_standable") ||
+    isNonStandableBarrierPiece(piece)
+  ) {
+    return false;
+  }
+  return (
+    piece.tags.includes("rear_approach") ||
+    piece.presetId === "ramp" ||
+    piece.tags.some((t) => slopeTags.includes(t))
+  );
+}
+
+function areRampPolygonsAdjacent(
+  ptsA: Point2D[],
+  ptsB: Point2D[],
+  tol = 0.35
+): boolean {
+  if (ptsA.length < 3 || ptsB.length < 3) return false;
+  for (const pt of ptsA) {
+    if (pointInPolygon(pt, ptsB) || distanceToPolygonEdges(pt, ptsB) <= tol) {
+      return true;
+    }
+  }
+  for (const pt of ptsB) {
+    if (pointInPolygon(pt, ptsA) || distanceToPolygonEdges(pt, ptsA) <= tol) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the exact 2.5D linear elevation gradient (`lowZ -> highZ` along unit `upslope`)
+ * for a walkable sloped ramp piece docked to an elevated deck or spanning two elevations.
+ * Shared by straight-line displacement sweeps (`matchLoop.ts`) and 3D wedge extrusion (`pieceInspector3d.ts`).
+ */
+export function resolveSlopedRampGradient(
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[],
+  impassableTag = "impassable"
+): SlopedRampGradient | null {
+  const pts = piece.points;
+  const n = pts.length;
+  if (n < 3) return null;
+
+  const rampCentroid = polygonCentroid(pts);
+  const polyArea = (p: readonly Point2D[]): number =>
+    Math.abs(signedPolygonArea2(p)) * 0.5;
+
+  const findBestCrest = (sameCompoundOnly: boolean): TerrainPiece | null => {
+    let best: TerrainPiece | null = null;
+    let bestArea = -1;
+    for (const other of allTerrain) {
+      if (other.id === piece.id || other.points.length < 3) continue;
+      if (
+        other.tags.includes("smoke") ||
+        other.tags.includes(impassableTag) ||
+        isNonStandableBarrierPiece(other)
+      ) {
+        continue;
+      }
+      if (other.partRole === "ladder" || other.tags.includes("ladder")) continue;
+      if (sameCompoundOnly) {
+        if (!piece.compoundId || other.compoundId !== piece.compoundId) continue;
+      } else if (isSlopedRampPiece(other)) {
+        continue;
+      }
+      if (other.floorZ < Math.max(0.25, piece.floorZ - 0.15)) continue;
+      if (!areRampPolygonsAdjacent(pts, other.points, 0.35)) continue;
+
+      const area = polyArea(other.points);
+      if (!best) {
+        best = other;
+        bestArea = area;
+        continue;
+      }
+      const dz = other.floorZ - best.floorZ;
+      if (dz > 1e-4 || (Math.abs(dz) <= 1e-4 && area > bestArea + 1e-4)) {
+        best = other;
+        bestArea = area;
+      }
+    }
+    return best;
+  };
+
+  const crestPiece = findBestCrest(true) ?? findBestCrest(false);
+
+  let upslope: Point2D = { x: 0, y: 1 };
+  let crestEdgeIndex = -1;
+
+  if (crestPiece) {
+    const crestCentroid = polygonCentroid(crestPiece.points);
+    const toCrestX = crestCentroid.x - rampCentroid.x;
+    const toCrestY = crestCentroid.y - rampCentroid.y;
+    const toCrestLen = Math.hypot(toCrestX, toCrestY);
+
+    let bestDist = Number.POSITIVE_INFINITY;
+    let bestScore = -1;
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const ex = b.x - a.x;
+      const ey = b.y - a.y;
+      const eLen = Math.hypot(ex, ey);
+      if (eLen <= 1e-5) continue;
+
+      const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      const dist = pointInPolygon(mid, crestPiece.points)
+        ? 0
+        : distanceToPolygonEdges(mid, crestPiece.points);
+
+      let nx = -ey / eLen;
+      let ny = ex / eLen;
+      let dotCrest = nx * toCrestX + ny * toCrestY;
+      if (dotCrest < 0) {
+        nx = -nx;
+        ny = -ny;
+        dotCrest = -dotCrest;
+      } else if (Math.abs(dotCrest) <= 1e-9) {
+        const toMidX = mid.x - rampCentroid.x;
+        const toMidY = mid.y - rampCentroid.y;
+        if (nx * toMidX + ny * toMidY < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+      }
+      const align = toCrestLen > 1e-5 ? Math.max(0.05, dotCrest / toCrestLen) : 1;
+      const score = eLen * align;
+      if (
+        dist < bestDist - 1e-3 ||
+        (Math.abs(dist - bestDist) <= 1e-3 && score > bestScore)
+      ) {
+        bestDist = dist;
+        bestScore = score;
+        upslope = { x: nx, y: ny };
+        crestEdgeIndex = i;
+      }
+    }
+  } else {
+    let longestLen = 0;
+    let bestA = pts[0];
+    let bestB = pts[1 % n];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % n];
+      const eLen = distance2D(a, b);
+      if (eLen > longestLen) {
+        longestLen = eLen;
+        bestA = a;
+        bestB = b;
+      }
+    }
+    if (longestLen > 1e-5) {
+      let nx = -(bestB.y - bestA.y) / longestLen;
+      let ny = (bestB.x - bestA.x) / longestLen;
+      if (ny < -1e-4 || (Math.abs(ny) <= 1e-4 && nx < 0)) {
+        nx = -nx;
+        ny = -ny;
+      }
+      upslope = { x: nx, y: ny };
+    }
+  }
+
+  let minProj = Number.POSITIVE_INFINITY;
+  let maxProj = Number.NEGATIVE_INFINITY;
+  for (const pt of pts) {
+    const p = (pt.x - rampCentroid.x) * upslope.x + (pt.y - rampCentroid.y) * upslope.y;
+    if (p < minProj) minProj = p;
+    if (p > maxProj) maxProj = p;
+  }
+  const span = Math.max(1e-4, maxProj - minProj);
+
+  const highZ = crestPiece
+    ? roundCoord(Math.max(crestPiece.floorZ, piece.floorZ))
+    : roundCoord(Math.max(piece.floorZ, piece.blockingZ));
+
+  let toeSumX = 0;
+  let toeSumY = 0;
+  let toeCount = 0;
+  for (const pt of pts) {
+    const p = (pt.x - rampCentroid.x) * upslope.x + (pt.y - rampCentroid.y) * upslope.y;
+    if (p <= minProj + span * 0.2) {
+      toeSumX += pt.x;
+      toeSumY += pt.y;
+      toeCount += 1;
+    }
+  }
+  const toeAnchor: Point2D =
+    toeCount > 0
+      ? { x: toeSumX / toeCount, y: toeSumY / toeCount }
+      : {
+          x: rampCentroid.x + upslope.x * minProj,
+          y: rampCentroid.y + upslope.y * minProj,
+        };
+  const toeProbe: Point2D = {
+    x: toeAnchor.x - upslope.x * 0.18,
+    y: toeAnchor.y - upslope.y * 0.18,
+  };
+  const terrainWithoutSelf = allTerrain.filter((p) => p.id !== piece.id);
+  const toeGroundZ = roundCoord(
+    getTerrainFloorAtPoint(toeProbe, terrainWithoutSelf, impassableTag)
+  );
+
+  let lowZ: number;
+  if (toeGroundZ < highZ - 0.15) {
+    lowZ = toeGroundZ;
+  } else if (piece.floorZ < highZ - 0.15) {
+    lowZ = roundCoord(piece.floorZ);
+  } else {
+    lowZ = Math.min(0, highZ);
+  }
+
+  return {
+    lowZ: roundCoord(lowZ),
+    highZ: roundCoord(highZ),
+    upslope,
+    centroid: rampCentroid,
+    minProj,
+    maxProj,
+    span,
+    crestPieceId: crestPiece?.id ?? null,
+    crestEdgeIndex,
+  };
+}
+
+/**
+ * Evaluates exact linear surface elevation `Z(pt)` on a sloped ramp piece using `resolveSlopedRampGradient`.
+ */
+export function sampleSlopedRampElevationAtPoint(
+  pt: Point2D,
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[],
+  gradOverride?: SlopedRampGradient | null,
+  impassableTag = "impassable"
+): number {
+  const grad =
+    gradOverride !== undefined
+      ? gradOverride
+      : resolveSlopedRampGradient(piece, allTerrain, impassableTag);
+  if (!grad || grad.highZ <= grad.lowZ + 1e-4) {
+    return roundCoord(piece.floorZ);
+  }
+  const proj =
+    (pt.x - grad.centroid.x) * grad.upslope.x +
+    (pt.y - grad.centroid.y) * grad.upslope.y;
+  const t = Math.max(0, Math.min(1, (proj - grad.minProj) / grad.span));
+  return roundCoord(grad.lowZ + (grad.highZ - grad.lowZ) * t);
+}

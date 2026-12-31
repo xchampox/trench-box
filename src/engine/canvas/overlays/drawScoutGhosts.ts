@@ -19,7 +19,10 @@ import {
   registerFrameOverlayPillRect,
   type ScreenRect,
 } from "../labelDecollision";
-import { computeSightlineMidpointPillPlacement } from "./drawDragAndSightlineOverlays";
+import {
+  computeFrontRimTravelSpoke,
+  computeSightlineMidpointPillPlacement,
+} from "./drawDragAndSightlineOverlays";
 
 function drawArrowhead(
   ctx: CanvasRenderingContext2D,
@@ -160,7 +163,6 @@ export function drawScoutGhostsOverlay(
     const sidePalette =
       prof.side === "south" ? SCOUT_GHOST_THEME.south : SCOUT_GHOST_THEME.north;
     const sFrom = rc.worldToScreen(realU.x, realU.y);
-    const sTo = rc.worldToScreen(g.pose.x, g.pose.y);
     const { rx, ry } = getBaseRadiiInches(prof.base);
     const rxPx = Math.max(6, rx * rc.pxPerInch);
     const ryPx = Math.max(6, ry * rc.pxPerInch);
@@ -178,11 +180,19 @@ export function drawScoutGhostsOverlay(
     ctx.setLineDash([]);
     ctx.restore();
 
-    // Dashed tether line
+    // Dashed front-rim-to-front-rim tether line (`M8A.4`)
+    const rimSpoke = computeFrontRimTravelSpoke(
+      { x: realU.x, y: realU.y },
+      { x: g.pose.x, y: g.pose.y },
+      prof.base,
+      g.pose.rot
+    );
+    const sSpokeFrom = rc.worldToScreen(rimSpoke.from.x, rimSpoke.from.y);
+    const sSpokeTo = rc.worldToScreen(rimSpoke.to.x, rimSpoke.to.y);
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(sFrom.x, sFrom.y);
-    ctx.lineTo(sTo.x, sTo.y);
+    ctx.moveTo(sSpokeFrom.x, sSpokeFrom.y);
+    ctx.lineTo(sSpokeTo.x, sSpokeTo.y);
     ctx.setLineDash([5, 4]);
     ctx.strokeStyle = sidePalette.tetherStroke;
     ctx.lineWidth = g.isFocused ? 1.8 : 1.3;

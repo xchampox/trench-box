@@ -43,11 +43,17 @@ import {
   executeV1SheerClimb,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
+  isSideAiControlled,
   resolveSideController,
   sinAllocationMapToDeductions,
   unitHasMountaineerKit,
   type EvaluatedUnitStuntModifiers,
 } from "../rulesets/v1_0";
+import { getAwaitingSide } from "../engine/matchLoop";
+import {
+  getEffectiveFxSpeedMode,
+  type FxSpeedMode,
+} from "./fxSpeed";
 import {
   computeDarkStepperBoundsState,
   stepDarkStepperValue,
@@ -301,6 +307,65 @@ type AssistPromptItem =
 export interface AssistToastCallbacks {
   onToast: (message: string, tone?: ToastTone) => void;
   onStuntResolved?: () => void;
+  getAutoCloseDelayMs?: () => number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  nowMs?: () => number;
+}
+
+export const STUNT_AUTO_CLOSE_BASE_MS = 2200;
+
+/**
+ * Pure post-roll auto-close delay scaled by `fxSpeed.ts`:
+ * - `"1x"` -> `2200ms`
+ * - `"2x"` -> `1100ms`
+ * - `"instant"` (including default headless Node tests) -> `0ms` (unscheduled; dismisses on next action)
+ */
+export function computeStuntAutoCloseDelayMs(mode?: FxSpeedMode): number {
+  const effective = mode ?? getEffectiveFxSpeedMode();
+  switch (effective) {
+    case "1x":
+      return STUNT_AUTO_CLOSE_BASE_MS;
+    case "2x":
+      return Math.round(STUNT_AUTO_CLOSE_BASE_MS * 0.5);
+    case "instant":
+      return 0;
+  }
+}
+
+/**
+ * Pure semantic classifier for resolved stunt result banners:
+ * returns `true` for any failed Risky roll, fall/Down/OoA outcome, or early Activation end
+ * so failed stunts always style with `--status-bad-*` and never green success styling.
+ */
+export function isStuntOutcomeFailure(
+  outcome: ResolvedStuntOutcome
+): boolean {
+  if (!outcome.passed || outcome.endsActivation) return true;
+  if (
+    outcome.addFlags.includes("down") ||
+    outcome.addFlags.includes("ooa")
+  ) {
+    return true;
+  }
+  if (
+    outcome.rollLogEntries.some(
+      (r) =>
+        r.outcome === "FAIL" ||
+        r.outcome === "DOWN" ||
+        r.outcome === "OUT_OF_ACTION"
+    )
+  ) {
+    return true;
+  }
+  if (
+    outcome.injuryResult &&
+    (outcome.injuryResult.finalOutcome === "DOWN" ||
+      outcome.injuryResult.finalOutcome === "OUT_OF_ACTION")
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function escapeHtml(raw: string): string {
@@ -366,6 +431,19 @@ export class AssistToast {
   private physicalInjuryCsv = "";
   private resolvedOutcome: ResolvedStuntOutcome | null = null;
 
+  // Post-roll auto-close & context-transition guard state
+  private autoCloseTimer: unknown = null;
+  private autoCloseRemainingMs = 0;
+  private autoCloseStartedAtMs = 0;
+  private pointerLeftSinceResolved = false;
+  private autoClosePausedByHover = false;
+  private suppressStoreAutoDismiss = false;
+  private resolvedBaseline: {
+    selectionKey: string;
+    activeUnitId: string | null;
+    matchSeed: number | null;
+  } | null = null;
+
   constructor(
     canvasStageContainer: HTMLElement,
     store: EngineStore,
@@ -384,6 +462,33 @@ export class AssistToast {
 
     this.rootEl.addEventListener("pointerdown", (e) => e.stopPropagation());
     this.rootEl.addEventListener("wheel", (e) => e.stopPropagation());
+    this.rootEl.addEventListener("pointerleave", () => {
+      if (this.resolvedOutcome === null) return;
+      this.pointerLeftSinceResolved = true;
+      if (this.autoClosePausedByHover) {
+        this.autoClosePausedByHover = false;
+        if (this.autoCloseRemainingMs > 0) {
+          this.scheduleAutoCloseTimer(Math.max(250, this.autoCloseRemainingMs));
+        }
+      }
+    });
+    this.rootEl.addEventListener("pointerenter", () => {
+      // Only pause countdown if pointer previously left the card after resolution and re-entered to inspect
+      if (
+        this.resolvedOutcome === null ||
+        !this.pointerLeftSinceResolved ||
+        this.autoCloseTimer === null
+      ) {
+        return;
+      }
+      const elapsed = Math.max(0, this.nowMs() - this.autoCloseStartedAtMs);
+      this.autoCloseRemainingMs = Math.max(
+        250,
+        this.autoCloseRemainingMs - elapsed
+      );
+      this.clearAutoCloseTimer();
+      this.autoClosePausedByHover = true;
+    });
 
     this.dragCtrl = makeDraggable(this.rootEl, ".assist-head", {
       boundsEl: this.container,
@@ -407,8 +512,116 @@ export class AssistToast {
         !this.store.findUnitProfile(active.unitId)
       ) {
         this.dismiss();
+        return;
+      }
+
+      // Context-transition auto-dismiss for RESOLVED stunt cards only
+      if (
+        this.resolvedOutcome !== null &&
+        !this.suppressStoreAutoDismiss &&
+        this.resolvedBaseline
+      ) {
+        const changeKind = this.store.getLastChangeKind();
+        if (
+          changeKind === "clear" ||
+          changeKind === "undo" ||
+          changeKind === "redo" ||
+          changeKind === "import" ||
+          changeKind === "init"
+        ) {
+          this.dismiss();
+          return;
+        }
+        const curSeed = state.matchConfig?.seed ?? null;
+        if (curSeed !== this.resolvedBaseline.matchSeed) {
+          this.dismiss();
+          return;
+        }
+        const sel = this.store.getSelection();
+        const nextSelKey = sel ? `${sel.kind}:${sel.id}` : "none";
+        if (nextSelKey !== this.resolvedBaseline.selectionKey) {
+          const awaitingSide = getAwaitingSide(state, this.store.getRuleset());
+          const botClearedSelection = Boolean(
+            sel === null &&
+              awaitingSide &&
+              isSideAiControlled(state, awaitingSide)
+          );
+          if (!botClearedSelection) {
+            this.dismiss();
+            return;
+          }
+        }
+        const nextActiveId = state.activeActivation?.unitId ?? null;
+        if (
+          nextActiveId &&
+          nextActiveId !== this.resolvedBaseline.activeUnitId
+        ) {
+          const nextProf = this.store.findUnitProfile(nextActiveId);
+          const nextIsBot = Boolean(
+            nextProf && isSideAiControlled(state, nextProf.side)
+          );
+          if (!nextIsBot) {
+            this.dismiss();
+            return;
+          }
+        }
       }
     });
+  }
+
+  private nowMs(): number {
+    return this.callbacks.nowMs ? this.callbacks.nowMs() : Date.now();
+  }
+
+  private clearAutoCloseTimer(): void {
+    if (this.autoCloseTimer === null) return;
+    const handle = this.autoCloseTimer;
+    this.autoCloseTimer = null;
+    if (this.callbacks.clearTimer) {
+      this.callbacks.clearTimer(handle);
+    } else if (
+      typeof window !== "undefined" &&
+      typeof window.clearTimeout === "function"
+    ) {
+      window.clearTimeout(handle as number);
+    } else {
+      clearTimeout(handle as ReturnType<typeof setTimeout>);
+    }
+  }
+
+  private scheduleAutoCloseTimer(delayMs: number): void {
+    this.clearAutoCloseTimer();
+    const safeMs =
+      Number.isFinite(delayMs) && delayMs > 0 ? Math.round(delayMs) : 0;
+    this.autoCloseRemainingMs = safeMs;
+    if (safeMs <= 0) return;
+
+    this.autoCloseStartedAtMs = this.nowMs();
+    const onExpire = (): void => {
+      this.autoCloseTimer = null;
+      this.autoCloseRemainingMs = 0;
+      this.autoClosePausedByHover = false;
+      if (!this.isOpen() || this.resolvedOutcome === null) return;
+      const stopQueue = this.didOutcomeStopMovement(this.resolvedOutcome);
+      this.advanceOrDismiss(stopQueue);
+    };
+
+    if (this.callbacks.setTimer) {
+      this.autoCloseTimer = this.callbacks.setTimer(onExpire, safeMs);
+    } else {
+      const handle =
+        typeof window !== "undefined" && typeof window.setTimeout === "function"
+          ? window.setTimeout(onExpire, safeMs)
+          : setTimeout(onExpire, safeMs);
+      if (
+        handle &&
+        typeof handle === "object" &&
+        typeof (handle as { unref?: () => void }).unref === "function"
+      ) {
+        (handle as { unref: () => void }).unref();
+      }
+      this.autoCloseTimer = handle;
+    }
   }
 
   isOpen(): boolean {
@@ -417,6 +630,24 @@ export class AssistToast {
 
   hasPendingUnresolvedPrompt(): boolean {
     return this.isOpen() && this.resolvedOutcome === null;
+  }
+
+  isAutoCloseTimerActive(): boolean {
+    return this.autoCloseTimer !== null;
+  }
+
+  isAutoClosePausedByHover(): boolean {
+    return this.autoClosePausedByHover;
+  }
+
+  /**
+   * Dismisses the card immediately ONLY if the stunt has already resolved (`Done` state);
+   * never dismisses an unresolved pre-roll stunt prompt.
+   */
+  dismissIfResolved(): boolean {
+    if (!this.isOpen() || this.resolvedOutcome === null) return false;
+    this.dismiss();
+    return true;
   }
 
   /**
@@ -441,9 +672,15 @@ export class AssistToast {
   }
 
   dismiss(): void {
+    this.clearAutoCloseTimer();
     this.queue = [];
     this.currentIdx = 0;
     this.resolvedOutcome = null;
+    this.resolvedBaseline = null;
+    this.pointerLeftSinceResolved = false;
+    this.autoClosePausedByHover = false;
+    this.autoCloseRemainingMs = 0;
+    this.rootEl.classList.remove("is-resolved-fail", "is-resolved-pass");
     this.rootEl.classList.add("hidden");
     this.rootEl.innerHTML = "";
   }
@@ -637,7 +874,13 @@ export class AssistToast {
   }
 
   private initPromptState(): void {
+    this.clearAutoCloseTimer();
     this.resolvedOutcome = null;
+    this.resolvedBaseline = null;
+    this.pointerLeftSinceResolved = false;
+    this.autoClosePausedByHover = false;
+    this.autoCloseRemainingMs = 0;
+    this.rootEl.classList.remove("is-resolved-fail", "is-resolved-pass");
     this.manualActionModDelta = 0;
     this.manualInjuryModDelta = 0;
     this.blessingSpent = 0;
@@ -716,99 +959,119 @@ export class AssistToast {
     const item = this.queue[this.currentIdx];
     if (!item) return;
 
-    this.store.commitStuntOutcome(item.unitId, outcome, {
-      triggerKey,
-      usedAtMoveStart: item.usedAtDragStart,
-    });
+    this.suppressStoreAutoDismiss = true;
+    try {
+      this.store.commitStuntOutcome(item.unitId, outcome, {
+        triggerKey,
+        usedAtMoveStart: item.usedAtDragStart,
+      });
 
-    // Also record concise Stunt dice breakdown in combatLog (without creating an extra Undo step)
-    const stNow = this.store.getState();
-    const prof = this.store.findUnitProfile(item.unitId);
-    if (prof && outcome.rollLogEntries.length > 0) {
-      const actRoll = outcome.rollLogEntries.find((r) => r.mode === "action");
-      const injRoll = outcome.rollLogEntries.find((r) => r.mode !== "action");
-      const stuntLabel =
-        item.kind === "dangerous"
-          ? "Dangerous Terrain"
-          : item.kind === "climb"
-          ? "Climb"
-          : item.kind === "gap_jump"
-          ? "Jump Gap"
-          : this.descentMode === "diving_charge"
-          ? "Diving Charge"
-          : this.descentMode === "climb_down"
-          ? "Climb Down"
-          : "Jump Down";
-      const targets: CombatLogTargetSummary[] = injRoll
-        ? [
-            {
-              unitId: prof.id,
-              code: prof.code,
-              name: prof.name,
-              injuryPoolDesc: `${formatSignedInt(injRoll.diceMod)}D`,
-              injuryDice: injRoll.allDice,
-              injuryFlatMod: injRoll.armourMod + injRoll.flatMod,
-              injuryTotal: injRoll.total,
-              outcome:
-                injRoll.outcome === "DOWN"
-                  ? "TAKEN_DOWN"
-                  : injRoll.outcome === "OUT_OF_ACTION"
-                  ? "OUT_OF_ACTION"
-                  : injRoll.outcome === "MINOR_HIT"
-                  ? "MINOR_HIT"
-                  : "NO_EFFECT",
-              outcomeLabel: injRoll.outcomeLabel,
-              bloodPlaced:
-                outcome.injuryResult?.finalBloodPlacedOnTarget ??
-                Math.max(0, outcome.markerDeltas.blood ?? 0),
-              notes: [],
-            },
-          ]
-        : [];
-      const cbtEntry: CombatLogEntry = {
-        id: `stunt_${item.kind}_${stNow.turn}_${(stNow.combatLog?.length ?? 0) + 1}`,
-        timestamp: Date.now(),
-        turn: stNow.turn,
-        kind: "spell",
-        attackerId: prof.id,
-        attackerLabel: `[${prof.code}] ${prof.name}`,
-        weaponOrSpellLabel: `🧗 ${stuntLabel}`,
-        targetLabel: `[${prof.code}] ${prof.name}`,
-        actionPoolDesc: actRoll ? `${formatSignedInt(actRoll.diceMod)}D` : undefined,
-        actionDice: actRoll?.allDice,
-        actionTotal: actRoll?.total,
-        actionOutcome: actRoll
-          ? actRoll.outcome === "CRITICAL"
-            ? "CRITICAL"
-            : actRoll.outcome === "SUCCESS"
-            ? "SUCCESS"
-            : "FAIL"
-          : "NO_ROLL",
-        targets,
-        activationEndedReason: outcome.endsActivation ? stuntLabel : null,
+      // Also record concise Stunt dice breakdown in combatLog (without creating an extra Undo step)
+      const stNow = this.store.getState();
+      const prof = this.store.findUnitProfile(item.unitId);
+      if (prof && outcome.rollLogEntries.length > 0) {
+        const actRoll = outcome.rollLogEntries.find((r) => r.mode === "action");
+        const injRoll = outcome.rollLogEntries.find((r) => r.mode !== "action");
+        const stuntLabel =
+          item.kind === "dangerous"
+            ? "Dangerous Terrain"
+            : item.kind === "climb"
+            ? "Climb"
+            : item.kind === "gap_jump"
+            ? "Jump Gap"
+            : this.descentMode === "diving_charge"
+            ? "Diving Charge"
+            : this.descentMode === "climb_down"
+            ? "Climb Down"
+            : "Jump Down";
+        const targets: CombatLogTargetSummary[] = injRoll
+          ? [
+              {
+                unitId: prof.id,
+                code: prof.code,
+                name: prof.name,
+                injuryPoolDesc: `${formatSignedInt(injRoll.diceMod)}D`,
+                injuryDice: injRoll.allDice,
+                injuryFlatMod: injRoll.armourMod + injRoll.flatMod,
+                injuryTotal: injRoll.total,
+                outcome:
+                  injRoll.outcome === "DOWN"
+                    ? "TAKEN_DOWN"
+                    : injRoll.outcome === "OUT_OF_ACTION"
+                    ? "OUT_OF_ACTION"
+                    : injRoll.outcome === "MINOR_HIT"
+                    ? "MINOR_HIT"
+                    : "NO_EFFECT",
+                outcomeLabel: injRoll.outcomeLabel,
+                bloodPlaced:
+                  outcome.injuryResult?.finalBloodPlacedOnTarget ??
+                  Math.max(0, outcome.markerDeltas.blood ?? 0),
+                notes: [],
+              },
+            ]
+          : [];
+        const cbtEntry: CombatLogEntry = {
+          id: `stunt_${item.kind}_${stNow.turn}_${(stNow.combatLog?.length ?? 0) + 1}`,
+          timestamp: Date.now(),
+          turn: stNow.turn,
+          kind: "spell",
+          attackerId: prof.id,
+          attackerLabel: `[${prof.code}] ${prof.name}`,
+          weaponOrSpellLabel: `🧗 ${stuntLabel}`,
+          targetLabel: `[${prof.code}] ${prof.name}`,
+          actionPoolDesc: actRoll ? `${formatSignedInt(actRoll.diceMod)}D` : undefined,
+          actionDice: actRoll?.allDice,
+          actionTotal: actRoll?.total,
+          actionOutcome: actRoll
+            ? actRoll.outcome === "CRITICAL"
+              ? "CRITICAL"
+              : actRoll.outcome === "SUCCESS"
+              ? "SUCCESS"
+              : "FAIL"
+            : "NO_ROLL",
+          targets,
+          activationEndedReason: outcome.endsActivation ? stuntLabel : null,
+        };
+        this.store.applyMatchStateMutation(
+          (draft) => {
+            draft.combatLog = [cbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+          },
+          { commit: false }
+        );
+      }
+
+      this.resolvedOutcome = outcome;
+      const stopped = this.didOutcomeStopMovement(outcome);
+      const toastTone: ToastTone = outcome.endsActivation
+        ? "error"
+        : !outcome.passed || stopped
+        ? "warn"
+        : "success";
+      this.callbacks.onToast(outcome.summary, toastTone);
+
+      if (stopped && this.currentIdx + 1 < this.queue.length) {
+        this.queue = this.queue.slice(0, this.currentIdx + 1);
+      }
+      this.render();
+      this.callbacks.onStuntResolved?.();
+    } finally {
+      const postState = this.store.getState();
+      const postSel = this.store.getSelection();
+      this.resolvedBaseline = {
+        selectionKey: postSel ? `${postSel.kind}:${postSel.id}` : "none",
+        activeUnitId: postState.activeActivation?.unitId ?? null,
+        matchSeed: postState.matchConfig?.seed ?? null,
       };
-      this.store.applyMatchStateMutation(
-        (draft) => {
-          draft.combatLog = [cbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
-        },
-        { commit: false }
-      );
+      this.suppressStoreAutoDismiss = false;
     }
 
-    this.resolvedOutcome = outcome;
-    const stopped = this.didOutcomeStopMovement(outcome);
-    const toastTone: ToastTone = outcome.endsActivation
-      ? "error"
-      : !outcome.passed || stopped
-      ? "warn"
-      : "success";
-    this.callbacks.onToast(outcome.summary, toastTone);
-
-    if (stopped && this.currentIdx + 1 < this.queue.length) {
-      this.queue = this.queue.slice(0, this.currentIdx + 1);
-    }
-    this.render();
-    this.callbacks.onStuntResolved?.();
+    // Start post-roll auto-close countdown (immune to initial pointer resting over the Roll button)
+    this.pointerLeftSinceResolved = false;
+    this.autoClosePausedByHover = false;
+    const delayMs = this.callbacks.getAutoCloseDelayMs
+      ? this.callbacks.getAutoCloseDelayMs()
+      : computeStuntAutoCloseDelayMs();
+    this.scheduleAutoCloseTimer(delayMs);
   }
 
   private render(): void {
@@ -1366,12 +1629,26 @@ export class AssistToast {
       `
         : "";
 
+    const resolvedIsFail = this.resolvedOutcome
+      ? isStuntOutcomeFailure(this.resolvedOutcome)
+      : false;
+    this.rootEl.classList.toggle(
+      "is-resolved-fail",
+      Boolean(this.resolvedOutcome && resolvedIsFail)
+    );
+    this.rootEl.classList.toggle(
+      "is-resolved-pass",
+      Boolean(this.resolvedOutcome && !resolvedIsFail)
+    );
+
     const resolvedHtml = this.resolvedOutcome
       ? `
         ${this.resolvedOutcome.rollLogEntries
           .map((r) => this.renderRollEntryHtml(r))
           .join("")}
-        <div class="assist-hint-badge">${escapeHtml(
+        <div class="assist-result-banner ${
+          resolvedIsFail ? "is-fail" : "is-pass"
+        }" data-stunt-result-tone="${resolvedIsFail ? "fail" : "pass"}">${escapeHtml(
           this.resolvedOutcome.summary
         )}</div>
       `

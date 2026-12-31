@@ -112,6 +112,10 @@ export interface PreGameSetupPanelCallbacks {
   onMatchOrMapApplied?: () => void;
   onStandaloneOpenChanged?: (open: boolean) => void;
   onDoneStandalone?: () => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
 }
 
 interface ForceChoiceOption {
@@ -253,6 +257,7 @@ export class PreGameSetupPanel {
     south: null,
     north: null,
   };
+  private partnerHighlightActive = false;
   private auditDetailsOpen = false;
 
   private lastGeneratedPreview: GeneratedBattlefieldResult | null = null;
@@ -1525,7 +1530,11 @@ export class PreGameSetupPanel {
                         return `
                           <div class="pgs-ft-pair-row" data-pgs-ft-pair="${escapeHtml(
                             pair.fireteamId
-                          )}">
+                          )}" data-ft-unit-a="${escapeHtml(
+                            pair.unitAId
+                          )}" data-ft-unit-b="${escapeHtml(
+                            pair.unitBId
+                          )}" tabindex="0">
                             <span class="pgs-ft-tag">🔗 ${escapeHtml(tag)}</span>
                             <span class="pgs-ft-members">[${escapeHtml(
                               pA?.code ?? "?"
@@ -1871,7 +1880,14 @@ export class PreGameSetupPanel {
     `;
   }
 
+  private clearPartnerHighlightIfOwned(): void {
+    if (!this.partnerHighlightActive) return;
+    this.partnerHighlightActive = false;
+    this.callbacks.onHoverPartnerUnit?.(null);
+  }
+
   private render(): void {
+    this.clearPartnerHighlightIfOwned();
     if (!this.isOpen()) {
       this.rootEl.classList.add("hidden");
       this.rootEl.innerHTML = "";
@@ -2372,9 +2388,35 @@ export class PreGameSetupPanel {
       });
 
     this.rootEl
+      .querySelectorAll<HTMLElement>(".pgs-ft-pair-row[data-ft-unit-a][data-ft-unit-b]")
+      .forEach((row) => {
+        const unitA = row.dataset.ftUnitA ?? "";
+        const unitB = row.dataset.ftUnitB ?? "";
+        if (!unitA || !unitB) return;
+        const enter = (): void => {
+          const units = this.store.getState().units;
+          if (units[unitB]) {
+            this.partnerHighlightActive = true;
+            this.callbacks.onHoverPartnerUnit?.(unitB, units[unitA] ? unitA : null);
+          } else if (units[unitA]) {
+            this.partnerHighlightActive = true;
+            this.callbacks.onHoverPartnerUnit?.(unitA, null);
+          }
+        };
+        const leave = (): void => {
+          this.clearPartnerHighlightIfOwned();
+        };
+        row.addEventListener("pointerenter", enter);
+        row.addEventListener("pointerleave", leave);
+        row.addEventListener("focus", enter);
+        row.addEventListener("blur", leave);
+      });
+
+    this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-pgs-ft-unpair]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
+          this.clearPartnerHighlightIfOwned();
           const [sideStr, ftId] = (btn.dataset.pgsFtUnpair ?? "").split(":");
           if ((sideStr !== "south" && sideStr !== "north") || !ftId) return;
           const pool = this.ensureSidePool(sideStr);

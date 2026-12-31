@@ -33,6 +33,7 @@ import type {
   UnitProfile,
   UnitState,
 } from "../../../engine/types";
+import { registerForcedDisplacementPostHook } from "../combat/forcedDisplacement";
 import { formatDiceRollBreakdown } from "../diceToastFormat";
 import { clearBrokenStealthFlagsOnDraft } from "../factions/hereticLegionPassives";
 import { unitHasEireBerserker } from "../factions/newAntiochPassives";
@@ -1021,6 +1022,25 @@ export function checkIchorPitForcedMove(
 
   return res;
 }
+
+// Register acyclic forced-displacement Ichor Pit Volatile Reaction hook for all combat commits
+registerForcedDisplacementPostHook("from_below_ichor_pit", ({
+  draft,
+  ruleset,
+  movedUnitId,
+  causedByUnitId,
+  prevPose,
+}) => {
+  if (!isFromBelowMatch(draft)) return;
+  checkIchorPitForcedMove(
+    draft,
+    movedUnitId,
+    causedByUnitId,
+    nextDeterministicMatchRng(draft, `ichor_forced_${movedUnitId}`),
+    ruleset,
+    prevPose
+  );
+});
 
 /* ============================================================================
  * The 4 Roll-Free Scenario VIII ★ Action Executors (Rulebook p. 91)

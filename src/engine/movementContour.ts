@@ -1,5 +1,6 @@
 import {
   areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
   baseSupportRadiusInWorldDir,
   distance2D,
   doesImpassableOrBarrierBlockAtZ,
@@ -8,6 +9,7 @@ import {
   getEffectiveSilhouetteHeight,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
+  measureBaseEdgeGap2D,
   measureMaxBaseFootprintReach2D,
   pointInPolygon,
   roundCoord,
@@ -70,6 +72,8 @@ export interface DynamicMovementContour {
   anchorZ: number;
   anchorRot: number;
   remainingMove: number;
+  /** Maximum base support radius (`Math.max(rx, ry)`) dilated outward onto the outer base-rim envelope (`M8A.4`). */
+  baseOuterRadiusInches?: number;
   moveKind: MovementContourKind;
   isFlying: boolean;
   boardWidth: number;
@@ -240,7 +244,8 @@ export function sampleMovementContourReachAlongRay(
   if (len <= 1e-6 || contour.loops.length === 0) return 0;
   const ux = dir.x / len;
   const uy = dir.y / len;
-  const maxR = contour.remainingMove + 0.1;
+  const maxR =
+    contour.remainingMove + (contour.baseOuterRadiusInches ?? 0) + 0.25;
   let furthest = 0;
   for (let k = 1; k <= samples; k++) {
     const d = (maxR * k) / samples;
@@ -433,43 +438,33 @@ function smoothClosedLoopBounded(input: {
   return simplifyAndDedupeLoop(out, 0.015);
 }
 
-/**
- * Extracts closed world-space movement contour loops from the despeckled signed-margin grid:
- * - Linear zero-crossing interpolation clamped to `[0.12, 0.88]` for smooth sub-cell circular arcs.
- * - Stitches segments into closed polyline rings and prunes micro-loops with unsigned area `< 0.30` sq in
- *   (preserving the primary anchor-enclosing loop even when `remainingMove < 0.5"`).
- * - Applies 1 pass of conservative Chaikin corner softening bounded to `<= 0.35 * step`.
- */
-export function extractMovementContourLoops(input: {
+function collectMarchingSquaresSegments(input: {
   xs: readonly number[];
   ys: readonly number[];
   field: Float32Array;
   cols: number;
   rows: number;
-  step: number;
-  anchorPos: Point2D;
-  remainingMove: number;
-  boardWidth: number;
-  boardHeight: number;
-}): Point2D[][] {
-  const {
-    xs,
-    ys,
-    field,
-    cols,
-    rows,
-    step,
-    anchorPos,
-    remainingMove,
-    boardWidth,
-    boardHeight,
-  } = input;
-
+  clampMin?: number;
+  clampMax?: number;
+  edgeZeroCrossing?: (
+    idxA: number,
+    idxB: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    va: number,
+    vb: number
+  ) => Point2D | null;
+}): Array<[Point2D, Point2D]> {
+  const { xs, ys, field, cols, rows, edgeZeroCrossing } = input;
+  const cMin = input.clampMin ?? 0.12;
+  const cMax = input.clampMax ?? 0.88;
   const segments: Array<[Point2D, Point2D]> = [];
   const interp = (a: number, b: number, va: number, vb: number): number => {
     const denom = va - vb;
     if (Math.abs(denom) < 1e-9) return (a + b) * 0.5;
-    const t = Math.max(0.12, Math.min(0.88, va / denom));
+    const t = Math.max(cMin, Math.min(cMax, va / denom));
     return a + t * (b - a);
   };
 
@@ -480,10 +475,14 @@ export function extractMovementContourLoops(input: {
     const r1 = (row + 1) * cols;
 
     for (let col = 0; col < cols - 1; col++) {
-      const vBL = field[r0 + col];
-      const vBR = field[r0 + col + 1];
-      const vTR = field[r1 + col + 1];
-      const vTL = field[r1 + col];
+      const iBL = r0 + col;
+      const iBR = r0 + col + 1;
+      const iTR = r1 + col + 1;
+      const iTL = r1 + col;
+      const vBL = field[iBL];
+      const vBR = field[iBR];
+      const vTR = field[iTR];
+      const vTL = field[iTL];
 
       const mask =
         (vBL > 0 ? 1 : 0) |
@@ -495,10 +494,26 @@ export function extractMovementContourLoops(input: {
       const x0 = xs[col];
       const x1 = xs[col + 1];
 
-      const e0 = (): Point2D => ({ x: interp(x0, x1, vBL, vBR), y: y0 });
-      const e1 = (): Point2D => ({ x: x1, y: interp(y0, y1, vBR, vTR) });
-      const e2 = (): Point2D => ({ x: interp(x0, x1, vTL, vTR), y: y1 });
-      const e3 = (): Point2D => ({ x: x0, y: interp(y0, y1, vBL, vTL) });
+      const e0 = (): Point2D =>
+        edgeZeroCrossing?.(iBL, iBR, x0, y0, x1, y0, vBL, vBR) ?? {
+          x: interp(x0, x1, vBL, vBR),
+          y: y0,
+        };
+      const e1 = (): Point2D =>
+        edgeZeroCrossing?.(iBR, iTR, x1, y0, x1, y1, vBR, vTR) ?? {
+          x: x1,
+          y: interp(y0, y1, vBR, vTR),
+        };
+      const e2 = (): Point2D =>
+        edgeZeroCrossing?.(iTL, iTR, x0, y1, x1, y1, vTL, vTR) ?? {
+          x: interp(x0, x1, vTL, vTR),
+          y: y1,
+        };
+      const e3 = (): Point2D =>
+        edgeZeroCrossing?.(iBL, iTL, x0, y0, x0, y1, vBL, vTL) ?? {
+          x: x0,
+          y: interp(y0, y1, vBL, vTL),
+        };
 
       switch (mask) {
         case 1:
@@ -562,6 +577,223 @@ export function extractMovementContourLoops(input: {
       }
     }
   }
+  return segments;
+}
+
+/**
+ * Minkowski `+baseRadius` outer base-rim dilation over the exact legal center-reachability
+ * scalar field (`M8A.4`): transforms `C` into `E = Union_{c in C} Base(c)` using exact sub-cell
+ * Euclidean distance to `∂C` without ever inflating center reachability around wall corners.
+ */
+export function dilateMovementMarginFieldByBaseRadius(input: {
+  xs: readonly number[];
+  ys: readonly number[];
+  centerField: Float32Array;
+  cols: number;
+  rows: number;
+  base: BaseShape;
+  rotDeg: number;
+  step: number;
+  edgeZeroCrossing?: (
+    idxA: number,
+    idxB: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    va: number,
+    vb: number
+  ) => Point2D | null;
+}): Float32Array {
+  const {
+    xs,
+    ys,
+    centerField,
+    cols,
+    rows,
+    base,
+    rotDeg,
+    step,
+    edgeZeroCrossing,
+  } = input;
+  const { rx, ry, isRound } = getBaseRadiiInches(base);
+  const baseMaxR = Math.max(rx, ry);
+  const hardBlock = -0.5 * step;
+
+  const dilated = new Float32Array(cols * rows);
+  dilated.fill(hardBlock);
+  if (baseMaxR <= 1e-4) {
+    dilated.set(centerField);
+    return dilated;
+  }
+
+  // Extract tight sub-cell boundary segments of the legal center-reachability region `C`
+  const boundarySegs = collectMarchingSquaresSegments({
+    xs,
+    ys,
+    field: centerField,
+    cols,
+    rows,
+    clampMin: 0.02,
+    clampMax: 0.98,
+    edgeZeroCrossing,
+  });
+
+  if (boundarySegs.length === 0) {
+    dilated.set(centerField);
+    return dilated;
+  }
+
+  const segMeta = boundarySegs.map(([a, b]) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    return {
+      ax: a.x,
+      ay: a.y,
+      dx,
+      dy,
+      lenSq,
+      minX: Math.min(a.x, b.x),
+      maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y),
+      maxY: Math.max(a.y, b.y),
+    };
+  });
+
+  const maxSearchDist = baseMaxR + step * 1.45;
+  const deepInteriorVal = baseMaxR + step;
+
+  // Keep the 1-cell outer sentinel ring strictly negative so Marching Squares closes cleanly on board edges.
+  // Produce a consistent unit-gradient signed distance field (`rDir ± dist`) across both sides of `∂C`
+  // so Marching Squares recovers exact sub-cell wall flushness (`0.00"`) and enemy `1.00"` clearance.
+  for (let r = 1; r < rows - 1; r++) {
+    const py = ys[r];
+    const rowOff = r * cols;
+    for (let c = 1; c < cols - 1; c++) {
+      const idx = rowOff + c;
+      const cv = centerField[idx];
+      const isInsideCenter = cv > 0;
+      if (isInsideCenter) {
+        const allNeighborsInside =
+          centerField[idx - 1] > 0 &&
+          centerField[idx + 1] > 0 &&
+          centerField[idx - cols] > 0 &&
+          centerField[idx + cols] > 0 &&
+          centerField[idx - cols - 1] > 0 &&
+          centerField[idx - cols + 1] > 0 &&
+          centerField[idx + cols - 1] > 0 &&
+          centerField[idx + cols + 1] > 0;
+        if (allNeighborsInside) {
+          dilated[idx] = deepInteriorVal;
+          continue;
+        }
+      }
+
+      const px = xs[c];
+      let bestDistSq = maxSearchDist * maxSearchDist;
+      let bestNearX = px;
+      let bestNearY = py;
+      let found = false;
+
+      for (let s = 0; s < segMeta.length; s++) {
+        const sm = segMeta[s];
+        const pad = Math.sqrt(bestDistSq);
+        if (
+          px < sm.minX - pad ||
+          px > sm.maxX + pad ||
+          py < sm.minY - pad ||
+          py > sm.maxY + pad
+        ) {
+          continue;
+        }
+        let t = 0;
+        if (sm.lenSq > 1e-10) {
+          t = ((px - sm.ax) * sm.dx + (py - sm.ay) * sm.dy) / sm.lenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+        }
+        const nx = sm.ax + sm.dx * t;
+        const ny = sm.ay + sm.dy * t;
+        const ddx = px - nx;
+        const ddy = py - ny;
+        const dSq = ddx * ddx + ddy * ddy;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestNearX = nx;
+          bestNearY = ny;
+          found = true;
+        }
+      }
+
+      if (!found) {
+        dilated[idx] = isInsideCenter ? deepInteriorVal : hardBlock;
+        continue;
+      }
+
+      const dist = Math.sqrt(bestDistSq);
+      let rDir = rx;
+      if (!isRound) {
+        if (dist > 1e-6) {
+          rDir = baseSupportRadiusInWorldDir(rotDeg, base, {
+            x: (px - bestNearX) / dist,
+            y: (py - bestNearY) / dist,
+          });
+        } else {
+          rDir = baseMaxR;
+        }
+      }
+      dilated[idx] = isInsideCenter ? rDir + dist : rDir - dist;
+    }
+  }
+
+  return dilated;
+}
+
+/**
+ * Extracts closed world-space movement contour loops from the despeckled signed-margin grid:
+ * - Linear zero-crossing interpolation clamped to `[0.12, 0.88]` for smooth sub-cell circular arcs.
+ * - Stitches segments into closed polyline rings and prunes micro-loops with unsigned area `< 0.30` sq in
+ *   (preserving the primary anchor-enclosing loop even when `remainingMove < 0.5"`).
+ * - Applies 1 pass of conservative Chaikin corner softening bounded to `<= 0.35 * step`.
+ */
+export function extractMovementContourLoops(input: {
+  xs: readonly number[];
+  ys: readonly number[];
+  field: Float32Array;
+  cols: number;
+  rows: number;
+  step: number;
+  anchorPos: Point2D;
+  remainingMove: number;
+  /** Maximum radial clamp from `anchorPos` (defaults to `remainingMove`; set `remainingMove + baseMaxR` for dilated outer-rim contours). */
+  maxOuterRadius?: number;
+  boardWidth: number;
+  boardHeight: number;
+}): Point2D[][] {
+  const {
+    xs,
+    ys,
+    field,
+    cols,
+    rows,
+    step,
+    anchorPos,
+    remainingMove,
+    boardWidth,
+    boardHeight,
+  } = input;
+  const maxOuterRadius = input.maxOuterRadius ?? remainingMove;
+
+  const segments = collectMarchingSquaresSegments({
+    xs,
+    ys,
+    field,
+    cols,
+    rows,
+    clampMin: 0.04,
+    clampMax: 0.96,
+  });
 
   if (segments.length === 0) return [];
 
@@ -664,7 +896,7 @@ export function extractMovementContourLoops(input: {
       loop: entry.loop,
       maxDrift,
       anchorPos,
-      remainingMove,
+      remainingMove: maxOuterRadius,
       boardWidth,
       boardHeight,
     });
@@ -677,6 +909,31 @@ export function extractMovementContourLoops(input: {
   }
 
   return kept;
+}
+
+function buildFlatDilatedLoop(
+  center: Point2D,
+  radius: number,
+  base: BaseShape,
+  rotDeg: number,
+  segments = 64
+): Point2D[] {
+  const { rx, isRound } = getBaseRadiiInches(base);
+  if (isRound) {
+    return buildFlatCircleLoop(center, radius + rx, segments);
+  }
+  const pts: Point2D[] = [];
+  for (let i = 0; i < segments; i++) {
+    const ang = (i / segments) * Math.PI * 2;
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const r = radius + baseSupportRadiusInWorldDir(rotDeg, base, { x: ux, y: uy });
+    pts.push({
+      x: center.x + ux * r,
+      y: center.y + uy * r,
+    });
+  }
+  return pts;
 }
 
 function buildFlatCircleLoop(
@@ -873,7 +1130,13 @@ export function buildDynamicMovementContour(
     clearOfBoardEdges &&
     !footprintReachCap
   ) {
-    const circleLoop = buildFlatCircleLoop(anchorPos, remainingMove, 64);
+    const circleLoop = buildFlatDilatedLoop(
+      anchorPos,
+      remainingMove,
+      profile.base,
+      anchorRot,
+      64
+    );
     return {
       key,
       unitId,
@@ -881,6 +1144,7 @@ export function buildDynamicMovementContour(
       anchorZ: roundCoord(anchorZ),
       anchorRot: roundCoord(anchorRot),
       remainingMove: roundCoord(remainingMove),
+      baseOuterRadiusInches: roundCoord(baseMaxR),
       moveKind,
       isFlying: profile.fly,
       boardWidth: boardW,
@@ -889,31 +1153,32 @@ export function buildDynamicMovementContour(
       isShrunkFromFlat: false,
       topLabelAnchor: {
         x: anchorPos.x,
-        y: Math.min(boardH - 0.25, anchorPos.y + remainingMove),
+        y: Math.min(boardH - 0.25, anchorPos.y + remainingMove + halfExtY),
       },
     };
   }
 
-  // Adaptive sampling grid bounded tightly to `[anchor - remainingMove, anchor + remainingMove]`
+  // Adaptive sampling grid expanded by `+ baseMaxR + step` for outer base-rim Minkowski dilation
+  // while keeping center reachability evaluation strictly bounded to `remainingMove`.
   const step =
     cellSizeOverride ??
     (remainingMove <= 7.0 ? 0.5 : remainingMove <= 10.0 ? 0.65 : 0.75);
 
   const minX = Math.max(
     0,
-    Math.floor((anchorPos.x - remainingMove - step) / step) * step
+    Math.floor((anchorPos.x - remainingMove - baseMaxR - step) / step) * step
   );
   const maxX = Math.min(
     boardW,
-    Math.ceil((anchorPos.x + remainingMove + step) / step) * step
+    Math.ceil((anchorPos.x + remainingMove + baseMaxR + step) / step) * step
   );
   const minY = Math.max(
     0,
-    Math.floor((anchorPos.y - remainingMove - step) / step) * step
+    Math.floor((anchorPos.y - remainingMove - baseMaxR - step) / step) * step
   );
   const maxY = Math.min(
     boardH,
-    Math.ceil((anchorPos.y + remainingMove + step) / step) * step
+    Math.ceil((anchorPos.y + remainingMove + baseMaxR + step) / step) * step
   );
 
   const innerXs: number[] = [];
@@ -944,6 +1209,7 @@ export function buildDynamicMovementContour(
   const hardBlockMargin = -0.5 * step;
   const marginGrid = new Float32Array(cols * rows);
   marginGrid.fill(hardBlockMargin);
+  const hardBlockedGrid = new Uint8Array(cols * rows);
   const cellZGrid = new Float32Array(cols * rows);
   cellZGrid.fill(Number.NaN);
 
@@ -953,7 +1219,11 @@ export function buildDynamicMovementContour(
     return Math.max(br.rx, br.ry);
   });
 
-  const isPointBlockedByTerrainAtZ = (pt: Point2D, zVal: number): boolean => {
+  const isPointBlockedByTerrainAtZ = (
+    pt: Point2D,
+    zVal: number,
+    ignoreHigherSteps = false
+  ): boolean => {
     for (let i = 0; i < localTerrainBoxes.length; i++) {
       const tb = localTerrainBoxes[i];
       const p = tb.piece;
@@ -976,6 +1246,7 @@ export function buildDynamicMovementContour(
         (tb.isImpassable || tb.isBarrier) &&
         doesImpassableOrBarrierBlockAtZ(p, zVal, effHeight, impassableTag);
       const isHigherSolidStep =
+        !ignoreHigherSteps &&
         !p.tags.some((t) => slopeTags.includes(t)) &&
         p.floorZ > zVal + freeStep + 1e-5;
       if (!blocksAsBarrier && !isHigherSolidStep) {
@@ -989,6 +1260,42 @@ export function buildDynamicMovementContour(
         )
       ) {
         return true;
+      }
+    }
+    return false;
+  };
+
+  const isCenterHardBlocked = (pt: Point2D, zVal: number): boolean => {
+    if (
+      pt.x < halfExtX - 1e-4 ||
+      pt.x > boardW - halfExtX + 1e-4 ||
+      pt.y < halfExtY - 1e-4 ||
+      pt.y > boardH - halfExtY + 1e-4
+    ) {
+      return true;
+    }
+    if (isPointBlockedByTerrainAtZ(pt, zVal, profile.fly || ignoreClimbAndFall)) {
+      return true;
+    }
+    for (let i = 0; i < localBlockers.length; i++) {
+      const b = localBlockers[i];
+      const zOverlap =
+        zVal < b.z + b.effHeight - 1e-4 && b.z < zVal + effHeight - 1e-4;
+      if (!zOverlap) continue;
+      const moverFp = { center: pt, rot: anchorRot, base: profile.base };
+      const blockerFp = { center: b.center, rot: b.rot, base: b.base };
+      if (areBasesOverlapping2D(moverFp, blockerFp, -1e-4)) {
+        return true;
+      }
+      if (
+        enemyEngagementBuffer &&
+        b.side === enemyEngagementBuffer.opposingSide &&
+        !enemyEngagementBuffer.exemptUnitIds?.includes(b.id)
+      ) {
+        const gap = measureBaseEdgeGap2D(moverFp, blockerFp).gap2D;
+        if (gap <= enemyEngagementBuffer.bufferInches - 1e-4) {
+          return true;
+        }
       }
     }
     return false;
@@ -1024,6 +1331,7 @@ export function buildDynamicMovementContour(
         py > boardH - halfExtY + 2e-3
       ) {
         marginGrid[rowOff + ix + 1] = hardBlockMargin;
+        hardBlockedGrid[rowOff + ix + 1] = 1;
         continue;
       }
 
@@ -1183,12 +1491,13 @@ export function buildDynamicMovementContour(
           marginGrid[rowOff + ix + 1] = Math.min(-0.01, reachCapMargin);
         } else {
           marginGrid[rowOff + ix + 1] = hardBlockMargin;
+          hardBlockedGrid[rowOff + ix + 1] = 1;
         }
       }
     }
   }
 
-  const cleanedField = despeckleMovementMarginGrid({
+  const cleanedCenterField = despeckleMovementMarginGrid({
     marginGrid,
     cellZGrid,
     xs,
@@ -1199,23 +1508,88 @@ export function buildDynamicMovementContour(
     anchorPos,
   });
 
+  const edgeZeroCrossing = (
+    idxA: number,
+    idxB: number,
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    va: number,
+    vb: number
+  ): Point2D | null => {
+    const reachIsA = va > 0 && vb <= 0;
+    const reachIsB = vb > 0 && va <= 0;
+    if (!reachIsA && !reachIsB) return null;
+    const idxReach = reachIsA ? idxA : idxB;
+    const idxBlock = reachIsA ? idxB : idxA;
+    if (!hardBlockedGrid[idxBlock]) return null;
+
+    const rx0 = reachIsA ? ax : bx;
+    const ry0 = reachIsA ? ay : by;
+    const bx0 = reachIsA ? bx : ax;
+    const by0 = reachIsA ? by : ay;
+    const zReach = Number.isFinite(cellZGrid[idxReach])
+      ? cellZGrid[idxReach]
+      : anchorZ;
+
+    if (
+      !isCenterHardBlocked({ x: rx0, y: ry0 }, zReach) &&
+      isCenterHardBlocked({ x: bx0, y: by0 }, zReach)
+    ) {
+      let loX = rx0;
+      let loY = ry0;
+      let hiX = bx0;
+      let hiY = by0;
+      for (let iter = 0; iter < 7; iter++) {
+        const mx = (loX + hiX) * 0.5;
+        const my = (loY + hiY) * 0.5;
+        if (isCenterHardBlocked({ x: mx, y: my }, zReach)) {
+          hiX = mx;
+          hiY = my;
+        } else {
+          loX = mx;
+          loY = my;
+        }
+      }
+      return { x: (loX + hiX) * 0.5, y: (loY + hiY) * 0.5 };
+    }
+    // Non-local hard block (e.g., >=3" drop or risky gap): avoid skewing toward positive remaining-move margin
+    return { x: (rx0 + bx0) * 0.5, y: (ry0 + by0) * 0.5 };
+  };
+
+  // Transform legal base-center reachability `C` into physical outer base-rim envelope `E = C ⊕ Base`
+  const dilatedField = dilateMovementMarginFieldByBaseRadius({
+    xs,
+    ys,
+    centerField: cleanedCenterField,
+    cols,
+    rows,
+    base: profile.base,
+    rotDeg: anchorRot,
+    step,
+    edgeZeroCrossing,
+  });
+
   const loops = extractMovementContourLoops({
     xs,
     ys,
-    field: cleanedField,
+    field: dilatedField,
     cols,
     rows,
     step,
     anchorPos,
     remainingMove,
+    maxOuterRadius: remainingMove + baseMaxR,
     boardWidth: boardW,
     boardHeight: boardH,
   });
 
-  // Detect whether terrain, vertical climbs, engagement buffers, or board bounds shrank reach inside flat remainingMove
+  // Detect whether terrain, vertical climbs, engagement buffers, or board bounds shrank reach inside flat remainingMove + R
   let isShrunkFromFlat = !clearOfBoardEdges;
   if (!isShrunkFromFlat) {
-    const probeR = Math.max(0.25, remainingMove - 0.3);
+    const baseMinR = Math.min(rx, ry);
+    const probeR = Math.max(0.25, remainingMove + baseMinR - 0.3);
     for (let k = 0; k < 16; k++) {
       const ang = (k / 16) * Math.PI * 2;
       const probe: Point2D = {
@@ -1236,7 +1610,7 @@ export function buildDynamicMovementContour(
   const topLabelAnchor = selectTopLabelAnchor(
     loops,
     anchorPos,
-    remainingMove,
+    remainingMove + halfExtY,
     boardW,
     boardH
   );
@@ -1248,6 +1622,7 @@ export function buildDynamicMovementContour(
     anchorZ: roundCoord(anchorZ),
     anchorRot: roundCoord(anchorRot),
     remainingMove: roundCoord(remainingMove),
+    baseOuterRadiusInches: roundCoord(baseMaxR),
     moveKind,
     isFlying: profile.fly,
     boardWidth: boardW,

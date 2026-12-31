@@ -79,6 +79,7 @@ import {
 } from "./ui/leftTacticalDock";
 import { LoSHudCard } from "./ui/losHudCard";
 import { PieceInspectorModal } from "./ui/pieceInspectorModal";
+import { syncToastContainerPlacement } from "./ui/toastManager";
 import { ScoutGhostPill } from "./ui/scoutGhostPill";
 import type { Inspector3DRaySpec } from "./engine/canvas/pieceInspector3d";
 import {
@@ -456,6 +457,7 @@ export function bootstrap(): BootstrappedApp {
     pendingStagedMoveFxHint = null;
     combatFxTracker.clear();
     clearTransientBotScatter();
+    canvasRef?.setHighlightedPartnerUnitId(null);
     canvasRef?.clearAllAnimations();
     if (opts?.clearToasts) {
       clearAllToasts(toastContainerEl);
@@ -635,8 +637,12 @@ export function bootstrap(): BootstrappedApp {
 
   combatPanel = new CombatPanel(canvasStageEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
+    onHoverPartnerUnit: (partnerId, anchorId) => {
+      canvasRef?.setHighlightedPartnerUnitId(partnerId, anchorId);
+    },
     isHumanDispatchLocked: () => getHumanDispatchLock(),
     onBeforeHumanAction: () => {
+      assistToast.dismissIfResolved();
       activationReplay.stopReplay();
       canvasRef?.snapInFlightUnitMotions();
     },
@@ -1206,6 +1212,7 @@ export function bootstrap(): BootstrappedApp {
     },
     onCancelReplay: () => activationReplay.stopReplay(),
     onUserCanvasInteraction: () => {
+      assistToast.dismissIfResolved();
       showcaseAutoPlayer?.notifyUserInteraction();
     },
     shouldSuppressMovementRings: () =>
@@ -1527,6 +1534,9 @@ export function bootstrap(): BootstrappedApp {
     store,
     {
       onToast: (msg, tone) => showToast(msg, tone),
+      onHoverPartnerUnit: (partnerId, anchorId) => {
+        canvasRef?.setHighlightedPartnerUnitId(partnerId, anchorId);
+      },
       onOpenSpawner: () => {
         leftTacticalDock?.setManualTab("spawner");
       },
@@ -1573,6 +1583,9 @@ export function bootstrap(): BootstrappedApp {
     docked: true,
     hideDuringTerrainReview: true,
     onToast: (msg, tone) => showToast(msg, tone),
+    onHoverPartnerUnit: (partnerId, anchorId) => {
+      canvasRef?.setHighlightedPartnerUnitId(partnerId, anchorId);
+    },
     onOpenMatchSetup: () => openPreGameSetup("scenario_match"),
     onOpenSpawner: () => leftTacticalDock?.setManualTab("spawner"),
     onPanToUnit: (unitId) => panToUnit(unitId),
@@ -1731,13 +1744,20 @@ export function bootstrap(): BootstrappedApp {
   bottomHudClearance = bindBottomHudClearanceObserver(
     canvasStageEl,
     bottomHudEl,
-    () => [canvasStageEl.querySelector<HTMLElement>("#bench-tour-bar")]
+    () => [canvasStageEl.querySelector<HTMLElement>("#bench-tour-bar")],
+    () => {
+      pieceInspector3D?.syncDefaultPlacement();
+      syncToastContainerPlacement(toastContainerEl, canvasStageEl);
+    }
   );
 
   activationBar = new ActivationBar(canvasStageEl, store, {
     mountEl: bottomHudEl,
     onToast: (msg, tone) => showToast(msg, tone),
     onPanToUnit: (unitId) => panToUnit(unitId),
+    onHoverPartnerUnit: (partnerId, anchorId) => {
+      canvasRef?.setHighlightedPartnerUnitId(partnerId, anchorId);
+    },
     isClimbPromptOpen: () => assistToast.isOpen(),
     isCombatPanelShowingTaedium: (unitId) =>
       combatPanel?.isShowingTaediumForUnit(unitId) ?? false,
@@ -1767,6 +1787,7 @@ export function bootstrap(): BootstrappedApp {
     },
     isHumanDispatchLocked: () => getHumanDispatchLock(),
     onBeforeHumanAction: () => {
+      assistToast.dismissIfResolved();
       activationReplay.stopReplay();
       canvasRef?.snapInFlightUnitMotions();
     },
@@ -2239,6 +2260,9 @@ export function bootstrap(): BootstrappedApp {
   rightSidebar = new RightSidebar(rightSidebarEl, store, {
     onToast: (msg, tone) => showToast(msg, tone),
     onOpenPasteModal: () => openPasteModal(),
+    onHoverPartnerUnit: (partnerId, anchorId) => {
+      canvasRef?.setHighlightedPartnerUnitId(partnerId, anchorId);
+    },
     onInspect3D: (target) => {
       showcaseAutoPlayer?.notifyUserInteraction();
       pieceInspector3D?.open(target);
@@ -2251,6 +2275,9 @@ export function bootstrap(): BootstrappedApp {
       Boolean(
         showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
       ),
+    onLayoutChanged: () => {
+      syncToastContainerPlacement(toastContainerEl, canvasStageEl);
+    },
     getActiveRays: () => {
       const rays: Inspector3DRaySpec[] = [];
       const seen = new Set<string>();
@@ -2356,6 +2383,7 @@ export function bootstrap(): BootstrappedApp {
     .querySelector<HTMLButtonElement>("#modal-confirm-clear")!
     .addEventListener("click", () => {
       showcaseAutoPlayer?.stop();
+      assistToast.dismiss();
       flushTransientFxAndBotBeats({ clearReplayTapes: true });
       preGameSetupPanel?.closeStandalone({ silent: true });
       benchTourController?.clear();
@@ -2680,6 +2708,7 @@ export function bootstrap(): BootstrappedApp {
     if (ctrlOrMeta && !e.shiftKey && e.key.toLowerCase() === "z") {
       if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
+        assistToast.dismissIfResolved();
         flushTransientFxAndBotBeats();
         store.undo();
       }
@@ -2693,6 +2722,7 @@ export function bootstrap(): BootstrappedApp {
     ) {
       if (!isEditableElement(e.target) && !canvas.isDraggingUnit()) {
         e.preventDefault();
+        assistToast.dismissIfResolved();
         flushTransientFxAndBotBeats();
         store.redo();
       }
@@ -2721,6 +2751,8 @@ export function bootstrap(): BootstrappedApp {
       const partnerId = stNow.activeActivation?.fireteamPartnerId ?? null;
       if (partnerId && !stNow.pendingReaction && !getHumanDispatchLock().locked) {
         e.preventDefault();
+        assistToast.dismissIfResolved();
+        canvas.setHighlightedPartnerUnitId(null);
         activationReplay.stopReplay();
         canvas.snapInFlightUnitMotions();
         if (stNow.matchConfig && stNow.scenarioState) {

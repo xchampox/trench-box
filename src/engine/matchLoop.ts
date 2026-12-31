@@ -22,6 +22,7 @@ import {
   getTopmostTerrainAtPoint,
   isBaseOnOrInUnifiedTerrain,
   isNonStandableBarrierPiece,
+  isSlopedRampPiece,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -29,9 +30,12 @@ import {
   normalizeDegrees,
   pointInPolygon,
   polygonCentroid,
+  resolveSlopedRampGradient,
   roundCoord,
   sampleBasePerimeter,
+  sampleSlopedRampElevationAtPoint,
   signedPolygonArea2,
+  type SlopedRampGradient,
   type UnitFootprint3D,
 } from "./geometry";
 import type { ScenarioEngineLifecycleHooks } from "./state";
@@ -2478,8 +2482,7 @@ export function resolveSafeLedgeOrDisplacementLanding(
         isNonStandableBarrierPiece(piece) &&
         doesPieceSolidMassOverlapUnitZ(piece, z, effHeight);
       const isSheer =
-        !piece.tags.some((t) => slopeTags.includes(t)) &&
-        !piece.tags.includes("ladder") &&
+        !isSlopedRampPiece(piece, slopeTags) &&
         piece.floorZ > z + freeStep + 1e-4;
       if (!isImp && !isBar && !isSheer) continue;
       if (
@@ -2788,6 +2791,14 @@ export function resolveSafeStraightLineDisplacement(input: {
   board?: BoardConfig;
   /** Default `false` for pushes/knockbacks; set `true` only when rules explicitly allow climbing during a pull. */
   allowUpwardClimb?: boolean;
+  /** Default `true`; set `false` when rules forbid Jumping Down / dropping off ledges (`ΔZ < -freeStep`). */
+  allowDownwardDrop?: boolean;
+  /** Default `false`; set `true` when rules forbid entering within `1.0"` of an enemy model. */
+  forbidEnemyEngagementZone?: boolean;
+  /** Side of the displaced unit (used when `forbidEnemyEngagementZone === true`). */
+  moverSide?: Side;
+  /** Optional custom enemy engagement buffer in inches (defaults to `movementRules.meleeRangeInches ?? 1.0`). */
+  enemyEngagementBufferInches?: number;
 }): StraightLineDisplacementResult {
   const {
     start,
@@ -2800,12 +2811,17 @@ export function resolveSafeStraightLineDisplacement(input: {
     blockers = [],
     board,
     allowUpwardClimb = false,
+    allowDownwardDrop = true,
+    forbidEnemyEngagementZone = false,
+    moverSide,
+    enemyEngagementBufferInches,
   } = input;
   const trenchTag = movementRules.trenchTag || "trench";
   const impassableTag = movementRules.impassableTag || "impassable";
   const slopeTags = movementRules.slopeTags ?? ["slope", "ramp"];
   const freeStep = movementRules.freeStepUpMaxInches ?? 1.0;
-  const trenchFreeExit = movementRules.trenchFreeExitMaxInches ?? 3.0;
+  const meleeBuffer =
+    enemyEngagementBufferInches ?? movementRules.meleeRangeInches ?? 1.0;
   const minSupportRatio = Math.max(
     0.05,
     1 - (movementRules.maxLedgeOverhangRatio ?? 0.35)
@@ -2832,8 +2848,28 @@ export function resolveSafeStraightLineDisplacement(input: {
   const rX = baseSupportRadiusInWorldDir(rot, base, { x: 1, y: 0 });
   const rY = baseSupportRadiusInWorldDir(rot, base, { x: 0, y: 1 });
 
+  // Strict open_slope classifier: excludes ladders, stairs, climb_device ladders, and barriers
   const isSlopePiece = (piece: TerrainPiece | null | undefined): boolean =>
-    Boolean(piece && piece.tags.some((t) => slopeTags.includes(t)));
+    Boolean(
+      piece &&
+        isSlopedRampPiece(piece, slopeTags) &&
+        !(
+          piece.tags.includes("climb_device") &&
+          !piece.tags.includes("slope") &&
+          !piece.tags.includes("rear_approach") &&
+          piece.presetId !== "ramp"
+        )
+    );
+
+  // Precompute continuous 2.5D linear elevation gradients for all genuine open_slope ramps
+  const rampGradientById = new Map<string, SlopedRampGradient>();
+  for (const piece of terrain) {
+    if (!isSlopePiece(piece)) continue;
+    const grad = resolveSlopedRampGradient(piece, terrain, impassableTag);
+    if (grad && grad.highZ > grad.lowZ + 0.15) {
+      rampGradientById.set(piece.id, grad);
+    }
+  }
 
   const isInsideBoard = (pt: Point2D): boolean => {
     if (!board) return true;
@@ -2844,6 +2880,21 @@ export function resolveSafeStraightLineDisplacement(input: {
       pt.y <= board.height - rY + 1e-4
     );
   };
+
+  // Track enemies the displaced unit already started engaged with (e.g., melee knockback)
+  // so it may legally exit their 1.0" zone while still blocked from entering ANY other enemy's 1.0" zone.
+  const initialEngagedEnemyGaps = new Map<string, number>();
+  if (forbidEnemyEngagementZone && moverSide) {
+    const startFp = { center: { x: start.x, y: start.y }, rot, base };
+    for (const b of blockers) {
+      if (b.side === moverSide) continue;
+      const g2 = measureBaseEdgeGap2D(startFp, b).gap2D;
+      const g3 = measureBaseEdgeGap3D(g2, start.z, b.z);
+      if (g3 <= meleeBuffer + 1e-4) {
+        initialEngagedEnemyGaps.set(b.id, g3);
+      }
+    }
+  }
 
   const overlapsUnitBlocker = (pt: Point2D, zVal: number): boolean => {
     const fp = { center: pt, rot, base };
@@ -2860,6 +2911,32 @@ export function resolveSafeStraightLineDisplacement(input: {
       }
     }
     return false;
+  };
+
+  const violatesEnemyEngagementZone = (
+    pt: Point2D,
+    zVal: number,
+    prevEngagedGaps: ReadonlyMap<string, number>
+  ): { violated: boolean; nextEngagedGaps: Map<string, number> } => {
+    const nextGaps = new Map<string, number>();
+    if (!forbidEnemyEngagementZone || !moverSide) {
+      return { violated: false, nextEngagedGaps: nextGaps };
+    }
+    const fp = { center: pt, rot, base };
+    for (const b of blockers) {
+      if (b.side === moverSide) continue;
+      const g2 = measureBaseEdgeGap2D(fp, b).gap2D;
+      const g3 = measureBaseEdgeGap3D(g2, zVal, b.z);
+      if (g3 <= meleeBuffer + 1e-4) {
+        const prevGap = prevEngagedGaps.get(b.id);
+        // Only legal if already engaged with this enemy AND moving away (not closer)
+        if (prevGap === undefined || g3 < prevGap - 1e-4) {
+          return { violated: true, nextEngagedGaps: nextGaps };
+        }
+        nextGaps.set(b.id, g3);
+      }
+    }
+    return { violated: false, nextEngagedGaps: nextGaps };
   };
 
   const overlapsImpassableOrBarrier = (pt: Point2D, zVal: number): boolean => {
@@ -2890,24 +2967,31 @@ export function resolveSafeStraightLineDisplacement(input: {
     return false;
   };
 
-  // Evaluates whether stepping from `(curZ, curOnSlope)` to `pt` is legally traversable
-  // and returns `{ ok, nextZ, nextOnSlope }` (without ever tunneling across sheer walls).
-  // `exitingHighPieces` holds elevated deck IDs the base just stepped down off so its
-  // trailing rim can clear the ledge cleanly without falsely tripping the sheer-wall check.
+  // Evaluates whether stepping from `(curZ, curRampId)` to `pt` is legally traversable
+  // and returns `{ ok, nextZ, nextRampId, nextExiting, nextEngagedGaps }` without ever
+  // tunneling across sheer walls, ladders, open_trench walls, or tall ramp side cheeks.
   const evaluateSweepStep = (
     pt: Point2D,
     curZ: number,
-    curOnSlope: boolean,
-    exitingHighPieces: ReadonlySet<string>
-  ): { ok: boolean; nextZ: number; nextOnSlope: boolean; nextExiting: Set<string> } => {
-    if (!isInsideBoard(pt)) {
-      return {
-        ok: false,
-        nextZ: curZ,
-        nextOnSlope: curOnSlope,
-        nextExiting: new Set(exitingHighPieces),
-      };
-    }
+    curRampId: string | null,
+    exitingHighPieces: ReadonlySet<string>,
+    engagedGaps: ReadonlyMap<string, number>
+  ): {
+    ok: boolean;
+    nextZ: number;
+    nextRampId: string | null;
+    nextExiting: Set<string>;
+    nextEngagedGaps: Map<string, number>;
+  } => {
+    const failRes = () => ({
+      ok: false,
+      nextZ: curZ,
+      nextRampId: curRampId,
+      nextExiting: new Set(exitingHighPieces),
+      nextEngagedGaps: new Map(engagedGaps),
+    });
+
+    if (!isInsideBoard(pt)) return failRes();
 
     const stackedFloors = getStackedWalkableFloorsAtPoint(
       pt,
@@ -2920,43 +3004,42 @@ export function resolveSafeStraightLineDisplacement(input: {
     });
     const fp = { center: pt, rot, base };
 
-    // Detect if the center or base is engaging a slope/ramp piece reachable from curZ
-    const overlappingSlopes = terrain.filter(
-      (p) =>
-        p.points.length >= 3 &&
-        isSlopePiece(p) &&
-        (pointInPolygon(pt, p.points) ||
-          areBaseAndPolygonOverlapping2D(fp, p.points, 1e-3))
-    );
-    const candCenterOnSlope = isSlopePiece(candTop);
-    const candTouchingSlope =
-      candCenterOnSlope ||
-      overlappingSlopes.some(
-        (sp) =>
-          sp.floorZ >= curZ - freeStep - 1e-4 &&
-          sp.floorZ <= curZ + Math.max(trenchFreeExit, freeStep) + 1e-4
-      );
+    const candCenterSlopeGrad =
+      candTop && isSlopePiece(candTop)
+        ? rampGradientById.get(candTop.id) ?? null
+        : null;
+    const curRampGrad = curRampId ? rampGradientById.get(curRampId) ?? null : null;
 
-    // Choose candidate walkable floor at `pt` respecting overhanging decks (`undersideZ`)
-    // and ramp connectivity.
+    // Determine continuous surface elevation at `pt`
     let nextZ: number;
-    if (stackedFloors.length === 0) {
+    let nextRampId: string | null = null;
+
+    if (candTop && candCenterSlopeGrad) {
+      // Genuine continuous open_slope ramp: sample exact linear elevation along upslope grade
+      const rampZ = sampleSlopedRampElevationAtPoint(
+        pt,
+        candTop,
+        terrain,
+        candCenterSlopeGrad,
+        impassableTag
+      );
+      if (allowUpwardClimb || rampZ <= curZ + freeStep + 1e-4) {
+        nextZ = rampZ;
+        nextRampId = candTop.id;
+      } else {
+        // Entered high side/crest of a sloped ramp with discrete ΔZ > +1.0"
+        return failRes();
+      }
+    } else if (stackedFloors.length === 0) {
       nextZ = roundCoord(getTerrainFloorAtPoint(pt, terrain, impassableTag));
-    } else if (allowUpwardClimb || candCenterOnSlope || curOnSlope) {
-      // Pick highest walkable floor that doesn't jump above an overhanging ceiling above curZ
-      const maxReachZ = allowUpwardClimb
-        ? Number.POSITIVE_INFINITY
-        : candCenterOnSlope
-        ? Math.max(curZ + freeStep, candTop?.floorZ ?? curZ)
-        : curZ + trenchFreeExit;
-      const reachable = stackedFloors.filter((fz) => fz <= maxReachZ + 1e-4);
-      nextZ =
-        reachable.length > 0
-          ? roundCoord(reachable[reachable.length - 1])
-          : roundCoord(stackedFloors[0]);
+    } else if (allowUpwardClimb) {
+      // Climb-capable forced displacement: take highest walkable floor
+      nextZ = roundCoord(stackedFloors[stackedFloors.length - 1]);
     } else {
-      // Flat/push without slope: stay on highest floor at or below curZ + freeStep,
-      // unless the ground itself rose (caught below as a sheer wall!).
+      // Knockback/push (`allowUpwardClimb === false`):
+      // Allow ONLY floors within `<= curZ + freeStep` (zero discrete upward step > +1.0"!).
+      // If ascending a continuous open_slope ramp that reached its docked crest piece,
+      // `curZ` is already within `<= freeStep` of `crest.floorZ`, so it transitions smoothly!
       const atOrBelow = stackedFloors.filter(
         (fz) => fz <= curZ + freeStep + 1e-4
       );
@@ -2967,20 +3050,16 @@ export function resolveSafeStraightLineDisplacement(input: {
       }
     }
 
-    // Check sheer upward jump at center
+    // Block EVERY discrete upward elevation step `ΔZ > +1.0"` when `!allowUpwardClimb`
+    // (including open_trench walls, +3" ledges, and 🪜 LADDER / climbable faces!)
     const deltaZ = nextZ - curZ;
     if (!allowUpwardClimb && deltaZ > freeStep + 1e-4) {
-      const legalSlopeAscent =
-        candCenterOnSlope ||
-        (curOnSlope && deltaZ <= trenchFreeExit + 1e-4);
-      if (!legalSlopeAscent) {
-        return {
-          ok: false,
-          nextZ: curZ,
-          nextOnSlope: curOnSlope,
-          nextExiting: new Set(exitingHighPieces),
-        };
-      }
+      return failRes();
+    }
+
+    // Block downward drops `ΔZ < -1.0"` when `allowDownwardDrop === false`
+    if (!allowDownwardDrop && deltaZ < -freeStep - 1e-4) {
+      return failRes();
     }
 
     // Check impassable / non-standable barriers at both transition elevations
@@ -2988,12 +3067,7 @@ export function resolveSafeStraightLineDisplacement(input: {
       overlapsImpassableOrBarrier(pt, curZ) ||
       (Math.abs(nextZ - curZ) > 1e-3 && overlapsImpassableOrBarrier(pt, nextZ))
     ) {
-      return {
-        ok: false,
-        nextZ: curZ,
-        nextOnSlope: curOnSlope,
-        nextExiting: new Set(exitingHighPieces),
-      };
+      return failRes();
     }
 
     // Track elevated decks being exited during a downward drop so the base's trailing
@@ -3016,14 +3090,42 @@ export function resolveSafeStraightLineDisplacement(input: {
       }
     }
 
-    // Check sheer non-slope elevated solid faces overlapping the base perimeter when `!allowUpwardClimb`
-    // (stops the base flush against the front face of a +2.5" earthwork wing or ruin wall).
+    // Check sheer elevated faces & ladders overlapping the base perimeter when `!allowUpwardClimb`
+    // (stops the base `0.00"` flush against +3" ledges, ladders, open_trench walls, and tall ramp cheeks).
     if (!allowUpwardClimb) {
       const effectiveFloorForClearance = Math.max(curZ, nextZ);
+      const closestPointOnPolyEdge = (
+        query: Point2D,
+        poly: readonly Point2D[]
+      ): Point2D => {
+        let bestPt = poly[0];
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i];
+          const b = poly[(i + 1) % poly.length];
+          const abx = b.x - a.x;
+          const aby = b.y - a.y;
+          const lenSq = abx * abx + aby * aby;
+          const t =
+            lenSq > 1e-9
+              ? Math.max(
+                  0,
+                  Math.min(1, ((query.x - a.x) * abx + (query.y - a.y) * aby) / lenSq)
+                )
+              : 0;
+          const cx = a.x + abx * t;
+          const cy = a.y + aby * t;
+          const dSq = (query.x - cx) * (query.x - cx) + (query.y - cy) * (query.y - cy);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestPt = { x: cx, y: cy };
+          }
+        }
+        return bestPt;
+      };
       for (const piece of terrain) {
         if (piece.points.length < 3) continue;
         if (piece.tags.includes("smoke")) continue;
-        if (isSlopePiece(piece)) continue;
         if (nextExiting.has(piece.id)) continue;
         if (
           piece.undersideZ !== undefined &&
@@ -3031,51 +3133,99 @@ export function resolveSafeStraightLineDisplacement(input: {
         ) {
           continue;
         }
-        const pieceRise = piece.floorZ - effectiveFloorForClearance;
-        if (pieceRise <= freeStep + 1e-4) continue;
-        // Allow stepping from an open_slope ramp onto its docked upper deck
-        if (
-          (curOnSlope || candTouchingSlope) &&
-          pieceRise <= trenchFreeExit + 1e-4
-        ) {
+
+        const rampGrad = rampGradientById.get(piece.id);
+        if (rampGrad) {
+          // For an open_slope ramp, only block if the base is colliding with a sheer high edge
+          // (`surfaceZ > effectiveFloor + freeStep`), NOT when entering smoothly from its low/toe grade.
+          if (
+            pointInPolygon(pt, piece.points) ||
+            areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+          ) {
+            const probePt = pointInPolygon(pt, piece.points)
+              ? pt
+              : closestPointOnPolyEdge(pt, piece.points);
+            const edgeSurfaceZ = sampleSlopedRampElevationAtPoint(
+              probePt,
+              piece,
+              terrain,
+              rampGrad,
+              impassableTag
+            );
+            // Allow smooth entry when entering from the low/toe grade or already ascending this ramp
+            if (
+              nextRampId !== piece.id &&
+              curRampId !== piece.id &&
+              edgeSurfaceZ > effectiveFloorForClearance + freeStep + 1e-4
+            ) {
+              return failRes();
+            }
+          }
           continue;
         }
+
+        const pieceRise = piece.floorZ - effectiveFloorForClearance;
+        if (pieceRise <= freeStep + 1e-4) continue;
+
+        // If the unit is already ascending a continuous open_slope ramp whose crest docks flush
+        // to this piece, allow leading rim overhang onto the crest while climbing upslope.
+        if (
+          (nextRampId !== null || curRampId !== null) &&
+          ((nextRampId && rampGradientById.get(nextRampId)?.crestPieceId === piece.id) ||
+            (curRampGrad && curRampGrad.crestPieceId === piece.id))
+        ) {
+          const activeGrad =
+            (nextRampId ? rampGradientById.get(nextRampId) : null) ?? curRampGrad;
+          if (
+            activeGrad &&
+            (effectiveFloorForClearance >= piece.floorZ - freeStep - 0.35 ||
+              (ux * activeGrad.upslope.x + uy * activeGrad.upslope.y > 0.25 &&
+                effectiveFloorForClearance >= activeGrad.lowZ + (activeGrad.highZ - activeGrad.lowZ) * 0.25))
+          ) {
+            continue;
+          }
+        }
+
         if (
           pointInPolygon(pt, piece.points) ||
           areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
         ) {
-          return {
-            ok: false,
-            nextZ: curZ,
-            nextOnSlope: curOnSlope,
-            nextExiting: new Set(exitingHighPieces),
-          };
+          return failRes();
         }
       }
     }
 
     // Check unit base collisions at nextZ
     if (overlapsUnitBlocker(pt, nextZ)) {
-      return {
-        ok: false,
-        nextZ: curZ,
-        nextOnSlope: curOnSlope,
-        nextExiting: new Set(exitingHighPieces),
-      };
+      return failRes();
+    }
+
+    // Check enemy 1.0" engagement zone prohibition
+    const engCheck = violatesEnemyEngagementZone(pt, nextZ, engagedGaps);
+    if (engCheck.violated) {
+      return failRes();
     }
 
     return {
       ok: true,
       nextZ,
-      nextOnSlope: candCenterOnSlope || (candTouchingSlope && nextZ >= curZ - 1e-4),
+      nextRampId,
       nextExiting,
+      nextEngagedGaps: engCheck.nextEngagedGaps,
     };
   };
 
-  const isCleanRestingPose = (pt: Point2D, zVal: number): boolean => {
+  const isCleanRestingPose = (
+    pt: Point2D,
+    zVal: number,
+    engagedGaps: ReadonlyMap<string, number>
+  ): boolean => {
     if (!isInsideBoard(pt)) return false;
     if (overlapsImpassableOrBarrier(pt, zVal)) return false;
     if (overlapsUnitBlocker(pt, zVal)) return false;
+    if (violatesEnemyEngagementZone(pt, zVal, engagedGaps).violated) {
+      return false;
+    }
     if (
       !isFootprintCleanAgainstSunkenTrenches(
         { center: pt, rot, base },
@@ -3087,16 +3237,22 @@ export function resolveSafeStraightLineDisplacement(input: {
       return false;
     }
     if (zVal > 0.05) {
-      const sup = computeBaseSupportAtElevation(
-        pt,
-        rot,
-        base,
-        zVal,
-        terrain,
-        movementRules
-      );
-      if (sup.supportedRatio < minSupportRatio - 1e-3) {
-        return false;
+      // Standing on a continuous sloped ramp itself is always supported
+      const topAtRest = getTopmostTerrainAtPoint(pt, terrain, {
+        ignoreTag: impassableTag,
+      });
+      if (!topAtRest || !rampGradientById.has(topAtRest.id)) {
+        const sup = computeBaseSupportAtElevation(
+          pt,
+          rot,
+          base,
+          zVal,
+          terrain,
+          movementRules
+        );
+        if (sup.supportedRatio < minSupportRatio - 1e-3) {
+          return false;
+        }
       }
     }
     return true;
@@ -3106,8 +3262,10 @@ export function resolveSafeStraightLineDisplacement(input: {
     ignoreTag: impassableTag,
   });
   let curZ = roundCoord(start.z);
-  let curOnSlope = isSlopePiece(startTop);
+  let curRampId: string | null =
+    startTop && rampGradientById.has(startTop.id) ? startTop.id : null;
   let curExiting = new Set<string>();
+  let curEngagedGaps = new Map<string, number>(initialEngagedEnemyGaps);
   let peakZ = curZ;
   let maxSingleDropInches = 0;
 
@@ -3118,6 +3276,7 @@ export function resolveSafeStraightLineDisplacement(input: {
     z: number;
     peakZ: number;
     maxSingleDropInches: number;
+    engagedGaps: Map<string, number>;
   }
 
   const samples: SweepSample[] = [
@@ -3128,6 +3287,7 @@ export function resolveSafeStraightLineDisplacement(input: {
       z: curZ,
       peakZ,
       maxSingleDropInches: 0,
+      engagedGaps: new Map(curEngagedGaps),
     },
   ];
 
@@ -3136,8 +3296,9 @@ export function resolveSafeStraightLineDisplacement(input: {
   let haltedByObstacle = false;
   let lastValidD = 0;
   let lastValidZ = curZ;
-  let lastValidOnSlope = curOnSlope;
+  let lastValidRampId = curRampId;
   let lastValidExiting = curExiting;
+  let lastValidEngagedGaps = curEngagedGaps;
 
   for (let i = 1; i <= totalSteps; i++) {
     const d = i === totalSteps ? maxDist : (maxDist * i) / totalSteps;
@@ -3145,22 +3306,35 @@ export function resolveSafeStraightLineDisplacement(input: {
       x: start.x + ux * d,
       y: start.y + uy * d,
     };
-    const res = evaluateSweepStep(cand, curZ, curOnSlope, curExiting);
+    const res = evaluateSweepStep(
+      cand,
+      curZ,
+      curRampId,
+      curExiting,
+      curEngagedGaps
+    );
     if (!res.ok) {
       haltedByObstacle = true;
-      // Bisect between `lastValidD` and `d` to halt flush against the obstacle face
+      // Bisect between `lastValidD` and `d` to halt `0.00"` flush against the obstacle face
       let lo = lastValidD;
       let hi = d;
       let loZ = lastValidZ;
-      let loSlope = lastValidOnSlope;
+      let loRampId = lastValidRampId;
       let loExiting = lastValidExiting;
+      let loEngaged = lastValidEngagedGaps;
       for (let iter = 0; iter < 8; iter++) {
         const mid = (lo + hi) * 0.5;
         const midPt: Point2D = {
           x: start.x + ux * mid,
           y: start.y + uy * mid,
         };
-        const midRes = evaluateSweepStep(midPt, loZ, loSlope, loExiting);
+        const midRes = evaluateSweepStep(
+          midPt,
+          loZ,
+          loRampId,
+          loExiting,
+          loEngaged
+        );
         if (midRes.ok) {
           lo = mid;
           if (midRes.nextZ < loZ - 1e-4) {
@@ -3170,8 +3344,9 @@ export function resolveSafeStraightLineDisplacement(input: {
             );
           }
           loZ = midRes.nextZ;
-          loSlope = midRes.nextOnSlope;
+          loRampId = midRes.nextRampId;
           loExiting = midRes.nextExiting;
+          loEngaged = midRes.nextEngagedGaps;
           peakZ = Math.max(peakZ, loZ);
         } else {
           hi = mid;
@@ -3185,6 +3360,7 @@ export function resolveSafeStraightLineDisplacement(input: {
           z: roundCoord(loZ),
           peakZ: roundCoord(peakZ),
           maxSingleDropInches: roundCoord(maxSingleDropInches),
+          engagedGaps: new Map(loEngaged),
         });
       }
       break;
@@ -3194,13 +3370,15 @@ export function resolveSafeStraightLineDisplacement(input: {
       maxSingleDropInches = Math.max(maxSingleDropInches, curZ - res.nextZ);
     }
     curZ = res.nextZ;
-    curOnSlope = res.nextOnSlope;
+    curRampId = res.nextRampId;
     curExiting = res.nextExiting;
+    curEngagedGaps = res.nextEngagedGaps;
     peakZ = Math.max(peakZ, curZ);
     lastValidD = d;
     lastValidZ = curZ;
-    lastValidOnSlope = curOnSlope;
+    lastValidRampId = curRampId;
     lastValidExiting = curExiting;
+    lastValidEngagedGaps = curEngagedGaps;
     samples.push({
       d,
       x: roundCoord(cand.x),
@@ -3208,17 +3386,20 @@ export function resolveSafeStraightLineDisplacement(input: {
       z: roundCoord(curZ),
       peakZ: roundCoord(peakZ),
       maxSingleDropInches: roundCoord(maxSingleDropInches),
+      engagedGaps: new Map(curEngagedGaps),
     });
   }
 
   // Constrained rim-straddle & ledge-overhang sanitization strictly within `[0, maxReachableDist]`
   // (never nudges forward past the halting obstacle!).
   let chosen: SweepSample = samples[samples.length - 1];
-  if (!isCleanRestingPose({ x: chosen.x, y: chosen.y }, chosen.z)) {
+  if (
+    !isCleanRestingPose({ x: chosen.x, y: chosen.y }, chosen.z, chosen.engagedGaps)
+  ) {
     let foundClean: SweepSample | null = null;
     for (let idx = samples.length - 2; idx >= 0; idx--) {
       const s = samples[idx];
-      if (isCleanRestingPose({ x: s.x, y: s.y }, s.z)) {
+      if (isCleanRestingPose({ x: s.x, y: s.y }, s.z, s.engagedGaps)) {
         foundClean = s;
         break;
       }

@@ -3,7 +3,10 @@ import {
   isUnitNonBlocking,
   roundCoord,
 } from "../../../engine/geometry";
-import { resolveSafeLedgeOrDisplacementLanding } from "../../../engine/matchLoop";
+import {
+  resolveSafeLedgeOrDisplacementLanding,
+} from "../../../engine/matchLoop";
+import { runForcedDisplacementPostHooks } from "./forcedDisplacement";
 import type {
   CombatLogEntry,
   MatchState,
@@ -110,6 +113,7 @@ function applyCombatUnitDeltaToDraft(
   if (flagSet.has("ooa")) flagSet.delete("down");
   u.flags = [...flagSet];
   if (delta.movedTo) {
+    const prevPose = { x: u.x, y: u.y, z: u.z, rot: u.rot };
     const prof = findUnitProfile(draft, delta.unitId);
     if (prof && !isUnitNonBlocking(u, ruleset.statusFlags)) {
       const prevZ = u.z;
@@ -153,6 +157,17 @@ function applyCombatUnitDeltaToDraft(
       u.x = roundCoord(delta.movedTo.x);
       u.y = roundCoord(delta.movedTo.y);
       u.z = roundCoord(delta.movedTo.z);
+    }
+    if (
+      Math.hypot(u.x - prevPose.x, u.y - prevPose.y, u.z - prevPose.z) > 1e-4
+    ) {
+      runForcedDisplacementPostHooks({
+        draft,
+        ruleset,
+        movedUnitId: delta.unitId,
+        causedByUnitId: delta.forcedMovedByUnitId ?? null,
+        prevPose,
+      });
     }
   }
 }

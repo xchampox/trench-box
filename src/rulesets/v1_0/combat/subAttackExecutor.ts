@@ -2,7 +2,6 @@ import {
   computeStraightLinePullDestination,
   evaluateAttackTargetLegality,
   getInjuryKeepCount,
-  isBaseEligibleForMaxDiameterMm,
   resolveBlastAndScatterTargets,
   resolveCombatActionRoll,
   resolveShootingIntoMeleePreRoll,
@@ -26,7 +25,6 @@ import {
 } from "../../../engine/geometry";
 import {
   resolveSafeLedgeOrDisplacementLanding,
-  resolveSafeStraightLineDisplacement,
   sanitizeLedgeDropOffLanding,
 } from "../../../engine/matchLoop";
 import type {
@@ -53,7 +51,6 @@ import {
 } from "../loadoutRules";
 import {
   evaluateUnitStuntModifiers,
-  executeV1FallingInjury,
   executeV1LedgeKnockdown,
 } from "../stuntRules";
 import {
@@ -138,6 +135,10 @@ import {
   resolveEffectiveTenderiserMaulMode,
   evaluateAttack,
 } from "./previewAndOdds";
+import {
+  resolveRulesetForcedDisplacement,
+  type RulesetForcedDisplacementResult,
+} from "./forcedDisplacement";
 
 /* ============================================================================
  * Deterministic Combat Sub-Attack Executor (Produces Atomic State Commit Plan)
@@ -159,6 +160,8 @@ export interface PerTargetInjuryDecision {
   perversionSinStripped?: number;
   naamahriteOpponentIgnoreArmour?: boolean;
   tormentorPullInches?: number;
+  lancePullInches?: number;
+  forcedMoveDistanceOverride?: number;
   manualInjuryDice?: readonly number[] | null;
   manualLedgeSaveDice?: readonly number[] | null;
   manualLedgeFallInjuryDice?: readonly number[] | null;
@@ -246,6 +249,8 @@ export interface UnitCombatStateDelta {
   removeFlags: string[];
   setOracleCloakUsedTurn?: number;
   movedTo?: { x: number; y: number; z: number };
+  forcedMovedByUnitId?: string;
+  triggersRetreatFreeStrikes?: boolean;
 }
 
 export interface DeferredLedgeFallCheckPlan {
@@ -278,6 +283,7 @@ export interface ExecutedCombatSubAttackPlan {
     isMeleeChainSplash: boolean;
     injury: ResolvedTargetInjury;
     pulledTo?: { x: number; y: number; z: number; movedInches: number } | null;
+    forcedMoveTelemetry?: string | null;
   }>;
   unitDeltas: UnitCombatStateDelta[];
   removedTerrainIds?: string[];
@@ -2015,6 +2021,107 @@ export function executeCombatSubAttack(
       effectiveManualInjuryDice = rollMeltArmourInjuryDice(meltKeep, meltDiceMod, rng);
     }
 
+    // Lance of Asmoday Ranged non-Crit Success `Yours to Take` (Court Compendium p. 27):
+    // Before making the Injury Roll, pull target up to D6" straight toward attacker (`allowUpwardClimb: true`).
+    let pulledTo: { x: number; y: number; z: number; movedInches: number } | null =
+      null;
+    let forcedPullFallSummary: CombatLogTargetSummary["forcedPullFall"];
+    let forcedMoveTelemetry: string | null = null;
+    const preInjuryForcedNotes: string[] = [];
+    const preInjuryDelta = getOrCreateDelta(deltaMap, slot.profile.id);
+    const applyForcedDisplacementResult = (
+      disp: RulesetForcedDisplacementResult,
+      notesTarget: string[],
+      opts?: { recordPull?: boolean; triggerRetreatFreeStrikes?: boolean }
+    ): void => {
+      if (disp.notes.length > 0) {
+        notesTarget.push(...disp.notes);
+      }
+      if (disp.telemetryTag && !forcedMoveTelemetry) {
+        forcedMoveTelemetry = disp.telemetryTag;
+      }
+      if (disp.moved && disp.movedTo) {
+        preInjuryDelta.movedTo = { ...disp.movedTo };
+        preInjuryDelta.forcedMovedByUnitId = attackerId;
+        if (!preInjuryDelta.removeFlags.includes("dug_in")) {
+          preInjuryDelta.removeFlags.push("dug_in");
+        }
+        if (opts?.recordPull) {
+          pulledTo = {
+            x: disp.movedTo.x,
+            y: disp.movedTo.y,
+            z: disp.movedTo.z,
+            movedInches: disp.movedInches,
+          };
+        }
+        if (opts?.triggerRetreatFreeStrikes) {
+          preInjuryDelta.triggersRetreatFreeStrikes = true;
+        }
+        for (const [mk, mv] of Object.entries(disp.fallMarkerDeltas)) {
+          addMarkerDelta(preInjuryDelta, mk, mv);
+        }
+        for (const f of disp.fallAddFlags) {
+          if (f && !preInjuryDelta.addFlags.includes(f)) {
+            preInjuryDelta.addFlags.push(f);
+          }
+        }
+        if (disp.fallRollLogEntries.length > 0) {
+          rollLogEntries.push(...disp.fallRollLogEntries);
+        }
+        if (disp.fallSummary && !forcedPullFallSummary) {
+          forcedPullFallSummary = disp.fallSummary;
+        }
+      }
+    };
+
+    if (
+      action.isLanceOfAsmoday &&
+      action.isRangedAttack &&
+      actionRoll.outcome === "SUCCESS" &&
+      slot.profile.id === effectiveTargetUnit?.profile.id
+    ) {
+      const pullDist =
+        tDecision.lancePullInches ??
+        tDecision.forcedMoveDistanceOverride ??
+        Math.floor(rng() * 6) + 1;
+      if (pullDist > 0) {
+        const rawPulled = computeStraightLinePullDestination({
+          board: state.board,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          losRules: ruleset.los,
+          attackerProfile,
+          attackerState,
+          targetProfile: slot.profile,
+          targetState: slot.state,
+          allUnits,
+          pullDistanceInches: Math.min(6, pullDist),
+        });
+        const lancePull = resolveRulesetForcedDisplacement({
+          state,
+          ruleset,
+          targetProfile: slot.profile,
+          targetState: slot.state,
+          targetIsDown: slot.state.flags.includes("down"),
+          distanceInches: Math.min(6, pullDist),
+          direction: "pull_toward",
+          originPoint: { x: attackerState.x, y: attackerState.y },
+          sourceLabel: "Yours to Take (Lance of Asmoday)",
+          allowUpwardClimb: true,
+          allowDownwardDrop: true,
+          forbidEnemyEngagementZone: false,
+          allowWhenDown: false,
+          rawDestOverride: { x: rawPulled.x, y: rawPulled.y, z: rawPulled.z },
+          blockers: buildActiveBlockersExcluding(slot.profile.id),
+          manualFallInjuryDice: tDecision.manualPullFallInjuryDice,
+          rng,
+        });
+        applyForcedDisplacementResult(lancePull, preInjuryForcedNotes, {
+          recordPull: true,
+        });
+      }
+    }
+
     const injury = resolveTargetInjury({
       rulesetDice: ruleset.dice,
       targetCurrentBlood: liveTargetPool.effectiveEngineBloodPool,
@@ -2403,76 +2510,167 @@ export function executeCombatSubAttack(
       }
     }
 
-    // Light of Samael push: if not OoA and <=40mm and not immovable, push D6" straight away from caster
+    if (preInjuryForcedNotes.length > 0) {
+      injury.notes.unshift(...preInjuryForcedNotes);
+    }
+
+    const targetIsOoaAfterInjury =
+      injury.appliesOoaFlag || tDelta.addFlags.includes("ooa");
+    const targetIsDownAfterInjury =
+      slot.state.flags.includes("down") ||
+      injury.appliesDownFlag ||
+      tDelta.addFlags.includes("down");
+    const targetFactionIdForDisp = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      slot.profile
+    );
+    const targetEffKwsForDisp = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      targetFactionIdForDisp,
+      slot.profile
+    );
+
+    // Unified Post-Injury Straight-Line Knockbacks (`allowUpwardClimb: false`)
+    // 1. Light of Samael (Court Pride p. 17): D6" away, <=40mm, even if Down
+    if (action.isLightOfSamael && !targetIsOoaAfterInjury) {
+      const pushDist =
+        tDecision.forcedMoveDistanceOverride ?? Math.floor(rng() * 6) + 1;
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: pushDist,
+        direction: "push_away",
+        originPoint: { x: attackerState.x, y: attackerState.y },
+        sourceLabel: "Light of Samael",
+        maxBaseDiameterMm: 40,
+        allowUpwardClimb: false,
+        allowDownwardDrop: true,
+        forbidEnemyEngagementZone: false,
+        allowWhenDown: true,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        rng,
+      });
+      applyForcedDisplacementResult(disp, injury.notes);
+    }
+
+    // 2. Rocket-Propelled Grenade `Disposable Rocket` (Rulebook p. 73): D6" straight away
+    if (action.isRocketPropelledGrenade && !targetIsOoaAfterInjury) {
+      const pushDist =
+        tDecision.forcedMoveDistanceOverride ?? Math.floor(rng() * 6) + 1;
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: pushDist,
+        direction: "push_away",
+        originPoint: { x: attackerState.x, y: attackerState.y },
+        sourceLabel: "Rocket-Propelled Grenade",
+        allowUpwardClimb: false,
+        allowDownwardDrop: true,
+        forbidEnemyEngagementZone: false,
+        allowWhenDown: false,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        rng,
+      });
+      applyForcedDisplacementResult(disp, injury.notes);
+    }
+
+    // 3. Sultanate Grand Cannon / Mobile Sultanate Grand Cannon `Unstoppable Object` (Rulebook p. 72 / Sultanate p. 21): D6" away, even if Down
+    if (action.isSultanateGrandCannon && !targetIsOoaAfterInjury) {
+      const pushDist =
+        tDecision.forcedMoveDistanceOverride ?? Math.floor(rng() * 6) + 1;
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: pushDist,
+        direction: "push_away",
+        originPoint: { x: attackerState.x, y: attackerState.y },
+        sourceLabel: action.shortLabel,
+        allowUpwardClimb: false,
+        allowDownwardDrop: true,
+        forbidEnemyEngagementZone: false,
+        allowWhenDown: true,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        rng,
+      });
+      applyForcedDisplacementResult(disp, injury.notes);
+    }
+
+    // 4. Sea Hag Infernal Bomb `Mighty Explosion` (Naval Raiders p. 34):
+    // D3" per hit model (even if Down): direct/base-scatter hit -> away from Sea Hag; splash -> radially away from landed blast point.
+    if (action.isInfernalBomb && !targetIsOoaAfterInjury) {
+      const pushDist =
+        tDecision.forcedMoveDistanceOverride ?? Math.floor(rng() * 3) + 1;
+      const blastCenter =
+        blastOutcome?.blastCenter ??
+        preview.targetPoint ?? { x: attackerState.x, y: attackerState.y };
+      const originPt = slot.getsDirectOrScatterBaseBonus
+        ? { x: attackerState.x, y: attackerState.y }
+        : { x: blastCenter.x, y: blastCenter.y };
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: pushDist,
+        direction: "push_away",
+        originPoint: originPt,
+        sourceLabel: "Mighty Explosion (Infernal Bomb)",
+        allowUpwardClimb: false,
+        allowDownwardDrop: true,
+        forbidEnemyEngagementZone: false,
+        allowWhenDown: true,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        rng,
+      });
+      applyForcedDisplacementResult(disp, injury.notes);
+    }
+
+    // 5. Combat Biologist Vivisector `Inflict Pain` (Mercenaries p. 9):
+    // Crit vs non-ARTIFICIAL <=40mm: D3" straight away (`allowUpwardClimb: false`, `allowDownwardDrop: false`,
+    // `forbidEnemyEngagementZone: true`, Retreat Free Strikes preserved).
     if (
-      action.isLightOfSamael &&
-      !injury.appliesOoaFlag &&
-      !def.cannotBeForcedMoved &&
-      isBaseEligibleForMaxDiameterMm(slot.profile, 40)
+      action.isVivisector &&
+      action.isMeleeAttack &&
+      actionRoll.isCrit &&
+      !targetIsOoaAfterInjury &&
+      !targetEffKwsForDisp.has("ARTIFICIAL")
     ) {
-      const pushDist = Math.floor(rng() * 6) + 1;
-      const dx = slot.state.x - attackerState.x;
-      const dy = slot.state.y - attackerState.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 1e-4) {
-        const rawPushDest = {
-          x: slot.state.x + (dx / len) * pushDist,
-          y: slot.state.y + (dy / len) * pushDist,
-          z: slot.state.z,
-        };
-        const pushed = resolveSafeStraightLineDisplacement({
-          start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
-          rawDest: rawPushDest,
-          rot: slot.state.rot,
-          base: slot.profile.base,
-          effHeight: getEffectiveSilhouetteHeight(
-            slot.profile,
-            slot.state,
-            ruleset.statusFlags
-          ),
-          terrain: state.terrain,
-          movementRules: ruleset.movement,
-          blockers: buildActiveBlockersExcluding(slot.profile.id),
-          board: state.board,
-          allowUpwardClimb: false,
-        });
-        if (pushed.movedInches > 1e-3) {
-          tDelta.movedTo = { x: pushed.x, y: pushed.y, z: pushed.z };
-          tDelta.removeFlags.push("dug_in");
-          injury.notes.push(`Light of Samael: pushed ${pushed.movedInches.toFixed(1)}" away`);
-          const pushDropInches = roundCoord(
-            Math.max(
-              0,
-              slot.state.z - pushed.z,
-              pushed.maxSingleDropInches,
-              pushed.totalDropFromPeakInches
-            )
-          );
-          if (pushDropInches >= ruleset.movement.fallMinDropInches - 1e-6) {
-            const pushFall = executeV1FallingInjury(
-              state,
-              ruleset,
-              slot.profile.id,
-              {
-                dropInches: pushDropInches,
-                fallLandingPos: { x: pushed.x, y: pushed.y },
-                fallLandingZ: pushed.z,
-              },
-              { rng }
-            );
-            if (pushFall) {
-              for (const [mk, mv] of Object.entries(pushFall.markerDeltas)) {
-                addMarkerDelta(tDelta, mk, mv);
-              }
-              for (const f of pushFall.addFlags) {
-                if (f && !tDelta.addFlags.includes(f)) tDelta.addFlags.push(f);
-              }
-              rollLogEntries.push(...pushFall.rollLogEntries);
-              injury.notes.push(...pushFall.notes);
-            }
-          }
-        }
-      }
+      const pushDist =
+        tDecision.forcedMoveDistanceOverride ?? Math.floor(rng() * 3) + 1;
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: pushDist,
+        direction: "push_away",
+        originPoint: { x: attackerState.x, y: attackerState.y },
+        sourceLabel: "Inflict Pain (Vivisector)",
+        maxBaseDiameterMm: 40,
+        allowUpwardClimb: false,
+        allowDownwardDrop: false,
+        forbidEnemyEngagementZone: true,
+        allowWhenDown: false,
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        rng,
+      });
+      applyForcedDisplacementResult(disp, injury.notes, {
+        triggerRetreatFreeStrikes:
+          disp.moved && action.actionMode !== "free_strike",
+      });
     }
 
     // Apply Mortal Suffering +Sin to chosen friendly DEMONIC recipient (defaults to attacker if DEMONIC, else first eligible)
@@ -2517,18 +2715,9 @@ export function executeCombatSubAttack(
       injury.notes.push("Exterminans Omnium (FIRE): +1 Sin on attacker");
     }
 
-    // Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base (+ Falling check if pulled off >= 3.0" ledge, Fix #6)
-    let pulledTo: ReturnType<typeof resolveSafeStraightLineDisplacement> | null =
-      null;
-    let forcedPullFallSummary: CombatLogTargetSummary["forcedPullFall"];
+    // 6. Tormentor Chain `Dragged Forwards` <= 12" straight-line pull on <= 40mm base (Rulebook p. 36)
     const pullReq = tDecision.tormentorPullInches ?? 0;
-    if (
-      action.isTormentorChain &&
-      pullReq > 0 &&
-      !injury.appliesOoaFlag &&
-      !def.cannotBeForcedMoved &&
-      isBaseEligibleForMaxDiameterMm(slot.profile, 40)
-    ) {
+    if (action.isTormentorChain && pullReq > 0 && !targetIsOoaAfterInjury) {
       const rawPulled = computeStraightLinePullDestination({
         board: state.board,
         terrain: state.terrain,
@@ -2541,87 +2730,27 @@ export function executeCombatSubAttack(
         allUnits,
         pullDistanceInches: Math.min(12, pullReq),
       });
-      // Rulebook p. 36 "Dragged Forwards": Tormentor Chain allows Climb, Jump, or Jump Down
-      // during the straight-line pull (`allowUpwardClimb: true`) while the forward 0->maxDist
-      // sweep still halts flush against Impassable terrain and intervening unit bases.
-      pulledTo = resolveSafeStraightLineDisplacement({
-        start: { x: slot.state.x, y: slot.state.y, z: slot.state.z },
-        rawDest: { x: rawPulled.x, y: rawPulled.y, z: rawPulled.z },
-        rot: slot.state.rot,
-        base: slot.profile.base,
-        effHeight: getEffectiveSilhouetteHeight(
-          slot.profile,
-          slot.state,
-          ruleset.statusFlags
-        ),
-        terrain: state.terrain,
-        movementRules: ruleset.movement,
-        blockers: buildActiveBlockersExcluding(slot.profile.id),
-        board: state.board,
+      const disp = resolveRulesetForcedDisplacement({
+        state,
+        ruleset,
+        targetProfile: slot.profile,
+        targetState: slot.state,
+        targetIsDown: targetIsDownAfterInjury,
+        distanceInches: Math.min(12, pullReq),
+        direction: "pull_toward",
+        originPoint: { x: attackerState.x, y: attackerState.y },
+        sourceLabel: "Dragged Forwards",
+        maxBaseDiameterMm: 40,
         allowUpwardClimb: true,
+        allowDownwardDrop: true,
+        forbidEnemyEngagementZone: false,
+        allowWhenDown: true,
+        rawDestOverride: { x: rawPulled.x, y: rawPulled.y, z: rawPulled.z },
+        blockers: buildActiveBlockersExcluding(slot.profile.id),
+        manualFallInjuryDice: tDecision.manualPullFallInjuryDice,
+        rng,
       });
-      if (pulledTo.movedInches > 1e-3) {
-        tDelta.movedTo = {
-          x: pulledTo.x,
-          y: pulledTo.y,
-          z: pulledTo.z,
-        };
-        tDelta.removeFlags.push("dug_in");
-        injury.notes.push(
-          `Dragged Forwards: pulled ${pulledTo.movedInches.toFixed(1)}" toward attacker`
-        );
-
-        const pullDropInches = roundCoord(
-          Math.max(
-            0,
-            slot.state.z - pulledTo.z,
-            pulledTo.maxSingleDropInches,
-            pulledTo.totalDropFromPeakInches
-          )
-        );
-        if (pullDropInches >= ruleset.movement.fallMinDropInches - 1e-6) {
-          const pullFall = executeV1FallingInjury(
-            state,
-            ruleset,
-            slot.profile.id,
-            {
-              dropInches: pullDropInches,
-              fallLandingPos: { x: pulledTo.x, y: pulledTo.y },
-              fallLandingZ: pulledTo.z,
-            },
-            {
-              manualInjuryDice: tDecision.manualPullFallInjuryDice,
-              rng,
-            }
-          );
-          if (pullFall) {
-            for (const [mk, mv] of Object.entries(pullFall.markerDeltas)) {
-              addMarkerDelta(tDelta, mk, mv);
-            }
-            for (const f of pullFall.addFlags) {
-              if (f && !tDelta.addFlags.includes(f)) {
-                tDelta.addFlags.push(f);
-              }
-            }
-            rollLogEntries.push(...pullFall.rollLogEntries);
-            injury.notes.push(...pullFall.notes);
-            forcedPullFallSummary = {
-              dropInches: pullDropInches,
-              fallInjuryDice:
-                pullFall.injuryResult && pullFall.injuryResult.allDice.length > 0
-                  ? pullFall.injuryResult.allDice
-                  : undefined,
-              fallInjuryTotal:
-                pullFall.injuryResult && pullFall.injuryResult.allDice.length > 0
-                  ? pullFall.injuryResult.total
-                  : undefined,
-              fallOutcomeLabel:
-                pullFall.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
-              immuneToFallInjury: pullFall.skippedRoll,
-            };
-          }
-        }
-      }
+      applyForcedDisplacementResult(disp, injury.notes, { recordPull: true });
     }
 
     // Lance of Asmoday Ranged Critical `New Sensations`: primary target is also Taken Down if still standing after Injury Roll (Fix #6)
@@ -2900,6 +3029,7 @@ export function executeCombatSubAttack(
       isMeleeChainSplash: slot.isMeleeChainSplash,
       injury,
       pulledTo,
+      forcedMoveTelemetry,
     });
 
     const fallCausedOoA =
@@ -2936,6 +3066,7 @@ export function executeCombatSubAttack(
       ...(forcedPullFallSummary
         ? { forcedPullFall: forcedPullFallSummary }
         : {}),
+      ...(forcedMoveTelemetry ? { forcedMoveTelemetry } : {}),
       notes: [...injury.notes],
     });
   }

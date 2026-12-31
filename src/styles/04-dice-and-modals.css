@@ -645,7 +645,7 @@
   max-width: min(440px, calc(100% - 32px));
   z-index: 120;
   pointer-events: none;
-  transition: bottom 0.14s ease-out;
+  transition: bottom 0.14s ease-out, left 0.14s ease-out;
 }
 
 .toast-container:empty {

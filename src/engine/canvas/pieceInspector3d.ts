@@ -10,10 +10,13 @@ import {
   getPolygonEdgeOutwardNormal,
   getUnitBodyCoreRadiusInches,
   isNonStandableBarrierPiece,
+  isSlopedRampPiece,
   isUnitNonBlocking,
   pointInPolygon,
   polygonCentroid,
+  resolveSlopedRampGradient,
   roundCoord,
+  sampleSlopedRampElevationAtPoint,
   signedPolygonArea2,
 } from "../geometry";
 import type {
@@ -495,15 +498,28 @@ export function resolveCutawayEffectiveVerticalBounds(
     isSkyHigh && contextPieces
       ? resolveInspectorVisualTopZ(piece, contextPieces)
       : bounds.topZ;
-  const isCutawayGhosted = cutawayUpperFloors && isPieceCutawayGhosted(piece);
+  const isRamp = isSlopedRampPiece(piece) || isWalkableRampPiece(piece);
+  let isGroundAnchoredRamp = false;
+  if (isRamp) {
+    const grad = contextPieces
+      ? resolveSlopedRampGradient(piece, contextPieces)
+      : null;
+    isGroundAnchoredRamp = grad
+      ? grad.lowZ < 2.0 - 1e-4
+      : piece.floorZ < 2.0 - 1e-4;
+  }
+  const isCutawayGhosted =
+    cutawayUpperFloors && !isGroundAnchoredRamp && isPieceCutawayGhosted(piece);
   const isWallOrPillar =
-    piece.partRole === "wall" ||
-    piece.tags.includes("wall") ||
-    piece.tags.includes("impassable") ||
-    isNonStandableBarrierPiece(piece);
+    !isRamp &&
+    (piece.partRole === "wall" ||
+      piece.tags.includes("wall") ||
+      piece.tags.includes("impassable") ||
+      isNonStandableBarrierPiece(piece));
   const shouldClampToStump =
     cutawayUpperFloors &&
     !isCutawayGhosted &&
+    !isRamp &&
     !isSkyHigh &&
     !bounds.isHollow &&
     !bounds.isSunken &&
@@ -576,6 +592,51 @@ export function subdivideVerticalWallQuad(
         { x: b.x, y: b.y, z: zBottom },
         { x: b.x, y: b.y, z: zTop },
         { x: a.x, y: a.y, z: zTop },
+      ],
+      isFirstSegment: i === 0,
+      isLastSegment: i === count - 1,
+    });
+  }
+  return out;
+}
+
+/**
+ * Subdivides a sloped trapezoidal/triangular vertical side-cheek quad `(p0 -> p1)`
+ * from `zBottom` up to linearly varying `(zTop0 -> zTop1)` into `<= maxSegmentLength`
+ * sub-quads so nearby unit cylinders depth-sort cleanly with zero Z-fighting.
+ */
+export function subdivideSlopedVerticalWallQuad(
+  p0: Point2D,
+  p1: Point2D,
+  zBottom: number,
+  zTop0: number,
+  zTop1: number,
+  maxSegmentLength = WALL_QUAD_SUBDIVISION_MAX_INCHES
+): SubdividedWallQuad3D[] {
+  const segLen = distance2D(p0, p1);
+  const maxSeg = Math.max(0.25, maxSegmentLength);
+  const count = segLen <= maxSeg + 1e-4 ? 1 : Math.ceil(segLen / maxSeg);
+  const out: SubdividedWallQuad3D[] = [];
+  for (let i = 0; i < count; i++) {
+    const t0 = i / count;
+    const t1 = (i + 1) / count;
+    const a: Point2D = {
+      x: roundCoord(p0.x + (p1.x - p0.x) * t0),
+      y: roundCoord(p0.y + (p1.y - p0.y) * t0),
+    };
+    const b: Point2D = {
+      x: roundCoord(p0.x + (p1.x - p0.x) * t1),
+      y: roundCoord(p0.y + (p1.y - p0.y) * t1),
+    };
+    const za = roundCoord(zTop0 + (zTop1 - zTop0) * t0);
+    const zb = roundCoord(zTop0 + (zTop1 - zTop0) * t1);
+    if (Math.max(za, zb) <= zBottom + 0.03) continue;
+    out.push({
+      points: [
+        { x: a.x, y: a.y, z: zBottom },
+        { x: b.x, y: b.y, z: zBottom },
+        { x: b.x, y: b.y, z: zb },
+        { x: a.x, y: a.y, z: za },
       ],
       isFirstSegment: i === 0,
       isLastSegment: i === count - 1,
@@ -1446,6 +1507,9 @@ interface RenderQuad3D {
   isSolidOccluder?: boolean;
   /** Optional edge stroke mask for subdivided quad seams (`[e01, e12, e23, e30]`) to hide interior split seams. */
   edgeStrokeMask?: readonly [boolean, boolean, boolean, boolean];
+  /** Optional subtle grade-direction tread lines rendered across a sloped ramp deck. */
+  treadLines3D?: ReadonlyArray<readonly [Point3D, Point3D]>;
+  treadStroke?: string;
 }
 
 export interface MaterialColors3D {
@@ -1600,47 +1664,201 @@ export function resolvePiece3DMaterial(
   };
 }
 
-function buildRampVertexElevations(
+export interface SlopedRampWedgeGeometry {
+  lowZ: number;
+  highZ: number;
+  baseZ: number;
+  vertexTopZs: number[];
+  topDeck: Point3D[];
+  sideCheekQuads: Array<{
+    quad: SubdividedWallQuad3D;
+    shadeLight: boolean;
+    totalSubsForEdge: number;
+  }>;
+  treadSegments: Array<[Point3D, Point3D]>;
+  culledCrestEdgeCount: number;
+}
+
+function isRampCrestEdgeFlushWithDeck(
+  p0: Point2D,
+  p1: Point2D,
+  z0: number,
+  z1: number,
   piece: TerrainPiece,
   allTerrain: readonly TerrainPiece[]
-): number[] {
-  const highZ = findConnectedUpperDeckFloorZ(piece, allTerrain);
-  const lowZ = roundCoord(piece.floorZ);
-  if (highZ === null || highZ <= lowZ + 0.15) {
-    return piece.points.map(() => Math.max(lowZ, piece.blockingZ));
-  }
-  // Find centroid of nearest elevated deck touching this ramp
-  let upperCenter: Point2D | null = null;
-  let bestDist = Number.POSITIVE_INFINITY;
-  const rc = polygonCentroid(piece.points);
+): boolean {
+  if (Math.abs(z0 - z1) > 0.15) return false;
+  const mid: Point2D = { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 };
   for (const other of allTerrain) {
     if (other.id === piece.id || other.points.length < 3) continue;
-    if (Math.abs(other.floorZ - highZ) > 0.2) continue;
-    if (!arePolygonsTouchingOrAdjacent(piece.points, other.points, 0.35)) continue;
-    const oc = polygonCentroid(other.points);
-    const d = distance2D(rc, oc);
-    if (d < bestDist) {
-      bestDist = d;
-      upperCenter = oc;
+    if (
+      other.tags.includes("smoke") ||
+      other.tags.includes("impassable") ||
+      isNonStandableBarrierPiece(other) ||
+      isSlopedRampPiece(other)
+    ) {
+      continue;
+    }
+    if (Math.abs(other.floorZ - z0) > 0.18) continue;
+    if (
+      pointInPolygon(mid, other.points) ||
+      distanceToPolygonEdges(mid, other.points) <= 0.12
+    ) {
+      return true;
     }
   }
-  if (!upperCenter) {
-    return piece.points.map(() => highZ);
-  }
-  const dx = upperCenter.x - rc.x;
-  const dy = upperCenter.y - rc.y;
-  const len = Math.max(1e-4, Math.hypot(dx, dy));
-  const ux = dx / len;
-  const uy = dy / len;
+  return false;
+}
 
-  const projs = piece.points.map((pt) => (pt.x - rc.x) * ux + (pt.y - rc.y) * uy);
-  const minP = Math.min(...projs);
-  const maxP = Math.max(...projs);
-  const span = Math.max(1e-4, maxP - minP);
-  return projs.map((p) => {
-    const t = Math.max(0, Math.min(1, (p - minP) / span));
-    return roundCoord(lowZ + (highZ - lowZ) * t);
-  });
+function isDeckEdgeFlushWithRampCrest(
+  p0: Point2D,
+  p1: Point2D,
+  deckFloorZ: number,
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): boolean {
+  const mid: Point2D = { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 };
+  for (const other of allTerrain) {
+    if (other.id === piece.id || other.points.length < 3) continue;
+    if (!isSlopedRampPiece(other) && !isWalkableRampPiece(other)) continue;
+    const grad = resolveSlopedRampGradient(other, allTerrain);
+    if (!grad || Math.abs(grad.highZ - deckFloorZ) > 0.18) continue;
+    if (
+      pointInPolygon(mid, other.points) ||
+      distanceToPolygonEdges(mid, other.points) <= 0.12
+    ) {
+      const z0 = sampleSlopedRampElevationAtPoint(p0, other, allTerrain, grad);
+      const z1 = sampleSlopedRampElevationAtPoint(p1, other, allTerrain, grad);
+      if (Math.abs(z0 - deckFloorZ) <= 0.18 && Math.abs(z1 - deckFloorZ) <= 0.18) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Builds complete watertight 3D wedge geometry for a sloped `open_slope` ramp piece:
+ * - Resolves each vertex's exact top elevation `topZ(v)` from `lowZ` (toe) to `highZ` (crest).
+ * - Emits sloped top deck, grade-direction tread contour ribs, and subdivided (`<= 1.25"`)
+ *   vertical side-cheek quads while culling internal co-planar crest seam faces.
+ */
+export function buildSlopedRampWedgeGeometry(
+  piece: TerrainPiece,
+  allTerrain: readonly TerrainPiece[]
+): SlopedRampWedgeGeometry {
+  const pts = piece.points;
+  const grad = resolveSlopedRampGradient(piece, allTerrain);
+  const lowZ = grad ? grad.lowZ : Math.min(0, roundCoord(piece.floorZ));
+  const highZ = grad
+    ? grad.highZ
+    : roundCoord(Math.max(piece.floorZ, piece.blockingZ));
+  const baseZ =
+    piece.undersideZ !== undefined
+      ? roundCoord(piece.undersideZ)
+      : Math.min(0, lowZ);
+
+  const vertexTopZs = pts.map((pt) =>
+    sampleSlopedRampElevationAtPoint(pt, piece, allTerrain, grad)
+  );
+  const topDeck: Point3D[] = pts.map((pt, idx) => ({
+    x: pt.x,
+    y: pt.y,
+    z: vertexTopZs[idx],
+  }));
+
+  const sideCheekQuads: SlopedRampWedgeGeometry["sideCheekQuads"] = [];
+  let culledCrestEdgeCount = 0;
+
+  for (let i = 0; i < pts.length; i++) {
+    const next = (i + 1) % pts.length;
+    const p0 = pts[i];
+    const p1 = pts[next];
+    const z0 = vertexTopZs[i];
+    const z1 = vertexTopZs[next];
+    if (Math.max(z0, z1) <= baseZ + 0.05) continue;
+    if (isRampCrestEdgeFlushWithDeck(p0, p1, z0, z1, piece, allTerrain)) {
+      culledCrestEdgeCount += 1;
+      continue;
+    }
+    const shadeLight = p1.x - p0.x + (p1.y - p0.y) >= 0;
+    const subs = subdivideSlopedVerticalWallQuad(p0, p1, baseZ, z0, z1);
+    for (const quad of subs) {
+      sideCheekQuads.push({
+        quad,
+        shadeLight,
+        totalSubsForEdge: subs.length,
+      });
+    }
+  }
+
+  // Grade-direction tread lines across the sloped deck (perpendicular to upslope)
+  const treadSegments: Array<[Point3D, Point3D]> = [];
+  if (grad && highZ > lowZ + 0.15) {
+    const tx = -grad.upslope.y;
+    const ty = grad.upslope.x;
+    const treadCount = Math.max(3, Math.min(6, Math.round(grad.span * 2.2)));
+    for (let k = 1; k <= treadCount; k++) {
+      const frac = k / (treadCount + 1);
+      const targetProj = grad.minProj + grad.span * frac;
+      const zVal = roundCoord(lowZ + (highZ - lowZ) * frac + 0.015);
+      const hits: Array<{ pt: Point2D; lat: number }> = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const pa =
+          (a.x - grad.centroid.x) * grad.upslope.x +
+          (a.y - grad.centroid.y) * grad.upslope.y;
+        const pb =
+          (b.x - grad.centroid.x) * grad.upslope.x +
+          (b.y - grad.centroid.y) * grad.upslope.y;
+        const dMin = Math.min(pa, pb);
+        const dMax = Math.max(pa, pb);
+        if (targetProj < dMin - 1e-5 || targetProj > dMax + 1e-5) continue;
+        if (Math.abs(pb - pa) <= 1e-5) continue;
+        const t = Math.max(0, Math.min(1, (targetProj - pa) / (pb - pa)));
+        const ix = a.x + (b.x - a.x) * t;
+        const iy = a.y + (b.y - a.y) * t;
+        const lat = (ix - grad.centroid.x) * tx + (iy - grad.centroid.y) * ty;
+        hits.push({ pt: { x: ix, y: iy }, lat });
+      }
+      if (hits.length >= 2) {
+        hits.sort((u, v) => u.lat - v.lat);
+        const a = hits[0].pt;
+        const b = hits[hits.length - 1].pt;
+        if (distance2D(a, b) > 0.25) {
+          // Inset slightly from ramp cheeks for crisp visual trim
+          const inset = Math.min(0.14, distance2D(a, b) * 0.08);
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy);
+          treadSegments.push([
+            {
+              x: roundCoord(a.x + (dx / len) * inset),
+              y: roundCoord(a.y + (dy / len) * inset),
+              z: zVal,
+            },
+            {
+              x: roundCoord(b.x - (dx / len) * inset),
+              y: roundCoord(b.y - (dy / len) * inset),
+              z: zVal,
+            },
+          ]);
+        }
+      }
+    }
+  }
+
+  return {
+    lowZ,
+    highZ,
+    baseZ,
+    vertexTopZs,
+    topDeck,
+    sideCheekQuads,
+    treadSegments,
+    culledCrestEdgeCount,
+  };
 }
 
 function drawPolygonProjected(
@@ -1960,6 +2178,8 @@ export interface Inspector3DPlacedLabel {
 
 export interface Inspector3DRenderSummary {
   drawnFaceCount: number;
+  /** Number of 3D sloped-ramp wedge faces (top deck + subdivided side cheeks) emitted (`M8A.4`). */
+  slopedRampFaceCount: number;
   /** Number of sunken trench vertical wall sub-quads emitted after interior miter culling (`M7F.9b`). */
   sunkenWallQuadCount: number;
   /** Number of sky-high (`blockingZ >= 20"`) obscuring volumes rendered with capped plume height. */
@@ -2052,6 +2272,7 @@ export function renderPieceInspector3D(
   const allTerrainFlat = allPieces.map((e) => e.piece);
 
   const quads: RenderQuad3D[] = [];
+  let slopedRampFaceCount = 0;
   let sunkenWallQuadCount = 0;
   let cappedPlumeCount = 0;
   const pendingPlumeLabels: Array<{
@@ -2078,8 +2299,8 @@ export function renderPieceInspector3D(
 
     const mat = resolvePiece3DMaterial(piece, vb, highlightApertures);
     const pts = piece.points;
-    const isRamp = isWalkableRampPiece(piece);
-    const isLadder = isLadderTerrainPiece(piece);
+    const isRamp = isSlopedRampPiece(piece) || isWalkableRampPiece(piece);
+    const isLadder = !isRamp && isLadderTerrainPiece(piece);
     const isSolidOpaquePiece =
       !isNearby &&
       !ghostedByCutaway &&
@@ -2157,43 +2378,38 @@ export function renderPieceInspector3D(
     }
 
     if (isRamp) {
-      const topZs = buildRampVertexElevations(piece, allTerrainFlat);
-      const botZ = Math.min(0, piece.floorZ);
-      const topFace: Point3D[] = pts.map((p, idx) => ({
-        x: p.x,
-        y: p.y,
-        z: topZs[idx],
-      }));
+      const wedge = buildSlopedRampWedgeGeometry(piece, allTerrainFlat);
+      slopedRampFaceCount += 1;
       quads.push({
-        points: topFace,
+        points: wedge.topDeck,
         fill: mat.topFill,
         stroke: mat.stroke,
         lineWidth: 1.25,
         alpha: baseAlpha,
         layerBias: 0.35,
         isSolidOccluder: false,
+        treadLines3D: wedge.treadSegments,
+        treadStroke: TERRAIN_MATERIAL_THEME.walkableRamp.stroke,
       });
-      for (let i = 0; i < pts.length; i++) {
-        const next = (i + 1) % pts.length;
-        const p0 = pts[i];
-        const p1 = pts[next];
-        const z0 = topZs[i];
-        const z1 = topZs[next];
-        if (Math.max(z0, z1) <= botZ + 0.05) continue;
-        const shadeLight = p1.x - p0.x + (p1.y - p0.y) >= 0;
+      for (const cheek of wedge.sideCheekQuads) {
+        slopedRampFaceCount += 1;
         quads.push({
-          points: [
-            { x: p0.x, y: p0.y, z: botZ },
-            { x: p1.x, y: p1.y, z: botZ },
-            { x: p1.x, y: p1.y, z: z1 },
-            { x: p0.x, y: p0.y, z: z0 },
-          ],
-          fill: shadeLight ? mat.sideFillLight : mat.sideFillDark,
+          points: cheek.quad.points,
+          fill: cheek.shadeLight ? mat.sideFillLight : mat.sideFillDark,
           stroke: mat.stroke,
           lineWidth: 0.9,
           alpha: baseAlpha,
           layerBias: 0.2,
           isSolidOccluder: isSolidOpaquePiece,
+          edgeStrokeMask:
+            cheek.totalSubsForEdge > 1
+              ? [
+                  true,
+                  cheek.quad.isLastSegment,
+                  true,
+                  cheek.quad.isFirstSegment,
+                ]
+              : undefined,
         });
       }
       continue;
@@ -2296,10 +2512,18 @@ export function renderPieceInspector3D(
     }
 
     // Vertical side faces between `[vb.bottomZ, effectiveTopZ]` — subdivided into <= 1.25" sub-quads
+    // Cull internal co-planar seam edges where a solid platform docks flush against an open_slope ramp crest.
     for (let i = 0; i < pts.length; i++) {
       const next = (i + 1) % pts.length;
       const p0 = pts[i];
       const p1 = pts[next];
+      if (
+        !isWallOrBarrier &&
+        !vb.isHollow &&
+        isDeckEdgeFlushWithRampCrest(p0, p1, effectiveTopZ, piece, allTerrainFlat)
+      ) {
+        continue;
+      }
       const shadeLight = p1.x - p0.x + (p1.y - p0.y) >= 0;
       const subWalls = subdivideVerticalWallQuad(
         p0,
@@ -2633,6 +2857,19 @@ export function renderPieceInspector3D(
         item.quad.dash,
         item.quad.edgeStrokeMask
       );
+      if (item.quad.treadLines3D && item.quad.treadLines3D.length > 0) {
+        ctx.strokeStyle =
+          item.quad.treadStroke ?? TERRAIN_MATERIAL_THEME.walkableRamp.stroke;
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        for (const [ta, tb] of item.quad.treadLines3D) {
+          const sa = projectPoint3D(ta, centroid, camera, viewport);
+          const sb = projectPoint3D(tb, centroid, camera, viewport);
+          ctx.moveTo(sa.x, sa.y);
+          ctx.lineTo(sb.x, sb.y);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     } else {
       drawSolidUnit3D(entry.unit);
@@ -3433,6 +3670,7 @@ export function renderPieceInspector3D(
 
   return {
     drawnFaceCount: projectedQuads.length,
+    slopedRampFaceCount,
     sunkenWallQuadCount,
     cappedPlumeCount,
     unitCount: unitEntries.length,

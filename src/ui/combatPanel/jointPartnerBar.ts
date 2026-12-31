@@ -7,6 +7,10 @@ export interface JointPartnerBarContext {
   store: EngineStore;
   onSwitched?: (nextUnitId: string) => void;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
 }
 
 /**
@@ -103,10 +107,14 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
     const isEnded =
       endedSet.has(prof.id) || state.units[prof.id]?.flags.includes("activated");
     const st = statusFor(prof.id);
+    const chipHighlightTargetId = isFocused ? otherId : prof.id;
+    const chipAnchorId = isFocused ? prof.id : act.unitId;
     return `
       <span class="cbt-joint-chip ${isFocused ? "is-focused" : ""} ${
       isEnded ? "is-ended" : ""
-    }" data-cbt-joint-unit="${escapeHtml(prof.id)}">
+    }" data-cbt-joint-unit="${escapeHtml(prof.id)}" data-ft-partner-id="${escapeHtml(
+      chipHighlightTargetId
+    )}" data-ft-anchor-id="${escapeHtml(chipAnchorId)}" tabindex="0">
         <strong>[${escapeHtml(prof.code)}]</strong> ${escapeHtml(
       prof.name
     )} <em class="cbt-joint-status">${escapeHtml(st)}</em>
@@ -134,6 +142,8 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
         id="cbt-joint-switch-btn"
         class="mini-btn brass-btn cbt-joint-switch-btn"
         data-cbt-switch-to="${escapeHtml(otherId)}"
+        data-ft-partner-id="${escapeHtml(otherId)}"
+        data-ft-anchor-id="${escapeHtml(act.unitId)}"
         ${switchDisabled ? "disabled" : ""}
         title="${escapeHtml(switchTip)}"
       >
@@ -153,10 +163,13 @@ export function mountJointPartnerBarInPanel(
 ): void {
   const state = ctx.store.getState();
   const html = buildJointPartnerBarHtml(state);
-  if (!html) return;
   if (typeof panelEl.querySelector !== "function") return;
   const existing = panelEl.querySelector("#cbt-joint-partner-bar");
-  if (existing) existing.remove();
+  if (existing) {
+    ctx.onHoverPartnerUnit?.(null);
+    existing.remove();
+  }
+  if (!html) return;
   if (typeof document !== "undefined" && typeof document.createElement === "function") {
     const wrap = document.createElement("div");
     wrap.innerHTML = html;
@@ -166,8 +179,30 @@ export function mountJointPartnerBarInPanel(
     }
   }
 
+  const barRoot = panelEl.querySelector<HTMLElement>("#cbt-joint-partner-bar");
+  if (barRoot && typeof barRoot.querySelectorAll === "function") {
+    barRoot
+      .querySelectorAll<HTMLElement>("[data-ft-partner-id]")
+      .forEach((el) => {
+        const partnerId = el.dataset.ftPartnerId ?? null;
+        const anchorId = el.dataset.ftAnchorId ?? null;
+        if (!partnerId) return;
+        const enter = (): void => {
+          ctx.onHoverPartnerUnit?.(partnerId, anchorId);
+        };
+        const leave = (): void => {
+          ctx.onHoverPartnerUnit?.(null);
+        };
+        el.addEventListener("pointerenter", enter);
+        el.addEventListener("pointerleave", leave);
+        el.addEventListener("focus", enter);
+        el.addEventListener("blur", leave);
+      });
+  }
+
   const switchBtn = panelEl.querySelector<HTMLButtonElement>("#cbt-joint-switch-btn");
   switchBtn?.addEventListener("click", () => {
+    ctx.onHoverPartnerUnit?.(null);
     const curState = ctx.store.getState();
     const act = curState.activeActivation;
     const targetId = switchBtn.dataset.cbtSwitchTo;

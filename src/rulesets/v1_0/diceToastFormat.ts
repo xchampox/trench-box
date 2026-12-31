@@ -21,9 +21,30 @@ export function formatToastActionOutcome(
   fallback = "OK"
 ): string {
   if (!outcome) return fallback;
-  if (outcome === "NO_ROLL") return "Auto (No Roll)";
-  if (outcome === "AUTO_SUCCESS") return "Auto-Hit";
-  return outcome;
+  switch (outcome.trim().toUpperCase()) {
+    case "NO_ROLL":
+      return "Auto (No Roll)";
+    case "AUTO_SUCCESS":
+    case "AUTO_HIT":
+      return "Auto-Hit";
+    case "BLOOD_ONLY":
+      return "🩸 +1 Blood";
+    case "INFECTION_ONLY":
+      return "☣ +1 Infection";
+    case "SIN_ONLY":
+      return "😈 +1 Sin";
+    case "NO_EFFECT":
+      return "No Effect";
+    case "MINOR_HIT":
+      return "Minor Hit";
+    case "DOWN":
+    case "TAKEN_DOWN":
+      return "Down";
+    case "OUT_OF_ACTION":
+      return "Out of Action";
+    default:
+      return outcome;
+  }
 }
 
 function inferSignedDiceMod(

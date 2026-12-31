@@ -516,6 +516,10 @@ export interface ActivationBarCallbacks {
   isReplayActive?: () => boolean;
   onReplayLastBot?: () => void;
   onStopReplay?: () => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
 }
 
 type OpenSubPopover =
@@ -548,6 +552,7 @@ export class ActivationBar {
 
   private lastSelectedUnitId: string | null = null;
   private stagedFireteamPartnerId = "";
+  private partnerHighlightActive = false;
   private openPopover: OpenSubPopover = null;
   private subPopoverDragState = createDraggablePersistedState();
   private subPopoverDragCtrl: DraggableController | null = null;
@@ -708,6 +713,34 @@ export class ActivationBar {
     this.selectedChargeTargetIds.add(targetId);
     this.openPopover = "charge";
     this.render();
+  }
+
+  private clearPartnerHighlightIfOwned(): void {
+    if (!this.partnerHighlightActive) return;
+    this.partnerHighlightActive = false;
+    this.callbacks.onHoverPartnerUnit?.(null);
+  }
+
+  private bindPartnerHoverElements(): void {
+    if (typeof this.rootEl.querySelectorAll !== "function") return;
+    this.rootEl
+      .querySelectorAll<HTMLElement>("[data-ft-partner-id]")
+      .forEach((el) => {
+        const partnerId = el.dataset.ftPartnerId ?? null;
+        const anchorId = el.dataset.ftAnchorId ?? null;
+        if (!partnerId) return;
+        const enter = (): void => {
+          this.partnerHighlightActive = true;
+          this.callbacks.onHoverPartnerUnit?.(partnerId, anchorId);
+        };
+        const leave = (): void => {
+          this.clearPartnerHighlightIfOwned();
+        };
+        el.addEventListener("pointerenter", enter);
+        el.addEventListener("pointerleave", leave);
+        el.addEventListener("focus", enter);
+        el.addEventListener("blur", leave);
+      });
   }
 
   private resetTransientForUnit(unitId: string | null): void {
@@ -1624,70 +1657,54 @@ export class ActivationBar {
       ruleset,
       profile.id
     );
-    const friendlyCandidates = state.scenarioState
-      ? eligibleJointPartners
-          .map((e) => ({
-            spec: e,
-            profile: this.store.findUnitProfile(e.partnerId),
-          }))
-          .filter(
-            (x): x is { spec: (typeof eligibleJointPartners)[number]; profile: UnitProfile } =>
-              Boolean(x.profile)
-          )
-      : state.rosters[profile.side].profiles
-          .filter((p) => {
-            if (p.id === profile.id) return false;
-            const pu = state.units[p.id];
-            return Boolean(
-              pu &&
-                !isUnitNonBlocking(pu, ruleset.statusFlags) &&
-                !pu.flags.includes("activated")
-            );
-          })
-          .map((p) => {
-            const match = eligibleJointPartners.find((e) => e.partnerId === p.id);
-            return {
-              spec:
-                match ?? {
-                  partnerId: p.id,
-                  code: p.code,
-                  name: p.name,
-                  kind: "warband" as const,
-                  endPolicy: "shared" as const,
-                  nonRiskyJointRolls: false,
-                  ruleLabel: "Fireteam",
-                  badgeLabel: "🔗 FT",
-                },
-              profile: p,
-            };
-          });
     this.lhpTourPreviewPoint = null;
     this.callbacks.onLeftHandPathResolved?.();
 
     if (
       this.stagedFireteamPartnerId &&
-      !friendlyCandidates.some((c) => c.profile.id === this.stagedFireteamPartnerId)
+      !eligibleJointPartners.some(
+        (c) => c.partnerId === this.stagedFireteamPartnerId
+      )
     ) {
       this.stagedFireteamPartnerId = "";
     }
 
-    const partnerOptsHtml = [
-      `<option value="">Solo Activation</option>`,
-      ...friendlyCandidates.map(
-        ({ spec, profile: p }) =>
-          `<option value="${escapeHtml(p.id)}" ${
-            p.id === this.stagedFireteamPartnerId ? "selected" : ""
-          }>${escapeHtml(spec.badgeLabel)} [${escapeHtml(p.code)}] ${escapeHtml(
-            p.name
-          )}</option>`
-      ),
-    ].join("");
-    const primaryJointCandidate =
-      eligibleJointPartners.length > 0 ? eligibleJointPartners[0] : null;
+    const hasEligibleJointPartner =
+      !isActivated && eligibleJointPartners.length > 0;
+    const jointQuickButtonsHtml = hasEligibleJointPartner
+      ? eligibleJointPartners
+          .map((cand, idx) => {
+            const isMonk =
+              cand.kind === "faithful_followers" ||
+              /faithful|monk/i.test(cand.ruleLabel);
+            const btnLabel =
+              eligibleJointPartners.length >= 2 && isMonk
+                ? `⚡ Monk (+[${escapeHtml(cand.code)}])`
+                : `⚡ Joint (+[${escapeHtml(cand.code)}])`;
+            return `
+              <button
+                type="button"
+                ${idx === 0 ? 'id="act-joint-quick-btn"' : ""}
+                class="act-btn act-primary-cta act-joint-partner-btn"
+                data-joint-partner-id="${escapeHtml(cand.partnerId)}"
+                data-ft-partner-id="${escapeHtml(cand.partnerId)}"
+                data-ft-anchor-id="${escapeHtml(profile.id)}"
+                title="Start simultaneous ${escapeHtml(
+                  cand.ruleLabel
+                )} with [${escapeHtml(cand.code)}] ${escapeHtml(cand.name)}"
+              >
+                ${btnLabel}
+              </button>
+            `;
+          })
+          .join("")
+      : "";
     const unitFtBadge = formatFireteamShortTag(
       u.fireteamId ?? profile.fireteamId,
       u.fireteamKind ?? profile.fireteamKind
     );
+    const unitFtPartnerId =
+      u.fireteamPartnerId ?? profile.fireteamPartnerId ?? null;
 
     const otherActive = state.activeActivation
       ? this.store.findUnitProfile(state.activeActivation.unitId)
@@ -1748,10 +1765,21 @@ export class ActivationBar {
       statusChips.push(`<span class="act-status-pill down">⬇ DOWN</span>`);
     }
     if (unitFtBadge) {
+      const partnerProf = unitFtPartnerId
+        ? this.store.findUnitProfile(unitFtPartnerId)
+        : undefined;
       statusChips.push(
-        `<span class="act-status-pill fireteam" title="Paired Fireteam">🔗 ${escapeHtml(
-          unitFtBadge
-        )}</span>`
+        `<span class="act-status-pill fireteam"${
+          unitFtPartnerId
+            ? ` data-ft-partner-id="${escapeHtml(
+                unitFtPartnerId
+              )}" data-ft-anchor-id="${escapeHtml(profile.id)}" tabindex="0"`
+            : ""
+        } title="Paired Fireteam${
+          partnerProf
+            ? ` with [${escapeHtml(partnerProf.code)}] ${escapeHtml(partnerProf.name)}`
+            : ""
+        }">🔗 ${escapeHtml(unitFtBadge)}</span>`
       );
     }
     if (this.stagedFireteamPartnerId) {
@@ -1829,7 +1857,11 @@ export class ActivationBar {
                   title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                   data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                 >
-                  ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
+                  ${
+                    overrideOn
+                      ? `🔓<span class="act-opt-txt"> Override: ON</span>`
+                      : `🔒<span class="act-opt-txt"> Override</span>`
+                  }
                 </button>
                 ${
                   overrideOn && !u.flags.includes("ooa")
@@ -1850,10 +1882,6 @@ export class ActivationBar {
               `
               : `
                 ${jumpActiveHtml}
-
-                <select id="act-fireteam-select" class="field-input compact-select act-ft-select" title="Optional Fireteam Partner (Simultaneous Activation)">
-                  ${partnerOptsHtml}
-                </select>
 
                 <button
                   type="button"
@@ -1887,7 +1915,11 @@ export class ActivationBar {
                   title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                   data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
                 >
-                  ${overrideOn ? "🔓 Override: ON" : "🔒 Override"}
+                  ${
+                    overrideOn
+                      ? `🔓<span class="act-opt-txt"> Override: ON</span>`
+                      : `🔒<span class="act-opt-txt"> Override</span>`
+                  }
                 </button>
                 ${
                   overrideOn && !u.flags.includes("ooa")
@@ -1915,40 +1947,20 @@ export class ActivationBar {
                   ⚔ Attack
                 </button>
 
-                ${
-                  primaryJointCandidate && !isActivated
-                    ? `
-                      <button
-                        type="button"
-                        id="act-joint-quick-btn"
-                        class="act-btn act-primary-cta"
-                        data-joint-partner-id="${escapeHtml(
-                          primaryJointCandidate.partnerId
-                        )}"
-                        title="Start simultaneous ${escapeHtml(
-                          primaryJointCandidate.ruleLabel
-                        )} with [${escapeHtml(
-                          primaryJointCandidate.code
-                        )}] ${escapeHtml(primaryJointCandidate.name)}"
-                      >
-                        ⚡ Joint (+[${escapeHtml(primaryJointCandidate.code)}])
-                      </button>
-                    `
-                    : ""
-                }
+                ${jointQuickButtonsHtml}
 
                 <button
                   type="button"
                   id="act-start-btn"
                   class="act-btn ${
-                    isActivated || primaryJointCandidate
+                    isActivated || hasEligibleJointPartner
                       ? "act-secondary-cta"
                       : "act-primary-cta"
                   }"
                   title="${
                     isActivated
                       ? "Unit already marked Activated this Turn — click to re-open activation"
-                      : primaryJointCandidate
+                      : hasEligibleJointPartner
                       ? "Start Solo activation (without joint partner)"
                       : "Begin this unit's Activation (Ctrl+Z undoable)"
                   }"
@@ -1956,7 +1968,7 @@ export class ActivationBar {
                   ${
                     isActivated
                       ? "↺ Re-Activate"
-                      : primaryJointCandidate
+                      : hasEligibleJointPartner
                       ? "▶ Solo"
                       : "▶ Start Activation"
                   }
@@ -1968,25 +1980,22 @@ export class ActivationBar {
     `;
 
     this.bindLastBotActionEvents();
+    this.bindPartnerHoverElements();
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-deploy-autodeploy-all")
       ?.addEventListener("click", () => this.triggerAutoDeployRemaining());
 
     this.rootEl
-      .querySelector<HTMLButtonElement>("#act-joint-quick-btn")
-      ?.addEventListener("click", (e) => {
-        const pid = (e.currentTarget as HTMLButtonElement).dataset.jointPartnerId;
-        if (!pid) return;
-        this.stagedFireteamPartnerId = pid;
-        this.handleStartActivation(profile);
-      });
-
-    this.rootEl
-      .querySelector<HTMLSelectElement>("#act-fireteam-select")
-      ?.addEventListener("change", (e) => {
-        this.stagedFireteamPartnerId = (e.target as HTMLSelectElement).value;
-        this.render();
+      .querySelectorAll<HTMLButtonElement>("[data-joint-partner-id]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this.clearPartnerHighlightIfOwned();
+          const pid = btn.dataset.jointPartnerId;
+          if (!pid) return;
+          this.stagedFireteamPartnerId = pid;
+          this.handleStartActivation(profile);
+        });
       });
 
     this.rootEl
@@ -2060,7 +2069,11 @@ export class ActivationBar {
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-start-btn")
-      ?.addEventListener("click", () => this.handleStartActivation(profile));
+      ?.addEventListener("click", () => {
+        this.clearPartnerHighlightIfOwned();
+        this.stagedFireteamPartnerId = "";
+        this.handleStartActivation(profile);
+      });
   }
 
   private renderSubPopoverHtml(profile: UnitProfile): string {
@@ -3322,7 +3335,9 @@ export class ActivationBar {
         : state.jointActivation?.ruleLabel ?? "Fireteam";
       if (partner) {
         stripParts.push(
-          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" ${
+          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" data-ft-partner-id="${escapeHtml(
+            partner.id
+          )}" data-ft-anchor-id="${escapeHtml(profile.id)}" ${
             state.pendingReaction ? "disabled" : ""
           } title="Switch active joint control to [${escapeHtml(
             partner.code
@@ -3333,7 +3348,11 @@ export class ActivationBar {
           )}] (${escapeHtml(jointRuleTag)})</button>`
         );
         stripParts.push(
-          `<button type="button" class="act-hook-chip" id="act-select-partner" title="Inspect partner [${escapeHtml(
+          `<button type="button" class="act-hook-chip" id="act-select-partner" data-ft-partner-id="${escapeHtml(
+            partner.id
+          )}" data-ft-anchor-id="${escapeHtml(
+            profile.id
+          )}" title="Inspect partner [${escapeHtml(
             partner.code
           )}] in Right Sidebar">👁 [${escapeHtml(partner.code)}]</button>`
         );
@@ -3358,6 +3377,10 @@ export class ActivationBar {
         stripParts.push(
           `<button type="button" class="act-hook-chip fireteam-chip" id="act-join-partner" data-join-partner-id="${escapeHtml(
             j0.partnerId
+          )}" data-ft-partner-id="${escapeHtml(
+            j0.partnerId
+          )}" data-ft-anchor-id="${escapeHtml(
+            profile.id
           )}" title="Attach [${escapeHtml(j0.code)}] ${escapeHtml(
             j0.name
           )} (${escapeHtml(
@@ -3644,7 +3667,7 @@ export class ActivationBar {
               pendingSpecialGateReason ?? specialBtnState.tooltip
             )}"
           >
-            ★ Actions${
+            ★<span class="act-opt-txt"> Actions</span>${
               specialBtnState.availableCount > 0
                 ? ` (${specialBtnState.availableCount})`
                 : specialBtnState.usedCount > 0
@@ -3689,234 +3712,244 @@ export class ActivationBar {
         }
 
         <div class="act-main-row">
-          <div class="act-actor-tag">
-            <button
-              type="button"
-              id="act-focus-actor-btn"
-              class="act-code-badge clickable-unit-badge side-${profile.side} ${
+          <div class="act-row-group act-row-move">
+            <div class="act-actor-tag">
+              <button
+                type="button"
+                id="act-focus-actor-btn"
+                class="act-code-badge clickable-unit-badge side-${profile.side} ${
       isActorInspected ? "is-inspected" : ""
     }"
-              title="Click to inspect acting unit [${escapeHtml(
-                profile.code
-              )}] ${escapeHtml(profile.name)} in Right Sidebar"
-            >▶ ${escapeHtml(profile.code)}</button>
-            ${
-              act.stoodUpFromDown
-                ? `<span class="act-half-tag" title="Stood up from Down — Movement halved for entire Activation">½ MV</span>`
-                : ""
-            }
-          </div>
-
-          <div class="act-slot-group" role="group" aria-label="Movement Slot (Move, Charge, or Retreat)">
-            <button
-              type="button"
-              id="act-btn-move"
-              class="act-btn ${
-                act.activeDragMode === "move" ||
-                (act.movementSlot === "move" && act.activeDragMode !== "dash")
-                  ? "active"
-                  : ""
-              }${overrideClass(econ.moveStatus)}"
-              ${!econ.moveStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-              title="${escapeHtml(
-                formatOverrideTip(
-                  econ.moveStatus,
-                  `Standard Move (${remMove}" remaining; cannot enter ≤1" of enemies)`
-                )
-              )}"
-            >
-              ${overrideBadge(econ.moveStatus)}Move ${remMove}"
-            </button>
-
-            <button
-              type="button"
-              id="act-btn-charge"
-              class="act-btn ${
-                act.activeDragMode === "charge" ||
-                this.openPopover === "charge" ||
-                (act.movementSlot === "charge" && act.activeDragMode !== "dash")
-                  ? "active"
-                  : ""
-              }${overrideClass(econ.chargeStatus)}"
-              ${!econ.chargeStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-              title="${escapeHtml(
-                pendingSpecialGateReason ??
-                  (chargeDisabledAfterMove
-                    ? CHARGE_AFTER_MOVE_UNDO_HINT
-                    : formatOverrideTip(
-                        econ.chargeStatus,
-                        `Declare Charge (${econ.chargeSpec.label})`
-                      ))
-              )}"
+                title="Click to inspect acting unit [${escapeHtml(
+                  profile.code
+                )}] ${escapeHtml(profile.name)} in Right Sidebar"
+              >▶ ${escapeHtml(profile.code)}</button>
               ${
-                chargeDisabledAfterMove
-                  ? `data-hud-tip="${escapeHtml(CHARGE_AFTER_MOVE_UNDO_HINT)}"`
+                act.stoodUpFromDown
+                  ? `<span class="act-half-tag" title="Stood up from Down — Movement halved for entire Activation">½ MV</span>`
                   : ""
               }
+            </div>
+
+            <div class="act-slot-group" role="group" aria-label="Movement Slot (Move, Charge, or Retreat)">
+              <button
+                type="button"
+                id="act-btn-move"
+                class="act-btn ${
+                  act.activeDragMode === "move" ||
+                  (act.movementSlot === "move" && act.activeDragMode !== "dash")
+                    ? "active"
+                    : ""
+                }${overrideClass(econ.moveStatus)}"
+                ${!econ.moveStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+                title="${escapeHtml(
+                  formatOverrideTip(
+                    econ.moveStatus,
+                    `Standard Move (${remMove}" remaining; cannot enter ≤1" of enemies)`
+                  )
+                )}"
+              >
+                ${overrideBadge(econ.moveStatus)}Move ${remMove}"
+              </button>
+
+              <button
+                type="button"
+                id="act-btn-charge"
+                class="act-btn ${
+                  act.activeDragMode === "charge" ||
+                  this.openPopover === "charge" ||
+                  (act.movementSlot === "charge" && act.activeDragMode !== "dash")
+                    ? "active"
+                    : ""
+                }${overrideClass(econ.chargeStatus)}"
+                ${!econ.chargeStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+                title="${escapeHtml(
+                  pendingSpecialGateReason ??
+                    (chargeDisabledAfterMove
+                      ? CHARGE_AFTER_MOVE_UNDO_HINT
+                      : formatOverrideTip(
+                          econ.chargeStatus,
+                          `Declare Charge (${econ.chargeSpec.label})`
+                        ))
+                )}"
+                ${
+                  chargeDisabledAfterMove
+                    ? `data-hud-tip="${escapeHtml(CHARGE_AFTER_MOVE_UNDO_HINT)}"`
+                    : ""
+                }
+              >
+                ${overrideBadge(econ.chargeStatus)}⚔ Charge${
+                  act.movementSlot === "charge" ? ` ${remMove}"` : ""
+                }
+              </button>
+
+              <button
+                type="button"
+                id="act-btn-retreat"
+                class="act-btn ${
+                  act.activeDragMode === "retreat" ||
+                  (act.movementSlot === "retreat" &&
+                    act.activeDragMode !== "dash")
+                    ? "active"
+                    : ""
+                }${overrideClass(econ.retreatStatus)}"
+                ${!econ.retreatStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+                title="${escapeHtml(
+                  formatOverrideTip(
+                    econ.retreatStatus,
+                    'Retreat from ≤1" engagement (enemies get 1 Free Strike each; must end >1" away)'
+                  )
+                )}"
+              >
+                ${overrideBadge(econ.retreatStatus)}↩ Retreat
+              </button>
+            </div>
+
+            <button
+              type="button"
+              id="act-btn-dash"
+              class="act-btn ${
+                act.activeDragMode === "dash" || this.openPopover === "dash"
+                  ? "active"
+                  : act.dashPassed
+                  ? "passed"
+                  : ""
+              }${overrideClass(econ.dashStatus)}"
+              ${!econ.dashStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+              title="${escapeHtml(
+                formatOverrideTip(econ.dashStatus, dashBtnTooltip)
+              )}"
             >
-              ${overrideBadge(econ.chargeStatus)}⚔ Charge${
-                act.movementSlot === "charge" ? ` ${remMove}"` : ""
+              ${overrideBadge(econ.dashStatus)}💨 Dash ${
+                act.dashPassed
+                  ? `${remDash}"`
+                  : `<span class="act-opt-txt">(Risky </span>${dashBtnOdds.passPct}<span class="act-opt-txt">)</span>`
               }
+            </button>
+          </div>
+
+          <div class="act-sep act-sep-primary"></div>
+
+          <div class="act-row-group act-row-combat">
+            <button
+              type="button"
+              id="act-btn-shoot"
+              class="act-btn ${
+                this.openPopover === "shoot"
+                  ? "active"
+                  : act.shootUsed
+                  ? "passed"
+                  : ""
+              }${overrideClass(econ.shootStatus)}"
+              ${!econ.shootStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+              title="${escapeHtml(
+                formatOverrideTip(
+                  econ.shootStatus,
+                  "Log Ranged Attack (ASSAULT / HEAVY checks)"
+                )
+              )}"
+            >
+              ${overrideBadge(econ.shootStatus)}🎯 Shoot${act.shootUsed ? " ✓" : ""}
             </button>
 
             <button
               type="button"
-              id="act-btn-retreat"
-              class="act-btn ${
-                act.activeDragMode === "retreat" ||
-                (act.movementSlot === "retreat" &&
-                  act.activeDragMode !== "dash")
-                  ? "active"
-                  : ""
-              }${overrideClass(econ.retreatStatus)}"
-              ${!econ.retreatStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+              id="act-btn-fight"
+              class="act-btn ${act.fightUsed ? "passed" : ""}${overrideClass(econ.fightStatus)}"
+              ${!econ.fightStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
               title="${escapeHtml(
                 formatOverrideTip(
-                  econ.retreatStatus,
-                  'Retreat from ≤1" engagement (enemies get 1 Free Strike each; must end >1" away)'
+                  econ.fightStatus,
+                  'Log Melee Fight Action (≤1" enemy)'
                 )
               )}"
             >
-              ${overrideBadge(econ.retreatStatus)}↩ Retreat
+              ${overrideBadge(econ.fightStatus)}🗡 Fight${act.fightUsed ? " ✓" : ""}
             </button>
+
+            ${spellBtnHtml}
+            ${specialActionsBtnHtml}
+
+            ${lhpBtnHtml}
+            ${taediumBtnHtml}
+
+            <button
+              type="button"
+              id="act-btn-defer"
+              class="act-btn${overrideClass(econ.deferStatus)}"
+              ${!econ.deferStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+              title="${escapeHtml(
+                formatOverrideTip(
+                  econ.deferStatus,
+                  "Defer Activation (Entropy's Arrow) — moves unit to ⏳ Deferred slot"
+                )
+              )}"
+            >
+              ${overrideBadge(econ.deferStatus)}⏳ Defer
+            </button>
+
+            <div class="act-sep"></div>
+
+            <div class="act-row-pinned">
+              <button
+                type="button"
+                id="act-forced-active-btn"
+                class="act-btn ${forced.active ? "act-forced-active" : ""}"
+                title="Forced Move (Push/Pull/Teleport without spending Move allowance)"
+              >
+                ⇄${forced.active ? ` ${forced.mode === "teleport" ? "TP" : "Push"}` : ""}
+              </button>
+
+              <button
+                type="button"
+                id="act-btn-override"
+                class="act-btn act-override-btn ${
+                  this.store.getRefereeOverride() ? "active" : ""
+                }"
+                title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+                data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
+              >
+                ${
+                  this.store.getRefereeOverride()
+                    ? `🔓<span class="act-opt-txt"> Override: ON</span>`
+                    : `🔒<span class="act-opt-txt"> Override</span>`
+                }
+              </button>
+
+              ${
+                this.store.getRefereeOverride()
+                  ? `
+                    <button
+                      type="button"
+                      id="act-btn-referee-reset"
+                      class="act-btn act-referee-reset-btn"
+                      title="Referee: clear per-activation Move, Dash, Charge, Shoot, Fight &amp; Spell locks for [${escapeHtml(
+                        profile.code
+                      )}] without altering markers or Down/OoA (Ctrl+Z undoable)"
+                    >
+                      ↺ Reset Activation
+                    </button>
+                  `
+                  : ""
+              }
+
+              <button
+                type="button"
+                id="act-btn-end"
+                class="act-btn act-end-cta"
+                ${econ.cherubMustRetreatPending || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+                title="${escapeHtml(
+                  pendingSpecialGateReason ??
+                    (econ.cherubMustRetreatPending
+                      ? econ.cherubMustRetreatReason ??
+                        "Cower Before The Lord: must take a Retreat ACTION before ending Activation"
+                      : "Complete Activation, mark Activated, and pass initiative")
+                )}"
+              >
+                ⏹ End<span class="act-opt-txt"> Activation</span>
+              </button>
+            </div>
           </div>
-
-          <button
-            type="button"
-            id="act-btn-dash"
-            class="act-btn ${
-              act.activeDragMode === "dash" || this.openPopover === "dash"
-                ? "active"
-                : act.dashPassed
-                ? "passed"
-                : ""
-            }${overrideClass(econ.dashStatus)}"
-            ${!econ.dashStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-            title="${escapeHtml(
-              formatOverrideTip(econ.dashStatus, dashBtnTooltip)
-            )}"
-          >
-            ${overrideBadge(econ.dashStatus)}💨 Dash ${act.dashPassed ? `${remDash}"` : `(Risky ${dashBtnOdds.passPct})`}
-          </button>
-
-          <div class="act-sep"></div>
-
-          <button
-            type="button"
-            id="act-btn-shoot"
-            class="act-btn ${
-              this.openPopover === "shoot"
-                ? "active"
-                : act.shootUsed
-                ? "passed"
-                : ""
-            }${overrideClass(econ.shootStatus)}"
-            ${!econ.shootStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-            title="${escapeHtml(
-              formatOverrideTip(
-                econ.shootStatus,
-                "Log Ranged Attack (ASSAULT / HEAVY checks)"
-              )
-            )}"
-          >
-            ${overrideBadge(econ.shootStatus)}🎯 Shoot${act.shootUsed ? " ✓" : ""}
-          </button>
-
-          <button
-            type="button"
-            id="act-btn-fight"
-            class="act-btn ${act.fightUsed ? "passed" : ""}${overrideClass(econ.fightStatus)}"
-            ${!econ.fightStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-            title="${escapeHtml(
-              formatOverrideTip(
-                econ.fightStatus,
-                'Log Melee Fight Action (≤1" enemy)'
-              )
-            )}"
-          >
-            ${overrideBadge(econ.fightStatus)}🗡 Fight${act.fightUsed ? " ✓" : ""}
-          </button>
-
-          ${spellBtnHtml}
-          ${specialActionsBtnHtml}
-
-          ${lhpBtnHtml}
-          ${taediumBtnHtml}
-
-          <button
-            type="button"
-            id="act-btn-defer"
-            class="act-btn${overrideClass(econ.deferStatus)}"
-            ${!econ.deferStatus.enabled || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-            title="${escapeHtml(
-              formatOverrideTip(
-                econ.deferStatus,
-                "Defer Activation (Entropy's Arrow) — moves unit to ⏳ Deferred slot"
-              )
-            )}"
-          >
-            ${overrideBadge(econ.deferStatus)}⏳ Defer
-          </button>
-
-          <div class="act-sep"></div>
-
-          <button
-            type="button"
-            id="act-forced-active-btn"
-            class="act-btn ${forced.active ? "act-forced-active" : ""}"
-            title="Forced Move (Push/Pull/Teleport without spending Move allowance)"
-          >
-            ⇄${forced.active ? ` ${forced.mode === "teleport" ? "TP" : "Push"}` : ""}
-          </button>
-
-          <button
-            type="button"
-            id="act-btn-override"
-            class="act-btn act-override-btn ${
-              this.store.getRefereeOverride() ? "active" : ""
-            }"
-            title="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
-            data-hud-tip="${escapeHtml(REFEREE_OVERRIDE_TOOLTIP)}"
-          >
-            ${
-              this.store.getRefereeOverride()
-                ? "🔓 Override: ON"
-                : "🔒 Override"
-            }
-          </button>
-
-          ${
-            this.store.getRefereeOverride()
-              ? `
-                <button
-                  type="button"
-                  id="act-btn-referee-reset"
-                  class="act-btn act-referee-reset-btn"
-                  title="Referee: clear per-activation Move, Dash, Charge, Shoot, Fight &amp; Spell locks for [${escapeHtml(
-                    profile.code
-                  )}] without altering markers or Down/OoA (Ctrl+Z undoable)"
-                >
-                  ↺ Reset Activation
-                </button>
-              `
-              : ""
-          }
-
-          <button
-            type="button"
-            id="act-btn-end"
-            class="act-btn act-end-cta"
-            ${econ.cherubMustRetreatPending || Boolean(pendingSpecialGateReason) ? "disabled" : ""}
-            title="${escapeHtml(
-              pendingSpecialGateReason ??
-                (econ.cherubMustRetreatPending
-                  ? econ.cherubMustRetreatReason ??
-                    "Cower Before The Lord: must take a Retreat ACTION before ending Activation"
-                  : "Complete Activation, mark Activated, and pass initiative")
-            )}"
-          >
-            ⏹ End Activation
-          </button>
         </div>
       </div>
     `;
@@ -3933,6 +3966,7 @@ export class ActivationBar {
     }
 
     this.bindLastBotActionEvents();
+    this.bindPartnerHoverElements();
     this.bindActiveEvents(profile);
   }
 
@@ -4123,6 +4157,7 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-join-partner")
       ?.addEventListener("click", (e) => {
+        this.clearPartnerHighlightIfOwned();
         const partnerId = (e.currentTarget as HTMLButtonElement).dataset
           .joinPartnerId;
         if (!partnerId) return;
@@ -4153,6 +4188,7 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-switch-partner")
       ?.addEventListener("click", () => {
+        this.clearPartnerHighlightIfOwned();
         const nextPartnerId = act.fireteamPartnerId;
         const stNow = this.store.getState();
         if (!nextPartnerId || stNow.pendingReaction) return;
@@ -5816,6 +5852,7 @@ export class ActivationBar {
   }
 
   private render(): void {
+    this.clearPartnerHighlightIfOwned();
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;

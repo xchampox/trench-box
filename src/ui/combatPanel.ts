@@ -547,6 +547,7 @@ export class CombatPanel {
   }
 
   close(): boolean {
+    this.callbacks.onHoverPartnerUnit?.(null);
     const hadTargeting = Boolean(this.store.getCombatTargeting());
     const hadSpecial = Boolean(this.sp.attackerId);
     this.resetTransientRollModifiers();
@@ -2757,9 +2758,11 @@ export class CombatPanel {
         mountJointPartnerBarInPanel(this.panelEl, {
           store: this.store,
           onToast: this.callbacks.onToast,
+          onHoverPartnerUnit: this.callbacks.onHoverPartnerUnit,
         });
         return;
       }
+      this.callbacks.onHoverPartnerUnit?.(null);
       this.showingTaediumUnitId = null;
       this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
@@ -2856,6 +2859,7 @@ export class CombatPanel {
     mountJointPartnerBarInPanel(this.panelEl, {
       store: this.store,
       onToast: this.callbacks.onToast,
+      onHoverPartnerUnit: this.callbacks.onHoverPartnerUnit,
     });
   }
 }

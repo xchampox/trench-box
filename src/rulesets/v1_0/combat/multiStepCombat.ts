@@ -41,7 +41,9 @@ import type {
   UnitProfile,
   UnitState,
 } from "../../../engine/types";
-import { formatToastActionOutcome } from "../diceToastFormat";
+import { formatToastActionOutcome, formatDiceRollBreakdown } from "../diceToastFormat";
+import { runForcedDisplacementPostHooks } from "./forcedDisplacement";
+import { executeRetreatFreeStrikes } from "./retreatFreeStrikes";
 import { isActiveJointActivationNonRisky } from "../fireteamRules";
 import {
   canCastDistinctSpell,
@@ -57,7 +59,6 @@ import {
   unitKnowsSpell,
   validateSinDeductions,
 } from "../activationRules";
-import { formatDiceRollBreakdown } from "../diceToastFormat";
 import {
   computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
@@ -524,7 +525,8 @@ function adjustDraftMarker(
 function applyDraftUnitDelta(
   draft: MatchState,
   ruleset: RulesetConstants,
-  delta: UnitCombatStateDelta
+  delta: UnitCombatStateDelta,
+  causedByUnitId?: string | null
 ): void {
   const u = draft.units[delta.unitId];
   if (!u) return;
@@ -545,6 +547,7 @@ function applyDraftUnitDelta(
     u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
   }
   if (delta.movedTo) {
+    const prevPose = { x: u.x, y: u.y, z: u.z, rot: u.rot };
     const prof = findUnitProfile(draft, delta.unitId);
     if (prof && !isUnitNonBlocking(u, ruleset.statusFlags)) {
       const prevZ = u.z;
@@ -570,6 +573,48 @@ function applyDraftUnitDelta(
       u.z = roundCoord(delta.movedTo.z);
     }
     u.flags = u.flags.filter((f) => f !== "fortified" && f !== "dug_in");
+
+    const movedNow =
+      Math.hypot(u.x - prevPose.x, u.y - prevPose.y, u.z - prevPose.z) > 1e-4;
+    if (movedNow) {
+      // Combat Biologist `Vivisector` `Inflict Pain`: forced retreat triggers Retreat Free Strikes
+      if (
+        delta.triggersRetreatFreeStrikes &&
+        !isUnitNonBlocking(u, ruleset.statusFlags)
+      ) {
+        const destPose = { x: u.x, y: u.y, z: u.z };
+        u.x = prevPose.x;
+        u.y = prevPose.y;
+        u.z = prevPose.z;
+        const fsRes = executeRetreatFreeStrikes({
+          draft,
+          ruleset,
+          retreatingUnitId: delta.unitId,
+          rngFactory: (salt) =>
+            nextDeterministicMatchRng(draft, `vivisector_fs_${delta.unitId}_${salt}`),
+        });
+        if (!fsRes.haltedByDownOrOoa && !isUnitNonBlocking(u, ruleset.statusFlags)) {
+          u.x = destPose.x;
+          u.y = destPose.y;
+          u.z = destPose.z;
+        }
+        if (fsRes.rollLogEntries.length > 0) {
+          draft.rollLog = [...fsRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+        }
+        if (fsRes.combatLogEntries.length > 0) {
+          draft.combatLog = [...fsRes.combatLogEntries, ...(draft.combatLog ?? [])].slice(0, 40);
+        }
+      }
+
+      // Acyclic scenario forced-move hooks (e.g. Scenario VIII `From Below` Ichor Pit Volatile Reaction)
+      runForcedDisplacementPostHooks({
+        draft,
+        ruleset,
+        movedUnitId: delta.unitId,
+        causedByUnitId: delta.forcedMovedByUnitId ?? causedByUnitId ?? null,
+        prevPose,
+      });
+    }
   }
 }
 
@@ -2030,7 +2075,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     draft.terrain = draft.terrain.filter((t) => !rem.has(t.id));
   }
   for (const delta of plan.unitDeltas) {
-    applyDraftUnitDelta(draft, ruleset, delta);
+    applyDraftUnitDelta(draft, ruleset, delta, fin.attackerId);
   }
   clearBrokenStealthFlagsOnDraft(draft, ruleset);
 
@@ -2209,6 +2254,8 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
               ti.injury.finalBloodPlacedOnTarget > 0
                 ? ` (+${ti.injury.finalBloodPlacedOnTarget})`
                 : ""
+            }${
+              ti.forcedMoveTelemetry ? ` • ${ti.forcedMoveTelemetry}` : ""
             }`;
           })
           .join(", ")
@@ -2392,7 +2439,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     ? `⚠ FUMBLE (${actFaceStr || fin.actionKeptSum}) → `
     : isScatter
     ? `💥 SCATTER (${actFaceStr || fin.actionKeptSum}) → `
-    : `${action.shortLabel}${subTag}: ${fin.actionOutcome}${
+    : `${action.shortLabel}${subTag}: ${formatToastActionOutcome(fin.actionOutcome)}${
         actFaceStr ? ` (${actFaceStr})` : ""
       } → `;
 
@@ -2528,7 +2575,9 @@ export function startMultiStepCombatSubAttack(
         endedAttackerActivation: false,
       };
     }
-    for (const d of plan.unitDeltas) applyDraftUnitDelta(draft, ruleset, d);
+    for (const d of plan.unitDeltas) {
+      applyDraftUnitDelta(draft, ruleset, d, attackerId);
+    }
     if (draft.activeActivation?.unitId === attackerId) {
       if (spellUsesCastSpellAction(action.sourceId, ruleset.catalog)) {
         closeInProgressMovementActions(draft.activeActivation, "cast_spell");
@@ -2634,7 +2683,9 @@ export function startMultiStepCombatSubAttack(
         endedAttackerActivation: false,
       };
     }
-    for (const d of plan.unitDeltas) applyDraftUnitDelta(draft, ruleset, d);
+    for (const d of plan.unitDeltas) {
+      applyDraftUnitDelta(draft, ruleset, d, attackerId);
+    }
     clearBrokenStealthFlagsOnDraft(draft, ruleset);
     if (plan.rollLogEntries.length > 0) {
       draft.rollLog = [...plan.rollLogEntries, ...draft.rollLog].slice(0, 30);
@@ -2717,7 +2768,12 @@ export function startMultiStepCombatSubAttack(
           })
         : `${plan.actionRoll?.keptSum ?? 0} on 2D6`;
     const tgtText = plan.targetInjuries
-      .map((t) => `[${t.targetProfile.code}] ${t.injury.outcomeLabel}`)
+      .map(
+        (t) =>
+          `[${t.targetProfile.code}] ${t.injury.outcomeLabel}${
+            t.forcedMoveTelemetry ? ` • ${t.forcedMoveTelemetry}` : ""
+          }`
+      )
       .join(", ");
     return {
       ok: true,

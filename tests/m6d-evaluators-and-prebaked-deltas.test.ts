@@ -1495,13 +1495,15 @@ describe("Pass M6D: Shared evaluateMove / evaluateAttack Parity & Declarative TC
       }
     }
 
-    // 4C. Verify acyclic combat/* DAG order: keywordsAndArmour -> actionExtractor -> previewAndOdds -> subAttackExecutor -> retreatFreeStrikes
+    // 4C. Verify acyclic combat/* DAG order: keywordsAndArmour -> forcedDisplacement -> actionExtractor -> previewAndOdds -> subAttackExecutor -> retreatFreeStrikes -> multiStepCombat
     const combatOrder = [
       "keywordsAndArmour.ts",
+      "forcedDisplacement.ts",
       "actionExtractor.ts",
       "previewAndOdds.ts",
       "subAttackExecutor.ts",
       "retreatFreeStrikes.ts",
+      "multiStepCombat.ts",
     ];
     for (let i = 0; i < combatOrder.length; i++) {
       const file = path.resolve(

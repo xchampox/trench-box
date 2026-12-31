@@ -3820,7 +3820,6 @@ export function applyMatchAction(
               curTargetId = nextTgt;
             }
           }
-          const preStepState = curDraft;
           const stepToggles =
             subIdx > startSubIdx
               ? stripOneShotSubAttackToggles(
@@ -3881,20 +3880,6 @@ export function applyMatchAction(
             };
           }
           if (msRes.committedLogEntry) {
-            if (isFromBelowMatch(curDraft)) {
-              for (const d of msRes.committedPlan?.unitDeltas ?? []) {
-                if (d.movedTo) {
-                  checkIchorPitForcedMove(
-                    curDraft,
-                    d.unitId,
-                    attackerProf.id,
-                    nextDeterministicMatchRng(curDraft, `ichor_ms_${d.unitId}`),
-                    ruleset,
-                    preStepState.units[d.unitId]
-                  );
-                }
-              }
-            }
             hooks.onCombatSubAttackCommitted?.({
               draft: curDraft,
               before: state,

@@ -762,6 +762,9 @@ export class RightSidebar {
     this.inspectorCardHeadEl.classList.toggle("hidden", sel?.kind === "unit");
 
     if (!sel) {
+      if (this.renderedEntityKey !== "none") {
+        this.callbacks.onHoverPartnerUnit?.(null);
+      }
       this.inspectorBadgeEl.textContent = "BOARD";
       this.renderedEntityKey = "none";
       renderEmptyBoardInspector(
@@ -795,12 +798,16 @@ export class RightSidebar {
         pu: profile.purchasedUpgrades ?? [],
         st: profile.stats ?? null,
         kw: profile.keywords,
+        ft: `${u?.fireteamId ?? profile.fireteamId ?? ""}:${
+          u?.fireteamPartnerId ?? profile.fireteamPartnerId ?? ""
+        }`,
       });
       const dsCtx = this.getDatasheetContext();
       if (
         this.renderedEntityKey !== unitDomKey ||
         this.renderedUnitLoadoutKey !== loadoutKey
       ) {
+        this.callbacks.onHoverPartnerUnit?.(null);
         this.renderedEntityKey = unitDomKey;
         this.renderedUnitLoadoutKey = loadoutKey;
         buildUnitInspectorDOM(dsCtx, profile.id, isDeployed);

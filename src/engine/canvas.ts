@@ -80,6 +80,7 @@ import {
 import {
   renderSortedUnitTokens,
   drawDynamicAuras,
+  drawHighlightedPartnerLocator,
   drawMeleeRingsUnderlay,
   drawMeleeEngagementTethers,
   drawUnderDeckUnitCues,
@@ -195,6 +196,10 @@ export class BattlefieldCanvas {
   private focusedScoutGhostUnitId: string | null = null;
   private hoveredScoutTargetUnitId: string | null = null;
 
+  // Transient UI-hover Partner Locator (`🔗 FT#` / Joint Partner) — zero MatchState fields
+  private highlightedPartnerUnitId: string | null = null;
+  private highlightedPartnerAnchorUnitId: string | null = null;
+
   constructor(
     container: HTMLElement,
     store: EngineStore,
@@ -246,6 +251,21 @@ export class BattlefieldCanvas {
     this.fitBoard();
 
     this.store.subscribe(() => {
+      const changeKind = this.store.getLastChangeKind();
+      if (
+        changeKind === "clear" ||
+        changeKind === "init" ||
+        changeKind === "import"
+      ) {
+        this.highlightedPartnerUnitId = null;
+        this.highlightedPartnerAnchorUnitId = null;
+      } else if (this.highlightedPartnerUnitId) {
+        const curU = this.store.getState().units[this.highlightedPartnerUnitId];
+        if (!curU || curU.flags.includes("ooa")) {
+          this.highlightedPartnerUnitId = null;
+          this.highlightedPartnerAnchorUnitId = null;
+        }
+      }
       if (
         this.dragState?.kind === "unit" &&
         !this.dragState.isStagedDrag &&
@@ -451,6 +471,8 @@ export class BattlefieldCanvas {
     if (state !== null) {
       this.hovered = null;
       this.hoveredVertex = null;
+      this.highlightedPartnerUnitId = null;
+      this.highlightedPartnerAnchorUnitId = null;
       this.hideTooltip();
     }
     this.updateCursorStyle();
@@ -579,14 +601,60 @@ export class BattlefieldCanvas {
   }
 
   /**
-   * Clears transient pointer hover and tooltip state (e.g. on tour station jumps).
+   * Sets or clears the transient UI-hover partner unit locator highlight (`0` MatchState mutations).
+   */
+  setHighlightedPartnerUnitId(
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ): void {
+    const nextPartner =
+      typeof partnerUnitId === "string" && partnerUnitId.trim().length > 0
+        ? partnerUnitId
+        : null;
+    const nextAnchor =
+      nextPartner &&
+      typeof anchorUnitId === "string" &&
+      anchorUnitId.trim().length > 0 &&
+      anchorUnitId !== nextPartner
+        ? anchorUnitId
+        : null;
+    if (
+      this.highlightedPartnerUnitId === nextPartner &&
+      this.highlightedPartnerAnchorUnitId === nextAnchor
+    ) {
+      return;
+    }
+    this.highlightedPartnerUnitId = nextPartner;
+    this.highlightedPartnerAnchorUnitId = nextAnchor;
+    this.requestRender();
+  }
+
+  getHighlightedPartnerUnitId(): string | null {
+    return this.highlightedPartnerUnitId;
+  }
+
+  getHighlightedPartnerAnchorUnitId(): string | null {
+    return this.highlightedPartnerAnchorUnitId;
+  }
+
+  /**
+   * Clears transient pointer hover, partner locator, and tooltip state (e.g. on tour station jumps).
    */
   clearHoverState(): void {
     this.hovered = null;
     this.hoveredVertex = null;
+    this.highlightedPartnerUnitId = null;
+    this.highlightedPartnerAnchorUnitId = null;
     this.hideTooltip();
     this.updateCursorStyle();
     this.requestRender();
+  }
+
+  /**
+   * Alias clearing transient live hover & partner locator highlights.
+   */
+  clearLiveHover(): void {
+    this.clearHoverState();
   }
 
   getZoomPercent(): number {
@@ -3385,6 +3453,10 @@ export class BattlefieldCanvas {
       movementContourCache: this.movementContourCache,
       scoutGhosts:
         !isReplay && this.scoutGhosts.size > 0 ? this.scoutGhosts : undefined,
+      highlightedPartnerUnitId: isReplay ? null : this.highlightedPartnerUnitId,
+      highlightedPartnerAnchorUnitId: isReplay
+        ? null
+        : this.highlightedPartnerAnchorUnitId,
       getVisualUnitPose: (unitId: string, logicalPose: Point3D) =>
         this.animController.getVisualUnitPose(unitId, logicalPose, frameNow),
       worldToScreen: (wx: number, wy: number) => this.worldToScreen(wx, wy),
@@ -3483,6 +3555,9 @@ export class BattlefieldCanvas {
     }
     if (this.hovered?.kind === "unit") {
       pushUnitSpotlight(this.hovered.id);
+    }
+    if (this.highlightedPartnerUnitId) {
+      pushUnitSpotlight(this.highlightedPartnerUnitId);
     }
 
     const floorPillIds = selectRepresentativeFloorPillIds(state.terrain);
@@ -3830,6 +3905,11 @@ export class BattlefieldCanvas {
 
     // 8.25. High-Visibility ⚔ Melee Engagement Tethers (above tokens so 0.00" contact badges stay crisp)
     drawMeleeEngagementTethers(rc, ctx, activeDragVisuals);
+
+    // 8.28. Transient UI-Hover Partner Locator Halo, Rim Cue & Anchor->Partner Tether
+    if (!isReplay && this.highlightedPartnerUnitId) {
+      drawHighlightedPartnerLocator(rc, ctx);
+    }
 
     // 8.35. Live Drag Tactical Cues (🔗 Aura Snap Tethers & 💀 Free-Strike Skulls)
     if (activeDragVisuals) {

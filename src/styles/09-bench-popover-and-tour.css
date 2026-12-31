@@ -910,7 +910,7 @@ body.is-showcase-clean-hud #canvas-stage {
 .piece-inspector-3d {
   position: absolute;
   left: 16px;
-  bottom: 84px;
+  bottom: max(84px, calc(var(--bottom-hud-clearance, 12px) + 12px));
   width: 392px;
   max-width: calc(100% - 24px);
   z-index: 44;

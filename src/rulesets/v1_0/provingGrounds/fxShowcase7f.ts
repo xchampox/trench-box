@@ -41,7 +41,7 @@ import {
 export const FX_SHOWCASE_7F_CHECKLIST: readonly string[] = [
   '1. Hellfire Artillery Scatter — Base Court Sorcerer drains remote DEMONIC Sin wisps for 3-Sin Burning Inferno (Stage A outbound lob → Stage B SCATTER bounce → BLAST 3" hellfire + AP spikes).',
   '2. Void Space-Fold — Hunter of the Left-Hand Path implodes in 5 outside-in abyssalPlum warp rings and erupts onto a +3.0" flanking ruin deck (✦ TELEPORT).',
-  '3. Searing Lance & Ramp Knockback — Pride Sorcerer (with mandatory Troop Flag) fires Light of Samael occult lance, sweeping an enemy smoothly up an open_slope ramp crest and off the back drop.',
+  '3. Searing Lance & Bastion Knockback — Pride Sorcerer (with mandatory Troop Flag) fires Light of Samael occult lance, slamming [YT1] flush into the +3.0" Ramped Earthwork Bastion face (blocked by terrain; North open_slope ramp rises 0" → +3.0").',
   '4. +5.0" Spire Diving Charge Splat → 12+ Crit CLEAVE — Part 1 leaps off a +5.0" High Ground spire on a failed Risky Diving Charge (⚠ FAIL + 💀 OoA); Part 2 lands a 12+ Critical Executioner\'s Axe CLEAVE kill.',
   '5. Flamethrower Cache Demolition — STRONG Mechanised Heavy Infantry torches and destroys a Supply Cache objective marker with a layered Heavy Flamethrower fire stream cone.',
   '6. Black Grail Bio-Rush — Part 1 Dirge Executor triggers Broken Crown (+1 ☣ INFECT spore burst) and slashes with Plague Blade; Part 2 unengaged Bereaved blasts Down target with Putrid Shotgun (blight + buckshotSpread) into OoA.',
@@ -446,23 +446,11 @@ function buildStation2VoidSpaceFold(
   });
 }
 
-// Station 3: Searing Lance & Ramp Knockback (`Light of Samael` + Pride mandatory Troop Flag + `open_slope` ramp)
+// Station 3: Searing Lance & Bastion Knockback (`Light of Samael` + Pride mandatory Troop Flag + `Ramped Earthwork Bastion`)
 function buildStation3SearingLanceRamp(
   seed: number = FX_SHOWCASE_STATION_SEEDS.s3SearingLanceRamp
 ): MatchState {
   const terrain: TerrainPiece[] = [
-    makeProvingGroundCustomPiece({
-      id: "fxs3_earthwork_ramp",
-      label: 'Earthwork Approach Ramp (+3.0" Open Slope)',
-      presetId: "ramp",
-      floorZ: 3.0,
-      blockingZ: 3.0,
-      tags: ["slope", "ramp", "climb_device", "elevated"],
-      partRole: "floor",
-      compoundId: "fxs3_ramp_bastion",
-      compoundLabel: "Ramped Earthwork Bastion",
-      points: makeProvingGroundRectPoints(14.5, 16.8, 21.5, 18.6),
-    }),
     makeProvingGroundCustomPiece({
       id: "fxs3_earthwork_crest",
       label: 'Earthwork Crest (+3.0")',
@@ -470,6 +458,18 @@ function buildStation3SearingLanceRamp(
       floorZ: 3.0,
       blockingZ: 3.0,
       tags: ["elevated", "cover", "raised_ground"],
+      partRole: "floor",
+      compoundId: "fxs3_ramp_bastion",
+      compoundLabel: "Ramped Earthwork Bastion",
+      points: makeProvingGroundRectPoints(14.5, 16.8, 21.5, 18.6),
+    }),
+    makeProvingGroundCustomPiece({
+      id: "fxs3_earthwork_ramp",
+      label: 'Earthwork Approach Ramp (+3.0" Open Slope)',
+      presetId: "ramp",
+      floorZ: 3.0,
+      blockingZ: 3.0,
+      tags: ["slope", "ramp", "elevated"],
       partRole: "floor",
       compoundId: "fxs3_ramp_bastion",
       compoundLabel: "Ramped Earthwork Bastion",
@@ -503,17 +503,17 @@ function buildStation3SearingLanceRamp(
     northUnits: [
       {
         code: "YT1",
-        name: "Yeoman (Foot of Ramp)",
+        name: "Yeoman (Bastion Foot)",
         modelId: "md_yeoman",
         factionId: "fc_newantioch",
         equipmentIds: ["eq_boltactionrifle", "eq_standardarmour"],
         x: 18.0,
-        y: 15.8,
+        y: 15.0,
         z: 0,
         rot: 180,
       },
     ],
-    note: 'Showcase 3/8: High Cathedra of Pride Sorcerer (with mandatory Troop Flag) fires Light of Samael occult lance, pushing [YT1] smoothly up the open_slope ramp crest and off the +3.0" back edge.',
+    note: 'Showcase 3/8: High Cathedra of Pride Sorcerer (with mandatory Troop Flag) fires Light of Samael occult lance, slamming [YT1] flush into the +3.0" Ramped Earthwork Bastion face (North open_slope ramp rises 0" → +3.0").',
   });
 }
 
@@ -1002,7 +1002,7 @@ export const FX_SHOWCASE_7F_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Station 3",
     title: "Searing Lance & Ramp Knockback",
     expect:
-      'Light of Samael occult beam sweeps [YT1] smoothly up the +3.0" open_slope ramp crest and off the back edge',
+      'Light of Samael occult beam slams [YT1] flush into the +3.0" Ramped Earthwork Bastion face (stopped by terrain)',
     actorId: unitIdFor("fxs3", "south", 1),
     focusTargetId: unitIdFor("fxs3", "north", 1),
     buildStepState: (seed) =>

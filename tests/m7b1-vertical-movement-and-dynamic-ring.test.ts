@@ -608,10 +608,11 @@ describe("Milestone M7B.1 — RAW v1.1 2.5D Vertical Movement, Safe Walk vs Gap 
       y: 0,
     });
 
-    // Open South stays near full 6.0", while North (trench climb), East (DIFFICULT 2x), and West (sheer wall) all visibly shrink!
+    // Open South stays near full 6.0" + R (outer base-rim envelope), while North (trench climb), East (DIFFICULT 2x), and West (sheer wall) all visibly shrink!
+    const unit25R = 12.5 / 25.4;
     assert.ok(
-      southFlatReach >= 5.75,
-      `Expected open South reach ~6.0", got ${southFlatReach}"`
+      southFlatReach >= 6.0 + unit25R - 0.25,
+      `Expected open South outer-rim reach ~${(6.0 + unit25R).toFixed(2)}", got ${southFlatReach}"`
     );
     assert.ok(
       northTrenchReach < southFlatReach - 0.6,
@@ -622,8 +623,8 @@ describe("Milestone M7B.1 — RAW v1.1 2.5D Vertical Movement, Safe Walk vs Gap 
       `Expected East DIFFICULT crater reach (${eastDifficultReach}") to shrink noticeably below open South (${southFlatReach}")`
     );
     assert.ok(
-      westSheerReach <= 3.0,
-      `Expected West sheer ruin wall to stop roll-free contour around 2.5" (got ${westSheerReach}")`
+      westSheerReach <= 3.05,
+      `Expected West sheer ruin wall (at x=15.0, 3.00" West) to stop outer-rim contour flush <= 3.05" (got ${westSheerReach}")`
     );
 
     // Enemy 1" engagement exclusion zone at (21.5, 13.5) must be OUTSIDE the roll-free contour!
@@ -956,19 +957,22 @@ describe("Milestone M7B.1 — RAW v1.1 2.5D Vertical Movement, Safe Walk vs Gap 
       southRadii.length >= 16,
       "Expected smooth multi-vertex southern arc"
     );
+    const expectedOuterRimR = 6.0 + 12.5 / 25.4;
     const meanR = southRadii.reduce((a, b) => a + b, 0) / southRadii.length;
     const variance =
       southRadii.reduce((s, r) => s + (r - meanR) * (r - meanR), 0) /
       southRadii.length;
     const stdDev = Math.sqrt(variance);
-    const maxAbsErr = Math.max(...southRadii.map((r) => Math.abs(r - 6.0)));
+    const maxAbsErr = Math.max(
+      ...southRadii.map((r) => Math.abs(r - expectedOuterRimR))
+    );
     assert.ok(
       stdDev < 0.08,
       `Open-ground arc radial stdDev should be < 0.08" (got ${stdDev.toFixed(4)}")`
     );
     assert.ok(
       maxAbsErr < 0.22,
-      `Open-ground arc max radial deviation from 6.0" should be < 0.22" (got ${maxAbsErr.toFixed(4)}")`
+      `Open-ground outer-rim arc max radial deviation from ${(expectedOuterRimR).toFixed(3)}" should be < 0.22" (got ${maxAbsErr.toFixed(4)}")`
     );
   });
 

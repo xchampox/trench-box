@@ -282,15 +282,18 @@ export function isWalkableRampPiece(piece: TerrainPiece): boolean {
   if (
     piece.partRole === "ladder" ||
     piece.tags.includes("ladder") ||
-    piece.tags.includes("stairs")
+    piece.tags.includes("stairs") ||
+    piece.tags.includes("non_standable") ||
+    piece.tags.includes("impassable") ||
+    piece.tags.includes("smoke")
   ) {
     return false;
   }
   return (
     piece.tags.includes("rear_approach") ||
-    ((piece.tags.includes("ramp") || piece.tags.includes("slope")) &&
-      (piece.tags.includes("raised_ground") || piece.presetId === "hill") &&
-      Boolean(piece.compoundId || piece.tags.includes("ramp")))
+    piece.presetId === "ramp" ||
+    piece.tags.includes("ramp") ||
+    piece.tags.includes("slope")
   );
 }
 
@@ -563,11 +566,11 @@ export function computePieceScreenAxes(rc: CanvasRenderContext, piece: TerrainPi
 }
 
 export function isLadderTerrainPiece(p: TerrainPiece): boolean {
+  if (isWalkableRampPiece(p)) return false;
   return (
     p.partRole === "ladder" ||
     p.tags.includes("ladder") ||
     p.tags.includes("stairs") ||
-    p.tags.includes("ramp") ||
     p.tags.includes("climb_device")
   );
 }

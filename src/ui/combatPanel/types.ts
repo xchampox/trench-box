@@ -277,4 +277,8 @@ export interface CombatPanelCallbacks {
   isReplayActive?: () => boolean;
   onReplayLatest?: () => void;
   onStopReplay?: () => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
 }

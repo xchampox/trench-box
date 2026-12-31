@@ -427,6 +427,8 @@ kbd {
   min-height: 0;
   background: var(--bg-void);
   overflow: hidden;
+  container-type: inline-size;
+  container-name: canvas-stage;
 }
 
 .battlefield-canvas {

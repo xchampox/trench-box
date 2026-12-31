@@ -18,6 +18,7 @@ import {
   BOARD_MAT_THEME,
   GRIMDARK_FX_THEME,
   LOS_AND_RING_THEME,
+  PARTNER_LOCATOR_THEME,
   SIDE_TOKEN_THEME,
 } from "./canvasTheme";
 import {
@@ -141,7 +142,8 @@ export function renderSortedUnitTokens(
       rc.dragState?.kind === "unit" && rc.dragState.unitId === unitId
     );
     const isHoveredNow = Boolean(
-      rc.hovered?.kind === "unit" && rc.hovered.id === unitId
+      (rc.hovered?.kind === "unit" && rc.hovered.id === unitId) ||
+        rc.highlightedPartnerUnitId === unitId
     );
     const isCombatTargetNow = Boolean(
       combatTargetingNow &&
@@ -318,6 +320,192 @@ export function renderSortedUnitTokens(
   }
 
   return sortedUnits;
+}
+
+/**
+ * Draws a transient, zero-MatchState high-visibility locator halo, emphasized `[CODE]` rim cue,
+ * and crisp dashed `anchor -> partner` tether when hovering a linked partner badge/control in the UI.
+ */
+export function drawHighlightedPartnerLocator(
+  rc: CanvasRenderContext,
+  ctx: CanvasRenderingContext2D
+): void {
+  const partnerId = rc.highlightedPartnerUnitId;
+  if (!partnerId) return;
+
+  const state = rc.store.getState();
+  const partnerProfile =
+    state.rosters.south.profiles.find((p) => p.id === partnerId) ??
+    state.rosters.north.profiles.find((p) => p.id === partnerId);
+  const partnerU = state.units[partnerId];
+  if (!partnerProfile || !partnerU || partnerU.flags.includes("ooa")) {
+    return;
+  }
+
+  const resolveVisualScreen = (uid: string, u: UnitState): Point2D => {
+    const vPose = rc.getVisualUnitPose
+      ? rc.getVisualUnitPose(uid, { x: u.x, y: u.y, z: u.z })
+      : {
+          x: u.x,
+          y: u.y,
+          z: u.z,
+          liftPx: 0,
+          offsetPxX: 0,
+          offsetPxY: 0,
+          alpha: 1,
+        };
+    const baseSp = rc.worldToScreen(vPose.x, vPose.y);
+    return {
+      x: baseSp.x + vPose.offsetPxX,
+      y: baseSp.y + vPose.offsetPxY - vPose.liftPx,
+    };
+  };
+
+  const partnerScreen = resolveVisualScreen(partnerId, partnerU);
+  const { rx, ry, isRound } = getBaseRadiiInches(partnerProfile.base);
+  const rxPx = Math.max(5, rx * rc.pxPerInch);
+  const ryPx = Math.max(5, ry * rc.pxPerInch);
+
+  // Resolve distinct deployed, non-OoA anchor unit (explicit anchor, else active/selected unit)
+  const selection = rc.store.getSelection();
+  const candidateAnchorIds = [
+    rc.highlightedPartnerAnchorUnitId ?? null,
+    state.activeActivation?.unitId ?? null,
+    selection?.kind === "unit" ? selection.id : null,
+  ];
+  let anchorId: string | null = null;
+  for (const cand of candidateAnchorIds) {
+    if (!cand || cand === partnerId) continue;
+    const candU = state.units[cand];
+    if (candU && !candU.flags.includes("ooa")) {
+      anchorId = cand;
+      break;
+    }
+  }
+
+  if (anchorId) {
+    const anchorU = state.units[anchorId];
+    if (anchorU) {
+      const anchorScreen = resolveVisualScreen(anchorId, anchorU);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(anchorScreen.x, anchorScreen.y);
+      ctx.lineTo(partnerScreen.x, partnerScreen.y);
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = PARTNER_LOCATOR_THEME.tetherBacking;
+      ctx.lineWidth = 4.6;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(anchorScreen.x, anchorScreen.y);
+      ctx.lineTo(partnerScreen.x, partnerScreen.y);
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = PARTNER_LOCATOR_THEME.tetherStroke;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Anchor dot
+      ctx.beginPath();
+      ctx.arc(anchorScreen.x, anchorScreen.y, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = PARTNER_LOCATOR_THEME.obsidianBacking;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(anchorScreen.x, anchorScreen.y, 2.8, 0, Math.PI * 2);
+      ctx.fillStyle = PARTNER_LOCATOR_THEME.tetherAccentStroke;
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // High-visibility locator halo + double contrast ring around partner token
+  ctx.save();
+  ctx.translate(partnerScreen.x, partnerScreen.y);
+  ctx.rotate((partnerU.rot * Math.PI) / 180);
+
+  // Soft outer glow fill
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx + 10.5, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx + 10.5, ryPx + 10.5, 0, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = PARTNER_LOCATOR_THEME.haloOuterGlow;
+  ctx.fill();
+
+  // Obsidian halo backing
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx + 7.2, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx + 7.2, ryPx + 7.2, 0, 0, Math.PI * 2);
+  }
+  ctx.strokeStyle = PARTNER_LOCATOR_THEME.obsidianBacking;
+  ctx.lineWidth = 5.0;
+  ctx.stroke();
+
+  // Primary bright cyan locator ring
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx + 7.2, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx + 7.2, ryPx + 7.2, 0, 0, Math.PI * 2);
+  }
+  ctx.strokeStyle = PARTNER_LOCATOR_THEME.outerRingStroke;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Inner dashed brass/gold ring
+  ctx.beginPath();
+  if (isRound) {
+    ctx.arc(0, 0, rxPx + 4.4, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rxPx + 4.4, ryPx + 4.4, 0, 0, Math.PI * 2);
+  }
+  ctx.setLineDash([5, 3]);
+  ctx.strokeStyle = PARTNER_LOCATOR_THEME.innerRingStroke;
+  ctx.lineWidth = 1.75;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Emphasized `[CODE]` rim cue pill
+  const rimLabel = `🔗 [${partnerProfile.code}]`;
+  ctx.save();
+  ctx.font = "800 10.5px 'Segoe UI', system-ui, sans-serif";
+  const pillW = ctx.measureText(rimLabel).width + 12;
+  const pillH = 18;
+  const rawX = partnerScreen.x;
+  const rawY = partnerScreen.y - ryPx - 18;
+  const clampedX = Math.max(
+    pillW * 0.5 + 8,
+    Math.min(rc.cssWidth - pillW * 0.5 - 8, rawX)
+  );
+  const clampedY = Math.max(
+    pillH * 0.5 + 8,
+    Math.min(rc.cssHeight - pillH * 0.5 - 8, rawY)
+  );
+
+  ctx.fillStyle = PARTNER_LOCATOR_THEME.rimPillBg;
+  ctx.strokeStyle = PARTNER_LOCATOR_THEME.rimPillBorder;
+  ctx.lineWidth = 1.5;
+  roundRectPath(
+    ctx,
+    clampedX - pillW / 2,
+    clampedY - pillH / 2,
+    pillW,
+    pillH,
+    6
+  );
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = PARTNER_LOCATOR_THEME.rimPillFg;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(rimLabel, clampedX, clampedY + 0.5);
+  ctx.restore();
 }
 
 export function drawDynamicAuras(

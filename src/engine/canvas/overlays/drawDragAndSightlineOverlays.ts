@@ -1,4 +1,5 @@
 import {
+  baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   distance2D,
@@ -9,6 +10,7 @@ import {
   roundCoord,
 } from "../../geometry";
 import type {
+  BaseShape,
   BotActionPreviewOverlaySpec,
   ClimbEvent,
   MatchState,
@@ -690,6 +692,75 @@ export function drawGhostBaseOutline(rc: CanvasRenderContext,
   ctx.restore();
 }
 
+/**
+ * Shifts a straight movement / retreat / staged-move / scout-move travel spoke `(p0 -> p1)`
+ * forward along its unit travel direction `u = (p1 - p0) / dist` by `+baseRadius` so it
+ * measures front-rim to front-rim (`‖to - from‖ === ‖p1 - p0‖` even when `dist < R`, with
+ * zero backward inversion). Weapon/sightline spokes remain closest-rim to closest-rim.
+ */
+export function computeFrontRimTravelSpoke(
+  p0: Point2D,
+  p1: Point2D,
+  base: BaseShape,
+  rotDeg = 0
+): { from: Point2D; to: Point2D; dist: number; offsetInches: number } {
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1e-4) {
+    return { from: { ...p0 }, to: { ...p1 }, dist: 0, offsetInches: 0 };
+  }
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const offsetInches = baseSupportRadiusInWorldDir(rotDeg, base, {
+    x: ux,
+    y: uy,
+  });
+  return {
+    from: { x: p0.x + ux * offsetInches, y: p0.y + uy * offsetInches },
+    to: { x: p1.x + ux * offsetInches, y: p1.y + uy * offsetInches },
+    dist,
+    offsetInches,
+  };
+}
+
+/**
+ * Shifts a travel polyline's endpoints forward along travel direction by `+baseRadius`
+ * (front-rim to front-rim, preserving exact length on 2-point travel spokes).
+ */
+export function shiftTravelPolylineToFrontRim(
+  points: readonly Point2D[],
+  base: BaseShape,
+  rotDeg = 0
+): Point2D[] {
+  if (points.length < 2) return points.map((p) => ({ ...p }));
+  if (points.length === 2) {
+    const spoke = computeFrontRimTravelSpoke(points[0], points[1], base, rotDeg);
+    return [spoke.from, spoke.to];
+  }
+  const out = points.map((p) => ({ ...p }));
+  const firstSpoke = computeFrontRimTravelSpoke(
+    points[0],
+    points[1],
+    base,
+    rotDeg
+  );
+  if (firstSpoke.dist > 1e-4) {
+    out[0] = firstSpoke.from;
+  }
+  const lastIdx = points.length - 1;
+  const lastSpoke = computeFrontRimTravelSpoke(
+    points[lastIdx - 1],
+    points[lastIdx],
+    base,
+    rotDeg
+  );
+  if (lastSpoke.dist > 1e-4) {
+    out[lastIdx] = lastSpoke.to;
+  }
+  return out;
+}
+
 export function drawPolylineWorld(rc: CanvasRenderContext, 
   ctx: CanvasRenderingContext2D,
   points: Point2D[],
@@ -749,19 +820,23 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
 
   // 2. Movement polyline(s), Move-Cap marker, and Forward Overshoot / Scout Ghost
   if (v.isActivelyClamped || v.awaitingDashUnlock) {
-    // 0..cap valid segment (skip when awaiting Dash unlock since Move stop is already at startPos)
+    // 0..cap valid segment (front-rim to front-rim; skip when awaiting Dash unlock since Move stop is already at startPos)
     if (!v.awaitingDashUnlock) {
       drawPolylineWorld(
         rc,
         ctx,
-        v.eval3D.clampedPath,
+        shiftTravelPolylineToFrontRim(
+          v.eval3D.clampedPath,
+          v.profile.base,
+          v.currentState.rot
+        ),
         "#7ee0a8",
         2.3,
         [7, 5]
       );
     }
 
-    // cap..cursor overshoot / Dash tail segment
+    // cap..cursor overshoot / Dash tail segment (front-rim to front-rim)
     const tailPolyline =
       v.eval3D.overshootPath.length >= 2
         ? v.eval3D.overshootPath
@@ -769,7 +844,11 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
     drawPolylineWorld(
       rc,
       ctx,
-      tailPolyline,
+      shiftTravelPolylineToFrontRim(
+        tailPolyline,
+        v.profile.base,
+        v.currentState.rot
+      ),
       overshootLineColor,
       2.0,
       [5, 4]
@@ -830,7 +909,18 @@ export function drawUnitDragUnderlay(rc: CanvasRenderContext,
       : "#7ee0a8";
     const pathToDraw =
       v.eval3D.clampedPath.length >= 2 ? v.eval3D.clampedPath : v.rawPoints;
-    drawPolylineWorld(rc, ctx, pathToDraw, lineColor, 2.2, [7, 5]);
+    drawPolylineWorld(
+      rc,
+      ctx,
+      shiftTravelPolylineToFrontRim(
+        pathToDraw,
+        v.profile.base,
+        v.currentState.rot
+      ),
+      lineColor,
+      2.2,
+      [7, 5]
+    );
 
     if (
       v.eval3D.gapTooNarrow &&
@@ -2222,9 +2312,21 @@ export function drawBotPreviewOverlay(
     }
   }
 
-  // 3. Dashed preview movement / charge / retreat path
+  // 3. Dashed preview movement / charge / retreat path (front-rim to front-rim when actor base is known)
   if (preview.pathPoints && preview.pathPoints.length >= 2) {
-    const pts = preview.pathPoints;
+    const actorProfForPath = preview.actorUnitId
+      ? rc.store.findUnitProfile(preview.actorUnitId)
+      : undefined;
+    const actorUnitForPath = preview.actorUnitId
+      ? state.units[preview.actorUnitId]
+      : undefined;
+    const pts = actorProfForPath
+      ? shiftTravelPolylineToFrontRim(
+          preview.pathPoints,
+          actorProfForPath.base,
+          actorUnitForPath?.rot ?? 0
+        )
+      : preview.pathPoints;
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";

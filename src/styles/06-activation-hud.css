@@ -18,7 +18,7 @@
 
 /* Lift Smart Assist card cleanly above Bottom Activation Bar when active */
 .canvas-stage.has-activation-bar .assist-toast-card {
-  bottom: 96px;
+  bottom: max(96px, calc(var(--bottom-hud-clearance, 12px) + 6px));
 }
 
 /* Tabbed Right Sidebar Tab Bar (horizontally aligned with Left Tactical Dock tabs) */
@@ -548,7 +548,8 @@
   position: relative;
   z-index: 34;
   width: max-content;
-  max-width: 100%;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -558,6 +559,8 @@
 
 .activation-bar {
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   pointer-events: auto;
   background: rgba(15, 19, 25, 0.96);
   border: 1.5px solid var(--border-brass);
@@ -793,12 +796,26 @@
   gap: 3px;
   flex-wrap: nowrap;
   white-space: nowrap;
+  min-width: 0;
 }
 
-@media (max-width: 1200px) {
-  .act-main-row {
-    flex-wrap: wrap;
-  }
+.act-row-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.act-row-pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.act-opt-txt {
+  display: inline;
 }
 
 .act-actor-tag {
@@ -939,6 +956,87 @@
   background: rgba(212, 168, 67, 0.24);
   border-color: var(--accent-gold);
   color: #fff3c4;
+  flex-shrink: 0;
+}
+
+/* M8A.3 — `#canvas-stage` @container 2-Tier Responsive ActivationBar */
+@container canvas-stage (max-width: 980px) {
+  .activation-bar {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+
+  .act-main-row,
+  .act-row-group,
+  .act-row-pinned {
+    gap: 2px;
+  }
+
+  .act-btn {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+
+  .act-opt-txt {
+    display: none;
+  }
+
+  .act-end-cta {
+    flex-shrink: 0;
+  }
+}
+
+@container canvas-stage (max-width: 680px) {
+  .activation-bar-wrap {
+    width: auto;
+    max-width: calc(100% - 24px);
+  }
+
+  .act-main-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    white-space: normal;
+  }
+
+  .act-sep-primary {
+    display: none;
+  }
+
+  .act-row-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .act-row-combat {
+    justify-content: space-between;
+  }
+
+  .act-row-pinned {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .act-end-cta {
+    flex-shrink: 0;
+  }
+}
+
+.act-status-pill.fireteam[data-ft-partner-id],
+.ds-ft-badge[data-ft-partner-id],
+.pgs-ft-pair-row[data-ft-unit-a],
+.cbt-joint-chip[data-ft-partner-id] {
+  cursor: pointer;
+}
+
+.act-status-pill.fireteam[data-ft-partner-id]:focus-visible,
+.ds-ft-badge[data-ft-partner-id]:focus-visible,
+.pgs-ft-pair-row[data-ft-unit-a]:focus-visible,
+.cbt-joint-chip[data-ft-partner-id]:focus-visible {
+  outline: 1.5px solid #38bdf8;
+  outline-offset: 1px;
 }
 
 .act-end-cta:hover:not(:disabled) {

@@ -172,6 +172,7 @@ export interface UnitCombatActionOption {
   isLightOfSamael?: boolean;
   isSatchelCharge?: boolean;
   isRocketPropelledGrenade?: boolean;
+  isSultanateGrandCannon?: boolean;
   isVomitus?: boolean;
   isVisceraCannon?: boolean;
   isCrushingBlows?: boolean;
@@ -824,6 +825,10 @@ export function extractUnitCombatActions(
       let disabledReason: string | null = null;
       const isSatchelCharge = lowId === "eq_satchelcharge";
       const isRocketPropelledGrenade = lowId === "eq_rocketpropelledgrenade";
+      const isSultanateGrandCannon =
+        lowId === "eq_sultanategrandcannon" ||
+        lowId === "eq_mobilesultanategrandcannon" ||
+        /sultanate\s+grand\s+cannon/i.test(item.name);
 
       if (!act?.refereeOverride && isSatchelCharge && uState.flags.includes("satchel_charge_spent")) {
         enabled = false;
@@ -949,6 +954,7 @@ export function extractUnitCombatActions(
         isLanceOfAsmoday: lowId === "eq_lanceofasmoday",
         isSatchelCharge,
         isRocketPropelledGrenade,
+        isSultanateGrandCannon,
         isVomitus: lowId === "eq_vomitus",
         isVisceraCannon: lowId === "eq_visceracannon",
         isVengefulScripture: isVengefulScriptureWeapon(lowId, item.name),

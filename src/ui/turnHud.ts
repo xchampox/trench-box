@@ -95,6 +95,10 @@ export interface TurnHudCallbacks {
   isDeedsOverlayExpanded?: () => boolean;
   onStagedReinforcementChanged?: () => void;
   onMapRerolled?: () => void;
+  onHoverPartnerUnit?: (
+    partnerUnitId: string | null,
+    anchorUnitId?: string | null
+  ) => void;
   docked?: boolean;
   hideDuringTerrainReview?: boolean;
 }
@@ -156,6 +160,7 @@ export class TurnHud {
   private knownClaimedSignature = "";
   private lastLayoutSignature = "";
   private deployFtExpandedSide: Side | null = null;
+  private partnerHighlightActive = false;
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -1485,7 +1490,9 @@ export class TurnHud {
           const pairChips = pairs
             .map(
               (pr) => `
-              <span class="pgs-ft-pair-row">
+              <span class="pgs-ft-pair-row" data-ft-unit-a="${escapeHtml(
+                pr.unitA.id
+              )}" data-ft-unit-b="${escapeHtml(pr.unitB.id)}" tabindex="0">
                 <span class="pgs-ft-tag">${escapeHtml(formatFireteamShortTag(pr.fireteamId) || "🔗 FT")}</span>
                 <span class="pgs-ft-members">[${escapeHtml(pr.unitA.code)}] + [${escapeHtml(pr.unitB.code)}]</span>
                 <span class="pgs-ft-kind">${escapeHtml(formatFireteamPairKindLabel(pr.kind as import("../rulesets/v1_0").FireteamPairKind, deploySideFaction))}</span>
@@ -2097,7 +2104,14 @@ export class TurnHud {
     return "";
   }
 
+  private clearPartnerHighlightIfOwned(): void {
+    if (!this.partnerHighlightActive) return;
+    this.partnerHighlightActive = false;
+    this.callbacks.onHoverPartnerUnit?.(null);
+  }
+
   private render(): void {
+    this.clearPartnerHighlightIfOwned();
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const cfg = state.matchConfig;
@@ -2841,6 +2855,7 @@ export class TurnHud {
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-toggle-ft-linker")
       ?.addEventListener("click", (e) => {
+        this.clearPartnerHighlightIfOwned();
         const s = (e.currentTarget as HTMLButtonElement).dataset.thudFtToggle as Side | undefined;
         if (!s) return;
         this.deployFtExpandedSide = this.deployFtExpandedSide === s ? null : s;
@@ -2848,9 +2863,37 @@ export class TurnHud {
       });
 
     this.rootEl
+      .querySelectorAll<HTMLElement>(
+        "[data-thud-ft-linker] .pgs-ft-pair-row[data-ft-unit-a][data-ft-unit-b]"
+      )
+      .forEach((row) => {
+        const unitA = row.dataset.ftUnitA ?? "";
+        const unitB = row.dataset.ftUnitB ?? "";
+        if (!unitA || !unitB) return;
+        const enter = (): void => {
+          const units = this.store.getState().units;
+          if (units[unitB]) {
+            this.partnerHighlightActive = true;
+            this.callbacks.onHoverPartnerUnit?.(unitB, units[unitA] ? unitA : null);
+          } else if (units[unitA]) {
+            this.partnerHighlightActive = true;
+            this.callbacks.onHoverPartnerUnit?.(unitA, null);
+          }
+        };
+        const leave = (): void => {
+          this.clearPartnerHighlightIfOwned();
+        };
+        row.addEventListener("pointerenter", enter);
+        row.addEventListener("pointerleave", leave);
+        row.addEventListener("focus", enter);
+        row.addEventListener("blur", leave);
+      });
+
+    this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-ft-unpair]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
+          this.clearPartnerHighlightIfOwned();
           const ftId = btn.dataset.thudFtUnpair;
           const depSide = this.store.getState().scenarioState?.deployment?.nextSide;
           if (!ftId || !depSide) return;

@@ -91,7 +91,8 @@ export interface BottomHudClearanceBinding {
 export function bindBottomHudClearanceObserver(
   canvasStageEl: HTMLElement,
   bottomHudEl: HTMLElement,
-  getExtraBarEls?: () => ReadonlyArray<HTMLElement | null>
+  getExtraBarEls?: () => ReadonlyArray<HTMLElement | null>,
+  onSynced?: (clearancePx: number) => void
 ): BottomHudClearanceBinding {
   let lastAppliedPx = -1;
 
@@ -129,6 +130,7 @@ export function bindBottomHudClearanceObserver(
         ] = `${clearancePx}px`;
       }
     }
+    onSynced?.(clearancePx);
     return clearancePx;
   };
 
@@ -707,5 +709,206 @@ export function resolveRightDockedXcomCardPlacement(
     maxHeightPx,
     stackedBelowBench,
     stackedBelowCombatLog,
+  };
+}
+
+/* ============================================================================
+ * M8A.4 — `#piece-inspector-3d` Initial Bottom-HUD Clearance & Toast Avoidance
+ * ========================================================================== */
+
+export const PIECE_INSPECTOR_3D_BOTTOM_GAP_PX = 12;
+export const PIECE_INSPECTOR_3D_MIN_TOP_PX = 56;
+export const PIECE_INSPECTOR_3D_DEFAULT_LEFT_PX = 16;
+export const PIECE_INSPECTOR_3D_DEFAULT_WIDTH_PX = 392;
+export const PIECE_INSPECTOR_3D_DEFAULT_HEIGHT_PX = 382;
+export const DEFAULT_TOAST_LEFT_PX = 16;
+export const DEFAULT_TOAST_WIDTH_PX = 380;
+export const TOAST_INSPECTOR_GAP_PX = 12;
+
+export interface PieceInspector3DInitialPlacementInput {
+  stageRect: StageRectMeasure;
+  bottomHudClearancePx: number;
+  panelWidthPx?: number;
+  panelHeightPx?: number;
+  leftInsetPx?: number;
+  bottomGapPx?: number;
+  minTopPx?: number;
+}
+
+export interface PieceInspector3DInitialPlacementResult {
+  leftPx: number;
+  topPx: number;
+  bottomPx: number;
+  clearedBottomHud: boolean;
+}
+
+/**
+ * Pure initial placement solver for `#piece-inspector-3d` (before manual user drag):
+ * clamps vertical position cleanly above the live bottom HUD (`--bottom-hud-clearance`
+ * + `>= 12px` margin) while keeping its top edge `>= 56px` inside the viewport.
+ */
+export function resolvePieceInspector3DInitialPlacement(
+  input: PieceInspector3DInitialPlacementInput
+): PieceInspector3DInitialPlacementResult {
+  const stageH = Math.max(200, input.stageRect.height || 720);
+  const stageW = Math.max(240, input.stageRect.width || 1100);
+  const leftInset = input.leftInsetPx ?? PIECE_INSPECTOR_3D_DEFAULT_LEFT_PX;
+  const bottomGap = input.bottomGapPx ?? PIECE_INSPECTOR_3D_BOTTOM_GAP_PX;
+  const minTop = input.minTopPx ?? PIECE_INSPECTOR_3D_MIN_TOP_PX;
+  const panelW = Math.min(
+    input.panelWidthPx && input.panelWidthPx > 20
+      ? input.panelWidthPx
+      : PIECE_INSPECTOR_3D_DEFAULT_WIDTH_PX,
+    Math.max(200, stageW - 24)
+  );
+  const panelH =
+    input.panelHeightPx && input.panelHeightPx > 20
+      ? input.panelHeightPx
+      : PIECE_INSPECTOR_3D_DEFAULT_HEIGHT_PX;
+
+  const baseClearance = Math.max(
+    DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+    Math.round(input.bottomHudClearancePx || DEFAULT_BOTTOM_HUD_CLEARANCE_PX)
+  );
+  const requiredBottomPx = Math.max(84, Math.ceil(baseClearance + bottomGap));
+  const desiredTop = stageH - requiredBottomPx - panelH;
+  const maxTop = Math.max(minTop, stageH - panelH - 10);
+  const topPx = Math.round(Math.max(minTop, Math.min(maxTop, desiredTop)));
+  const bottomPx = Math.max(10, Math.round(stageH - topPx - panelH));
+  const leftPx = Math.round(
+    Math.max(10, Math.min(Math.max(10, stageW - panelW - 10), leftInset))
+  );
+
+  return {
+    leftPx,
+    topPx,
+    bottomPx,
+    clearedBottomHud: bottomPx >= baseClearance + bottomGap - 1,
+  };
+}
+
+/**
+ * Reads the live visible `#piece-inspector-3d` rect inside `container` (or `document`),
+ * safely returning `null` when hidden, unmounted, or in headless Node.
+ */
+export function measureVisiblePieceInspector3DRect(
+  container?: HTMLElement | null
+): HudOverlayBoxMeasure | null {
+  const root: { querySelector?: <T extends Element>(s: string) => T | null } | null =
+    container ?? (typeof document !== "undefined" ? document : null);
+  if (!root || typeof root.querySelector !== "function") return null;
+  const el = root.querySelector<HTMLElement>("#piece-inspector-3d");
+  if (
+    !el ||
+    el.classList?.contains("hidden") ||
+    el.getAttribute?.("aria-hidden") === "true"
+  ) {
+    return null;
+  }
+  if (
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  ) {
+    try {
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return null;
+    } catch {
+      // Ignore headless stubs
+    }
+  }
+  if (typeof el.getBoundingClientRect !== "function") return null;
+  const r = el.getBoundingClientRect();
+  if (!r || !(r.width > 2 && r.height > 2)) return null;
+  return {
+    left: r.left,
+    top: r.top,
+    right: r.right,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+  };
+}
+
+export interface ToastContainerPlacementInput {
+  stageRect: StageRectMeasure;
+  bottomClearancePx: number;
+  pieceInspectorRect?: HudOverlayBoxMeasure | null;
+  defaultLeftPx?: number;
+  toastWidthPx?: number;
+  toastHeightBandPx?: number;
+  gapPx?: number;
+}
+
+export interface ToastContainerPlacementResult {
+  leftPx: number;
+  bottomPx: number;
+  avoidedInspector: boolean;
+}
+
+/**
+ * Pure placement solver for bottom-left `#toast-container` avoiding visible `#piece-inspector-3d`:
+ * shifts toasts cleanly right of `#piece-inspector-3d` (or above it on narrow viewports)
+ * so roll toasts never cover the 3D Inspector's `↺ Reset` controls.
+ */
+export function resolveToastContainerPlacement(
+  input: ToastContainerPlacementInput
+): ToastContainerPlacementResult {
+  const defaultLeft = input.defaultLeftPx ?? DEFAULT_TOAST_LEFT_PX;
+  const toastW = input.toastWidthPx ?? DEFAULT_TOAST_WIDTH_PX;
+  const toastBandH = input.toastHeightBandPx ?? 140;
+  const gap = input.gapPx ?? TOAST_INSPECTOR_GAP_PX;
+  const stageW = Math.max(240, input.stageRect.width || 1100);
+  const stageH = Math.max(200, input.stageRect.height || 720);
+  const baseBottom = Math.max(
+    DEFAULT_BOTTOM_HUD_CLEARANCE_PX,
+    Math.round(input.bottomClearancePx || DEFAULT_BOTTOM_HUD_CLEARANCE_PX)
+  );
+
+  const inspLocal = toLocalOverlayBox(input.pieceInspectorRect, input.stageRect);
+  if (!inspLocal) {
+    return {
+      leftPx: defaultLeft,
+      bottomPx: baseBottom,
+      avoidedInspector: false,
+    };
+  }
+
+  const toastLeft = defaultLeft;
+  const toastRight = defaultLeft + toastW;
+  const toastBottomY = stageH - baseBottom;
+  const toastTopY = toastBottomY - toastBandH;
+
+  const overlapsH =
+    inspLocal.left < toastRight + gap && inspLocal.right > toastLeft - gap;
+  const overlapsV =
+    inspLocal.top < toastBottomY + gap && inspLocal.bottom > toastTopY - gap;
+
+  if (!overlapsH || !overlapsV) {
+    return {
+      leftPx: defaultLeft,
+      bottomPx: baseBottom,
+      avoidedInspector: false,
+    };
+  }
+
+  // Prefer horizontal shift right of `#piece-inspector-3d` so both stay readable simultaneously
+  const shiftedLeft = Math.ceil(inspLocal.right + gap);
+  if (shiftedLeft + 260 <= stageW - 12) {
+    return {
+      leftPx: shiftedLeft,
+      bottomPx: baseBottom,
+      avoidedInspector: true,
+    };
+  }
+
+  // Narrow viewport fallback: lift toasts above `#piece-inspector-3d`
+  const liftedBottom = Math.max(
+    baseBottom,
+    Math.ceil(stageH - inspLocal.top + gap)
+  );
+  return {
+    leftPx: defaultLeft,
+    bottomPx: Math.min(stageH - 56, liftedBottom),
+    avoidedInspector: true,
   };
 }
