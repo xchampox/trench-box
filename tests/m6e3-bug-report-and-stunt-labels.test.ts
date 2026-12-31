@@ -194,10 +194,16 @@ describe("M6E.3: Dash/Stunt Marker Labels & 1-Click GitHub Bug Report Flow", () 
     assert.ok(assistToastSrc.includes("✦ Blessing (+1D)"));
     assert.ok(assistToastSrc.includes("🩸 Blood (-1D)"));
 
-    const combatPanelSrc = fs.readFileSync(
+    const combatPanelDir = path.join(REPO_ROOT, "src", "ui", "combatPanel");
+    const combatPanelSrc = [
       path.join(REPO_ROOT, "src", "ui", "combatPanel.ts"),
-      "utf8"
-    );
+      ...fs
+        .readdirSync(combatPanelDir)
+        .filter((f) => f.endsWith(".ts"))
+        .map((f) => path.join(combatPanelDir, f)),
+    ]
+      .map((p) => fs.readFileSync(p, "utf8"))
+      .join("\n");
     assert.ok(combatPanelSrc.includes("✦ Blessing (+1D)"));
     assert.ok(combatPanelSrc.includes("🩸 Blood (-1D)"));
 

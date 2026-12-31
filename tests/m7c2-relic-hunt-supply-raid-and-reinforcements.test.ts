@@ -297,10 +297,16 @@ describe("M7C.2 Suite 1 — From Below 0.25\" Contact Tolerance, Drag Cue & Lock
     assert.ok(takeAct.lockReason && takeAct.lockReason.length > 0);
 
     // Verify CombatPanel source & CSS disabled styling contract
-    const panelSrc = fs.readFileSync(
+    const panelDir = path.resolve("src/ui/combatPanel");
+    const panelSrc = [
       path.resolve("src/ui/combatPanel.ts"),
-      "utf8"
-    );
+      ...fs
+        .readdirSync(panelDir)
+        .filter((f) => f.endsWith(".ts"))
+        .map((f) => path.join(panelDir, f)),
+    ]
+      .map((p) => fs.readFileSync(p, "utf8"))
+      .join("\n");
     assert.match(panelSrc, /is-disabled/);
     assert.match(panelSrc, /data-sp-lock-reason/);
     const cssSrc = fs.readFileSync(
