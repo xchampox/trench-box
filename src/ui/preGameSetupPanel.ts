@@ -22,12 +22,16 @@ import {
   type UnscriptedNotice,
 } from "../importers/trenchCompanion";
 import {
+  applyFireteamPairingsToProfiles,
   canDemoteHuntForHeroesUnit,
   checkHuntForHeroesEliteRosterWarning,
   computeRelicHuntModelWeight,
   countSupplyRaidForceModels,
   enforceHuntForHeroesMandatoryElites,
+  evaluatePairEligibility,
   extractInitialKeywordMarkers,
+  formatFireteamPairKindLabel,
+  formatFireteamShortTag,
   generateVerifiedBattlefield,
   getScenarioDescriptor,
   instantiateStarterWarbandPreset,
@@ -36,6 +40,7 @@ import {
   resolveEffectiveUnitKeywords,
   STARTER_WARBAND_PRESETS_V1_1,
   toggleSupplyRaidTiedRoles,
+  validateSideFireteamPairings,
   validateWarbandRoster,
   type GeneratedBattlefieldResult,
 } from "../rulesets/v1_0";
@@ -850,6 +855,8 @@ export class PreGameSetupPanel {
         ducats: m.stats.costDucats,
         glory: m.stats.costGlory,
         loadout: structuredClone(m.loadout),
+        ...(m.fireteamId ? { fireteamId: m.fireteamId } : {}),
+        ...(m.fireteamKind ? { fireteamKind: m.fireteamKind } : {}),
       };
       return {
         index: idx,
@@ -864,6 +871,19 @@ export class PreGameSetupPanel {
         unscriptedNotices: m.unscriptedNotices,
       };
     });
+
+    // Resolve mutual `fireteamPartnerId` pointers across imported profiles
+    for (let i = 0; i < wb.models.length; i += 1) {
+      const partnerIdx = wb.models[i].fireteamPartnerIndex;
+      if (
+        typeof partnerIdx === "number" &&
+        models[i] &&
+        models[partnerIdx] &&
+        partnerIdx !== i
+      ) {
+        models[i].profile.fireteamPartnerId = models[partnerIdx].profile.id;
+      }
+    }
 
     const hasExportedRating = wb.ducatRating > 0 || wb.gloryRating > 0;
     return {
@@ -1466,6 +1486,113 @@ export class PreGameSetupPanel {
           ? Boolean(this.rosterDrawerOpenOverride[side])
           : autoExpand;
 
+      const ftValidation = validateSideFireteamPairings(
+        resolved.profiles,
+        this.store.getRuleset().catalog,
+        resolved.faction
+      );
+      const ftBudget = ftValidation.budget;
+      const fireteamLinkerHtml =
+        ftBudget.totalMaxPairs > 0
+          ? (() => {
+              const pairedIds = new Set<string>();
+              for (const pair of ftValidation.pairs) {
+                pairedIds.add(pair.unitAId);
+                pairedIds.add(pair.unitBId);
+              }
+              const unpairedProfiles = resolved.profiles.filter(
+                (p) => !pairedIds.has(p.id)
+              );
+              const existingPairsHtml =
+                ftValidation.pairs.length > 0
+                  ? ftValidation.pairs
+                      .map((pair) => {
+                        const pA = resolved.profiles.find(
+                          (p) => p.id === pair.unitAId
+                        );
+                        const pB = resolved.profiles.find(
+                          (p) => p.id === pair.unitBId
+                        );
+                        const tag =
+                          formatFireteamShortTag(pair.fireteamId, pair.kind) ??
+                          "FT";
+                        const costNote =
+                          pair.extraDucats > 0
+                            ? ` (+${pair.extraDucats}D)`
+                            : pair.extraGlory > 0
+                            ? ` (+${pair.extraGlory}G)`
+                            : "";
+                        return `
+                          <div class="pgs-ft-pair-row" data-pgs-ft-pair="${escapeHtml(
+                            pair.fireteamId
+                          )}">
+                            <span class="pgs-ft-tag">🔗 ${escapeHtml(tag)}</span>
+                            <span class="pgs-ft-members">[${escapeHtml(
+                              pA?.code ?? "?"
+                            )}] + [${escapeHtml(pB?.code ?? "?")}]</span>
+                            <span class="pgs-ft-kind">${escapeHtml(
+                              formatFireteamPairKindLabel(
+                                pair.kind,
+                                resolved.faction
+                              )
+                            )}${escapeHtml(costNote)}</span>
+                            <button
+                              type="button"
+                              class="mini-btn pgs-ft-unpair-btn"
+                              data-pgs-ft-unpair="${side}:${escapeHtml(
+                                pair.fireteamId
+                              )}"
+                              title="Unpair this Fireteam"
+                            >✕</button>
+                          </div>
+                        `;
+                      })
+                      .join("")
+                  : `<div class="rs-micro-hint">No Fireteams linked yet — pair eligible models below.</div>`;
+
+              const canAddMore =
+                ftValidation.pairs.length < ftBudget.totalMaxPairs &&
+                unpairedProfiles.length >= 2;
+              const optsHtml = unpairedProfiles
+                .map(
+                  (p) =>
+                    `<option value="${escapeHtml(p.id)}">[${escapeHtml(
+                      p.code
+                    )}] ${escapeHtml(p.name)}</option>`
+                )
+                .join("");
+
+              return `
+                <div class="pgs-ft-linker" data-pgs-ft-linker="${side}">
+                  <div class="pgs-ft-head">
+                    <span>🔗 Fireteams (${ftValidation.pairs.length}/${ftBudget.totalMaxPairs})</span>
+                  </div>
+                  ${existingPairsHtml}
+                  ${
+                    canAddMore
+                      ? `
+                        <div class="pgs-ft-add-row">
+                          <select class="field-input compact-select" data-pgs-ft-sel-a="${side}">
+                            ${optsHtml}
+                          </select>
+                          <select class="field-input compact-select" data-pgs-ft-sel-b="${side}">
+                            ${optsHtml}
+                          </select>
+                          <button
+                            type="button"
+                            class="mini-btn brass-btn"
+                            data-pgs-ft-add="${side}"
+                            title="Link selected models into a Fireteam"
+                          >+ Pair</button>
+                        </div>
+                      `
+                      : ""
+                  }
+                </div>
+              `;
+            })()
+          : "";
+
       const drawerSummaryLabel = `Roster & Reserves (${rs.activeCount} Active • ${rs.benchedCount} Bench)`;
 
       const rosterDrawerHtml = `
@@ -1490,6 +1617,7 @@ export class PreGameSetupPanel {
             <div class="msm-roster-chips pgs-roster-chips">${unitChipsHtml}</div>
           </div>
         </details>
+        ${fireteamLinkerHtml}
       `;
 
       let unscriptedHtml = "";
@@ -2239,6 +2367,137 @@ export class PreGameSetupPanel {
             this.customEditorOpenSide = null;
           }
           this.syncRostersAndControllersToLiveTerrainReview();
+          this.render();
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-pgs-ft-unpair]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [sideStr, ftId] = (btn.dataset.pgsFtUnpair ?? "").split(":");
+          if ((sideStr !== "south" && sideStr !== "north") || !ftId) return;
+          const pool = this.ensureSidePool(sideStr);
+          if ("error" in pool) return;
+          const ruleset = this.store.getRuleset();
+          const activeProfiles = pool.models
+            .filter((m) => !m.benched)
+            .map((m) => m.profile);
+          const curVal = validateSideFireteamPairings(
+            activeProfiles,
+            ruleset.catalog,
+            pool.faction
+          );
+          const nextPairs = curVal.pairs
+            .filter((p) => p.fireteamId !== ftId)
+            .map((p, idx) => ({
+              fireteamId: `ft_${idx + 1}`,
+              unitAId: p.unitAId,
+              unitBId: p.unitBId,
+              kind: p.kind,
+            }));
+          applyFireteamPairingsToProfiles(
+            pool.models.map((m) => m.profile),
+            nextPairs
+          );
+          this.syncRostersAndControllersToLiveTerrainReview();
+          this.render();
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-pgs-ft-add]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.pgsFtAdd as Side;
+          if (side !== "south" && side !== "north") return;
+          const selA = this.rootEl.querySelector<HTMLSelectElement>(
+            `[data-pgs-ft-sel-a="${side}"]`
+          );
+          const selB = this.rootEl.querySelector<HTMLSelectElement>(
+            `[data-pgs-ft-sel-b="${side}"]`
+          );
+          const idA = selA?.value ?? "";
+          const idB = selB?.value ?? "";
+          if (!idA || !idB || idA === idB) {
+            this.callbacks.onToast(
+              "Pick two different unpaired models to form a Fireteam.",
+              "error"
+            );
+            return;
+          }
+          const pool = this.ensureSidePool(side);
+          if ("error" in pool) return;
+          const ruleset = this.store.getRuleset();
+          const activeProfiles = pool.models
+            .filter((m) => !m.benched)
+            .map((m) => m.profile);
+          const pA = activeProfiles.find((p) => p.id === idA);
+          const pB = activeProfiles.find((p) => p.id === idB);
+          if (!pA || !pB) return;
+          const elig = evaluatePairEligibility(
+            pA,
+            pB,
+            ruleset.catalog,
+            pool.faction
+          );
+          if (!elig.eligible || !elig.kind) {
+            this.callbacks.onToast(
+              elig.reason ?? "Selected models cannot form a Fireteam.",
+              "error"
+            );
+            return;
+          }
+          const curVal = validateSideFireteamPairings(
+            activeProfiles,
+            ruleset.catalog,
+            pool.faction
+          );
+          const nextPairs = [
+            ...curVal.pairs.map((p, idx) => ({
+              fireteamId: `ft_${idx + 1}`,
+              unitAId: p.unitAId,
+              unitBId: p.unitBId,
+              kind: p.kind,
+            })),
+            {
+              fireteamId: `ft_${curVal.pairs.length + 1}`,
+              unitAId: idA,
+              unitBId: idB,
+              kind: elig.kind,
+            },
+          ];
+          applyFireteamPairingsToProfiles(
+            pool.models.map((m) => m.profile),
+            nextPairs
+          );
+          const reCheck = validateSideFireteamPairings(
+            activeProfiles,
+            ruleset.catalog,
+            pool.faction
+          );
+          if (!reCheck.valid) {
+            // Roll back if cap exceeded
+            applyFireteamPairingsToProfiles(
+              pool.models.map((m) => m.profile),
+              curVal.pairs.map((p, idx) => ({
+                fireteamId: `ft_${idx + 1}`,
+                unitAId: p.unitAId,
+                unitBId: p.unitBId,
+                kind: p.kind,
+              }))
+            );
+            this.callbacks.onToast(
+              reCheck.violations[0] ?? "Fireteam cap exceeded.",
+              "error"
+            );
+            return;
+          }
+          this.syncRostersAndControllersToLiveTerrainReview();
+          this.callbacks.onToast(
+            `Linked 🔗 [${pA.code}] + [${pB.code}] (${elig.label}).`,
+            "success"
+          );
           this.render();
         });
       });

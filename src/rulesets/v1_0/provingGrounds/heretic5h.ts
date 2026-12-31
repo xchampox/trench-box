@@ -33,6 +33,7 @@ import {
   buildProvingGroundGuideLog,
   type CustomBenchUnitSpec,
   buildCustomBenchUnitProfile,
+  linkCustomBenchFireteamStates,
 } from "./shared";
 
 /* ============================================================================
@@ -210,13 +211,16 @@ export function buildHeretic5hBenchState(): MatchState {
       z: 0,
       rot: 0,
     },
-    // Station 3: Knights of Avarice
+    // Station 3: Knights of Avarice (Plutocracy Fireteam: [AVP] + non-ELITE [AVA])
     {
       code: "AVP",
       name: "Avarice Priest (Greed + Standard)",
       modelId: "md_hereticpriest_avarice",
       factionId: "fc_hereticlegion_fv_knightsofavarice",
       equipmentIds: ["eq_standardofmammon", "eq_pistol", "eq_sword", "eq_standardarmour"],
+      upgradeIds: ["sk_plutocracy"],
+      fireteamId: "ft_1",
+      fireteamKind: "mammon_plutocracy",
       x: 21.0,
       y: 16.5,
       z: 0,
@@ -228,6 +232,8 @@ export function buildHeretic5hBenchState(): MatchState {
       modelId: "md_anointedheavyinfantry",
       factionId: "fc_hereticlegion_fv_knightsofavarice",
       equipmentIds: ["eq_coinhammer", "eq_grenadelauncher"],
+      fireteamId: "ft_1",
+      fireteamKind: "mammon_plutocracy",
       x: 21.0,
       y: 19.0,
       z: 0,
@@ -517,6 +523,8 @@ export function buildHeretic5hBenchState(): MatchState {
 
   validateAndPlace("south", southProfiles, southSpecs);
   validateAndPlace("north", northProfiles, northSpecs);
+  linkCustomBenchFireteamStates(state, "south");
+  linkCustomBenchFireteamStates(state, "north");
 
   state.matchConfig = {
     scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
@@ -696,8 +704,8 @@ export const HERETIC_5H_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "h5h_avp_greed",
     subfactionGroup: "Knights of Avarice",
     stationLabel: "Station 3",
-    title: "[AVP] Price of Greed → Armoured [N_MHI]",
-    expect: "Adds target's Armour (-2) as +2 InjD bonus",
+    title: "[AVP] Price of Greed → Armoured [N_MHI] (Plutocracy FT1)",
+    expect: "Adds target's Armour (-2) as +2 InjD; joint activation w/ non-ELITE [AVA] makes Risky Rolls non-Risky via Plutocracy",
     actorId: "pg_heretic_5h_south_9",
     focusTargetId: "pg_heretic_5h_north_3",
     kind: {

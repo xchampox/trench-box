@@ -73,6 +73,9 @@ import {
   resolveCombatHudLogPlacement,
 } from "./bottomHudClearance";
 import {
+  mountJointPartnerBarInPanel,
+} from "./combatPanel/jointPartnerBar";
+import {
   renderCombatActionPanel,
   type CombatActionStripTransientState,
 } from "./combatPanel/actionStripAndTargeting";
@@ -1735,6 +1738,30 @@ export class CombatPanel {
   }
 
   /**
+   * Friendly-Target Click Guard for `★ Actions` (`Ammunition Sacrament`, `Treat`,
+   * `God is With Us!`, `Arise and be Healed!`, `Blessed Psalm`, `Trade Samples`, etc.):
+   * when `★ Actions` is open and `unitId` is a legal target of the currently selected
+   * special action, clicking that unit on `<canvas>` locks it as the target instead
+   * of switching active joint-partner focus!
+   */
+  handleCanvasSpecialActionUnitClick(unitId: string): boolean {
+    if (!this.sp.attackerId || !unitId) return false;
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    const options = extractUnitSpecialActions(state, ruleset, this.sp.attackerId);
+    const chosen =
+      options.find((o) => o.actionId === this.sp.selectedId) ??
+      options.find((o) => o.enabled) ??
+      options[0];
+    if (!chosen || chosen.targetKind === "self") return false;
+    if (!chosen.legalTargets.some((t) => t.unitId === unitId)) return false;
+    this.sp.targetId = unitId;
+    this.render();
+    this.callbacks.onFocusRequested?.();
+    return true;
+  }
+
+  /**
    * Handles left-clicking a unit or ground point on the battlefield while targeting is active.
    */
   handleCanvasPick(picked: {
@@ -2727,6 +2754,10 @@ export class CombatPanel {
           rerender: () => this.render(),
           checkHumanDispatchLock: () => this.checkHumanDispatchLock(),
         });
+        mountJointPartnerBarInPanel(this.panelEl, {
+          store: this.store,
+          onToast: this.callbacks.onToast,
+        });
         return;
       }
       this.showingTaediumUnitId = null;
@@ -2822,5 +2853,9 @@ export class CombatPanel {
         action,
       }
     );
+    mountJointPartnerBarInPanel(this.panelEl, {
+      store: this.store,
+      onToast: this.callbacks.onToast,
+    });
   }
 }

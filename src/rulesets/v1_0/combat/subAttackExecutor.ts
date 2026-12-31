@@ -40,6 +40,7 @@ import type {
   UnitProfile,
   UnitState,
 } from "../../../engine/types";
+import { isActiveJointActivationNonRisky } from "../fireteamRules";
 import {
   collectUnitTraitTokens,
   getSideCritThreshold,
@@ -3099,7 +3100,8 @@ export function executeCombatSubAttack(
     endsAttackerActivationReason = "Punt Gun Overcharge completed";
   } else if (
     actionRoll.endsActivationOnRiskyFail &&
-    !unitHasSupremePontiffsCrucifix(attackerProfile, ruleset.catalog)
+    !unitHasSupremePontiffsCrucifix(attackerProfile, ruleset.catalog) &&
+    !isActiveJointActivationNonRisky(state, attackerId)
   ) {
     endsAttackerActivationReason = "RISKY Success Roll failed";
   } else if (hasReload && subIdx >= subTotal) {

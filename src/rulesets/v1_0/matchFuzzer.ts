@@ -120,16 +120,18 @@ export function extractReplayParitySnapshot(state: MatchState): ReplayParitySnap
 
 function buildProgressFingerprint(state: MatchState): string {
   const act = state.activeActivation;
+  const ja = state.jointActivation;
   const sc = state.scenarioState;
   const cd = sc?.customData as
     | { fromBelow?: unknown; relicHunt?: unknown; supplyRaid?: unknown }
     | undefined;
   return (
     JSON.stringify(extractReplayParitySnapshot(state)) +
-    `|${sc?.phase ?? ""}|${state.rngCursor ?? 0}|${act?.unitId ?? ""}|${act?.movementSlot ?? ""}|` +
+    `|${sc?.phase ?? ""}|${state.rngCursor ?? 0}|${act?.unitId ?? ""}|${act?.fireteamPartnerId ?? ""}|${act?.movementSlot ?? ""}|` +
     `${act?.moveUsedInches ?? 0}|${act?.moveActionClosed ?? false}|${act?.dashAttempted ?? false}|${act?.dashUsedInches ?? 0}|${act?.dashActionClosed ?? false}|` +
     `${act?.shootUsed ?? false}|${act?.fightUsed ?? false}|${(act?.fightWeaponsUsed ?? []).join(",")}|` +
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
+    `${ja ? `${ja.unitIds.join(",")}:${ja.endedUnitIds.join(",")}:${JSON.stringify(ja.hitsInflictedByUnitId)}` : ""}|` +
     `${state.pendingReaction?.id ?? ""}|${sc?.preDeployMarkers?.placedCount ?? 0}|` +
     `${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
     `${(sc?.reinforcementQueueBySide?.south ?? []).length}:${(sc?.reinforcementQueueBySide?.north ?? []).length}|` +
@@ -267,7 +269,7 @@ export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
   const descriptor =
     config.descriptor ??
     getScenarioDescriptor(config.scenarioId ?? "claim_no_mans_land");
-  const maxPerActivation = config.maxPacketsPerActivation ?? 16;
+  const maxPerActivation = config.maxPacketsPerActivation ?? 24;
 
   const bundle = buildFuzzInitialMatch(config);
   const totalRosterUnits =
@@ -310,6 +312,14 @@ export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
 
     const jsonCheck = validateMatchActionPacketJson(decision.packet);
     if (!jsonCheck.ok) return failMatch(`JSON check failed: ${jsonCheck.reason}`);
+    const prevPacketType = actionLog[actionLog.length - 1]?.type;
+    const isJointSwitch = (t: string | undefined): boolean =>
+      t === "switch_fireteam_member" || t === "switch_joint_active_unit";
+    if (isJointSwitch(decision.packet.type) && isJointSwitch(prevPacketType)) {
+      return failMatch(
+        `Ping-pong consecutive joint activation switches (${prevPacketType} -> ${decision.packet.type})`
+      );
+    }
     if (decision.packet.type === "resolve_reaction") reactionsResolved += 1;
 
     const res = applyMatchAction(state, jsonCheck.cloned, ruleset, descriptor);

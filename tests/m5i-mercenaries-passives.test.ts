@@ -1111,7 +1111,6 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
       loadout: {
         equipment: [{ id: "eq_vivisector", name: "Vivisector" }],
         abilities: [
-          { id: "ab_faithfulfollowers", name: "Faithful Followers" },
           { id: "ab_eyeofgod", name: "Eye of God" },
           { id: "ab_voiceofgodaction", name: "Voice of God ACTION" },
           { id: "ab_automatondestrier", name: "Automaton Destrier" },
@@ -1128,7 +1127,7 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
       },
     });
     const flagged = unscriptedMercCheck.filter((n) => !n.isBookkeepingOnly);
-    assert.equal(flagged.length, 11, "All 11 intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1");
+    assert.equal(flagged.length, 10, "All 10 intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1");
     for (const notice of flagged) {
       assert.equal(notice.quip, EXPECTED_QUIP, `Notice ${notice.id} must use Mercenaries lore quip`);
     }

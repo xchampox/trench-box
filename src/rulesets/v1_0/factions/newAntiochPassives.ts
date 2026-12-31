@@ -130,8 +130,11 @@ export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   "sk_gunslinger",
   "ab_gunslinger",
   "up_gunslinger",
-  // Faction/Variant Scripted Rules (`rl_newantiochfireteams`, `rl_expertfireteams`,
-  // `ab_loyalhound`, `up_loyalhound` stay honestly badged ⚠ v0.1 until v0.2 joint activation)
+  // Faction/Variant Scripted Rules (including M8A.2 v0.2 Fireteam & Loyal Hound rules)
+  "rl_newantiochfireteams",
+  "rl_expertfireteams",
+  "ab_loyalhound",
+  "up_loyalhound",
   "rl_concentratedattack",
   "rl_mastersofthegrenade",
   "rl_shortrangemarksmanship",

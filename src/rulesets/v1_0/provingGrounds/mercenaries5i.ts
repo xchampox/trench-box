@@ -32,6 +32,7 @@ import {
   buildProvingGroundGuideLog,
   type CustomBenchUnitSpec,
   buildCustomBenchUnitProfile,
+  linkCustomBenchFireteamStates,
 } from "./shared";
 
 export const MERCENARIES_5I_CHECKLIST: string[] = [
@@ -224,6 +225,7 @@ export function buildMercenaries5iBenchState(): MatchState {
       factionId: "fc_principalityofnewantioch",
       equipmentIds: ["eq_polearm", "eq_trenchshield"],
       fireteamId: "ft_sworn",
+      fireteamKind: "mamluk_sworn_brethren",
       x: 16.0,
       y: 34.0,
       z: 0,
@@ -235,6 +237,7 @@ export function buildMercenaries5iBenchState(): MatchState {
       factionId: "fc_principalityofnewantioch",
       equipmentIds: ["eq_boltactionrifle", "eq_sword"],
       fireteamId: "ft_sworn",
+      fireteamKind: "mamluk_sworn_brethren",
       x: 13.8,
       y: 34.0,
       z: 0,
@@ -407,6 +410,8 @@ export function buildMercenaries5iBenchState(): MatchState {
       modelId: "md_sineater",
       factionId: "fc_hereticlegion",
       equipmentIds: [],
+      fireteamId: "ft_loyal_beast",
+      fireteamKind: "trench_companion_loyal_beast",
       x: 34.0,
       y: 38.0,
       z: 0,
@@ -418,6 +423,8 @@ export function buildMercenaries5iBenchState(): MatchState {
       factionId: "fc_hereticlegion",
       equipmentIds: [],
       upgradeIds: ["ab_hellbeast"],
+      fireteamId: "ft_loyal_beast",
+      fireteamKind: "trench_companion_loyal_beast",
       x: 41.0,
       y: 38.0,
       z: 0,
@@ -549,6 +556,8 @@ export function buildMercenaries5iBenchState(): MatchState {
 
   validateAndPlace("south", southProfiles, southSpecs);
   validateAndPlace("north", northProfiles, northSpecs);
+  linkCustomBenchFireteamStates(state, "south");
+  linkCustomBenchFireteamStates(state, "north");
 
   state.matchConfig = {
     scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
@@ -673,8 +682,8 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "m5i_am_sacrament",
     subfactionGroup: "Faithful Mercenaries",
     stationLabel: "Station 2",
-    title: "[AM] ★ Actions → Ammunition Sacrament → [YM2]",
-    expect: "Risky 0D Success Roll → post-roll choice grants Cartridge of His Wrath (BLAST 2\" + SHRAPNEL)",
+    title: "[AM] ★ Actions → Ammunition Sacrament → [YM2] (Faithful Followers)",
+    expect: "≤1\" Faithful Followers joint activation w/ [YM2]; Risky 0D Success Roll grants Cartridge of His Wrath (BLAST 2\" + SHRAPNEL)",
     actorId: "pg_mercenaries_5i_south_4",
     focusTargetId: "pg_mercenaries_5i_south_5",
     kind: {
@@ -824,8 +833,8 @@ export const MERCENARIES_5I_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "m5i_tc_hellbeast",
     subfactionGroup: "Deployable Companions",
     stationLabel: "Station 4",
-    title: "[TC] Trench Companion Hellbeast (+1D FIRE Bite) → [YM6]",
-    expect: "Inherits HERETIC (Fierce Loyalty), excluded from Morale (Pack Mentality), Agile +1D Dash & Hellbeast +1D FIRE melee",
+    title: "[TC] Trench Companion Hellbeast (+1D FIRE Bite & Loyal Beast FT)",
+    expect: "Inherits HERETIC (Fierce Loyalty), Loyal Beast Fireteam w/ [SE], excluded from Morale (Pack Mentality), Agile +1D Dash & Hellbeast +1D FIRE melee",
     actorId: "pg_mercenaries_5i_north_13",
     focusTargetId: "pg_mercenaries_5i_south_15",
     kind: {

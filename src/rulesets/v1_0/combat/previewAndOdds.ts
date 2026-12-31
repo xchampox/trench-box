@@ -44,6 +44,11 @@ import type {
   UnitState,
 } from "../../../engine/types";
 import {
+  canUnitUseConcentratedAttack,
+  getPatronBloodbathDiscount,
+  isActiveJointActivationNonRisky,
+} from "../fireteamRules";
+import {
   canCastDistinctSpell,
   collectUnitTraitTokens,
   getSideCritThreshold,
@@ -52,7 +57,6 @@ import {
   unitKnowsSpell,
 } from "../activationRules";
 import {
-  factionInheritsFrom,
   resolveCatalogModel,
   v1_0Ruleset,
 } from "../index";
@@ -268,6 +272,7 @@ export interface TargetDefenseProfile {
   bloodbathAvailable: boolean;
   bloodbathCost: number;
   bloodbathCostDiscount: number;
+  concentratedAttackActive?: boolean;
   bloodForBloodbath?: number;
   infectionForBloodbath?: number;
   maxExtraBloodDice: number;
@@ -391,7 +396,6 @@ export function buildTargetDefenseProfile(input: {
     state,
     ruleset,
     attackerProfile,
-    attackerFactionId,
     action,
     targetProfile,
     targetState,
@@ -902,38 +906,30 @@ export function buildTargetDefenseProfile(input: {
     wasCappedAtArmourCap: netInjuryOnNormal.wasCappedAtArmourCap,
   };
 
-  const attackerKwsForConcentrated = resolveEffectiveUnitKeywords(
+  const concentratedAttackActive = canUnitUseConcentratedAttack({
     state,
     catalog,
-    attackerFactionId,
-    attackerProfile
-  );
-  const partnerId =
-    state.activeActivation?.unitId === attackerProfile.id
-      ? state.activeActivation.fireteamPartnerId ?? null
-      : null;
-  const partnerHitEarlier = Boolean(
-    partnerId &&
-      (state.activeActivation?.jointHitTargetIds ?? []).includes(
-        `${partnerId}:${targetProfile.id}`
-      )
-  );
-  const concentratedAttackDiscount =
-    !targetIsDown &&
-    partnerHitEarlier &&
-    attackerKwsForConcentrated.has("FIRETEAM") &&
-    !attackerKwsForConcentrated.has("MERCENARY") &&
-    (attackerKwsForConcentrated.has("NEW ANTIOCH") ||
-      factionInheritsFrom(catalog, attackerFactionId, "fc_newantioch"))
-      ? 3
-      : 0;
+    attackerProfile,
+    targetId: targetProfile.id,
+    targetIsDown,
+  });
+  const concentratedAttackDiscount = concentratedAttackActive ? 3 : 0;
   const martyrdomDiscount = targetHasMartyrdomPills ? 1 : 0;
   const plagueAlmonerDiscount = getBlackGrailBloodbathDiscount(
     attackerProfile,
     catalog
   );
+  const patronBloodbathDiscount = getPatronBloodbathDiscount({
+    attackerProfile,
+    targetState,
+    isRangedAttack: action.isRangedAttack,
+    isMeleeAttack: action.isMeleeAttack,
+  });
   const bloodbathCostDiscount =
-    concentratedAttackDiscount + martyrdomDiscount + plagueAlmonerDiscount;
+    concentratedAttackDiscount +
+    martyrdomDiscount +
+    plagueAlmonerDiscount +
+    patronBloodbathDiscount;
   const bbCost = getBloodbathMarkerCost(targetIsDown, bloodbathCostDiscount);
   const markerPool = getTargetInjuryMarkerPool(
     targetProfile,
@@ -997,6 +993,7 @@ export function buildTargetDefenseProfile(input: {
     bloodbathAvailable,
     bloodbathCost: bbCost,
     bloodbathCostDiscount,
+    ...(concentratedAttackActive ? { concentratedAttackActive: true } : {}),
     bloodForBloodbath: markerPool.bloodForBloodbath,
     infectionForBloodbath: markerPool.infectionForBloodbath,
     maxExtraBloodDice,
@@ -1293,7 +1290,9 @@ function computeMaxSpendProjectionForTarget(input: {
     0,
     defense.baseInjuryDiceMod - baseInjOddsInput.injuryDiceMod
   );
-  const crucifix = unitHasSupremePontiffsCrucifix(attackerProfile, catalog);
+  const crucifix =
+    unitHasSupremePontiffsCrucifix(attackerProfile, catalog) ||
+    isActiveJointActivationNonRisky(state, attackerProfile.id);
   const melt = Boolean(defense.meltArmourActive);
   const memento = defense.hasUnusedMementoMori;
 
@@ -2937,7 +2936,9 @@ export function evaluateAttack(
       ? "auto_success"
       : "2d6";
 
+  const nonRiskyByPlutocracy = isActiveJointActivationNonRisky(state, attackerId);
   const isRisky =
+    !nonRiskyByPlutocracy &&
     effectiveRollKind === "2d6" &&
     (action.parsed.hasRisky ||
       autocannonFullAutoOn ||
@@ -3349,7 +3350,8 @@ export function evaluateAttack(
         bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
       Boolean(targetDefense.meltArmourActive),
-      unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog) ||
+        nonRiskyByPlutocracy,
       targetDefense.hasUnusedMementoMori
     );
 
@@ -3972,7 +3974,8 @@ export function buildAffectedTargetInjuryPreviews(input: {
         bloodbathInjuryOnNormalHit: bbComparisonSpec,
       },
       Boolean(defense.meltArmourActive),
-      unitHasSupremePontiffsCrucifix(attackerProfile, catalog),
+      unitHasSupremePontiffsCrucifix(attackerProfile, catalog) ||
+        isActiveJointActivationNonRisky(state, attackerProfile.id),
       defense.hasUnusedMementoMori
     );
 

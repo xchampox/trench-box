@@ -1771,6 +1771,15 @@ export class BattlefieldCanvas {
     }
 
     if (hit.kind === "unit") {
+      // Friendly-target click guard: when a `★ Actions` target picker is armed in CombatPanel,
+      // clicking a legal target unit (including a co-activated partner!) targets it instead of switching focus.
+      if (this.callbacks.onTryPickSpecialActionUnit?.(hit.id)) {
+        this.hideTooltip();
+        this.updateCursorStyle();
+        this.requestRender();
+        return;
+      }
+
       const dragPerm = this.getUnitDragPermission(hit.id);
       if (!dragPerm.allowed) {
         const stNow = this.store.getState();
@@ -2414,6 +2423,21 @@ export class BattlefieldCanvas {
         }
 
         if (!activeDrag.moved) {
+          const stNowClick = this.store.getState();
+          const isIdleCoActivePartnerClick = Boolean(
+            !stNowClick.pendingReaction &&
+              !this.store.getCanvasPickMode() &&
+              !this.store.getCombatTargeting() &&
+              stNowClick.activeActivation?.fireteamPartnerId === activeDrag.unitId
+          );
+          if (
+            isIdleCoActivePartnerClick &&
+            this.callbacks.onClickCoActivePartner?.(activeDrag.unitId)
+          ) {
+            this.updateCursorStyle();
+            this.requestRender();
+            return;
+          }
           if (activeDrag.cycleStackedUnitOnClickId) {
             const nextId = activeDrag.cycleStackedUnitOnClickId;
             const nextZ = this.store.getState().units[nextId]?.z ?? 0;
@@ -2459,6 +2483,22 @@ export class BattlefieldCanvas {
 
         if (!activeDrag.moved || !eval3D) {
           this.store.cancelGesture();
+          const stNowClick = this.store.getState();
+          const isIdleCoActivePartnerClick = Boolean(
+            !activeDrag.moved &&
+              !stNowClick.pendingReaction &&
+              !this.store.getCanvasPickMode() &&
+              !this.store.getCombatTargeting() &&
+              stNowClick.activeActivation?.fireteamPartnerId === activeDrag.unitId
+          );
+          if (
+            isIdleCoActivePartnerClick &&
+            this.callbacks.onClickCoActivePartner?.(activeDrag.unitId)
+          ) {
+            this.updateCursorStyle();
+            this.requestRender();
+            return;
+          }
           if (!activeDrag.moved && activeDrag.cycleStackedUnitOnClickId) {
             const nextId = activeDrag.cycleStackedUnitOnClickId;
             const nextZ = this.store.getState().units[nextId]?.z ?? 0;

@@ -27,6 +27,7 @@ export const CORE_GEAR_SCRIPTED_IDS: readonly string[] = [
   "eq_mountaineerkit",
   "ab_surveytheland",
   "ab_ropesandpitons",
+  "kw_fireteam",
 ];
 
 /* ============================================================================

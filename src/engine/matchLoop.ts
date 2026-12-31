@@ -3594,6 +3594,11 @@ export function instantiateDeployedUnitOnDraft(
     ...(Object.keys(cls.boundAmmunitionMap).length > 0
       ? { boundAmmunition: { ...cls.boundAmmunitionMap } }
       : {}),
+    ...(profile.fireteamId ? { fireteamId: profile.fireteamId } : {}),
+    ...(profile.fireteamPartnerId
+      ? { fireteamPartnerId: profile.fireteamPartnerId }
+      : {}),
+    ...(profile.fireteamKind ? { fireteamKind: profile.fireteamKind } : {}),
   };
 
   descriptor.buildLifecycleHooks().onUnitDeployed?.({

@@ -5,6 +5,10 @@ import type {
   UnitProfile,
 } from "../../engine/types";
 import {
+  applyFireteamPairingsToProfiles,
+  inferDefaultFireteamPairingsForRoster,
+} from "./fireteamRules";
+import {
   buildStarterCatalogUnitLoadout,
   computeUnitWeregildAndStats,
   PAID_UNIT_ENTRY_UPGRADES,
@@ -247,6 +251,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_combathelmet",
           "eq_martyrdompills",
         ],
+        extraKeywords: ["FIRETEAM"],
       },
       {
         code: "SP",
@@ -282,6 +287,7 @@ export const STARTER_WARBAND_PRESETS_V1_1: readonly StarterWarbandPresetDef[] = 
           "eq_combathelmet",
           "eq_satchelcharge",
         ],
+        extraKeywords: ["FIRETEAM"],
       },
       {
         code: "ST1",
@@ -639,6 +645,16 @@ export function instantiateStarterWarbandPreset(
     p.glory = metrics.costGlory;
     totalDucats += metrics.costDucats;
     totalGlory += metrics.costGlory;
+  }
+
+  // Deterministically link default Fireteam pairs (e.g. New Antioch FT1/FT2)
+  const inferredPairs = inferDefaultFireteamPairingsForRoster(
+    profiles,
+    catalog,
+    preset.factionId
+  );
+  if (inferredPairs.length > 0) {
+    applyFireteamPairingsToProfiles(profiles, inferredPairs);
   }
 
   return {

@@ -51,6 +51,7 @@ export interface ActivationReplayTape {
   actorUnitId: string;
   actorCode: string;
   actorName: string;
+  jointUnitIds?: readonly [string, string] | null;
   side: Side;
   controller: "human" | "bot";
   turn: number;
@@ -153,6 +154,9 @@ export function shallowCloneReplayState(state: MatchState): MatchState {
     actionLog: (state.actionLog ?? []).slice(-6).map((a) => ({ ...a })),
     activeActivation: state.activeActivation
       ? structuredClone(state.activeActivation)
+      : null,
+    jointActivation: state.jointActivation
+      ? structuredClone(state.jointActivation)
       : null,
     pendingReaction: state.pendingReaction
       ? structuredClone(state.pendingReaction)
@@ -634,20 +638,67 @@ export class ActivationReplayController {
     const nextActId = next.activeActivation?.unitId ?? null;
     const newAct = getNewAction(prev, next);
     const actType = newAct?.type ?? null;
+    const activeJointIds: [string, string] | null = next.jointActivation?.unitIds
+      ? [next.jointActivation.unitIds[0], next.jointActivation.unitIds[1]]
+      : prev.jointActivation?.unitIds
+      ? [prev.jointActivation.unitIds[0], prev.jointActivation.unitIds[1]]
+      : next.activeActivation?.fireteamPartnerId && nextActId
+      ? [nextActId, next.activeActivation.fireteamPartnerId]
+      : null;
 
-    // Explicit start_activation or actor handoff closes previous tape cleanly
+    const isSameJointSession = Boolean(
+      this.currentRecordingTape &&
+        nextActId &&
+        (this.currentRecordingTape.jointUnitIds?.includes(nextActId) ||
+          (activeJointIds &&
+            activeJointIds.includes(this.currentRecordingTape.actorUnitId) &&
+            activeJointIds.includes(nextActId)))
+    );
+
+    // Explicit start_activation or non-joint actor handoff closes previous tape cleanly
     if (
       this.currentRecordingTape &&
       nextActId &&
-      nextActId !== this.currentRecordingTape.actorUnitId
+      nextActId !== this.currentRecordingTape.actorUnitId &&
+      !isSameJointSession
     ) {
       this.finalizeCurrentRecordingTape();
+    }
+
+    // Update current tape metadata when a solo activation upgrades via join_partner_activation
+    if (
+      this.currentRecordingTape &&
+      activeJointIds &&
+      activeJointIds.includes(this.currentRecordingTape.actorUnitId) &&
+      !this.currentRecordingTape.jointUnitIds
+    ) {
+      const pA = findProfile(next, activeJointIds[0]);
+      const pB = findProfile(next, activeJointIds[1]);
+      this.currentRecordingTape.jointUnitIds = activeJointIds;
+      if (pA && pB) {
+        this.currentRecordingTape.actorCode = `${pA.code}+${pB.code}`;
+      }
     }
 
     const actorId = resolveActingUnitId(prev, next, stagedMoveHint);
     const meaningfulDelta = hasMeaningfulUnitOrBoardDelta(prev, next);
     const isStartAct = actType === "start_activation" || (!prevActId && Boolean(nextActId));
-    const isEndAct = actType === "end_activation" || (Boolean(prevActId) && !nextActId);
+    const isJointSwitch =
+      actType === "switch_fireteam_member" ||
+      actType === "switch_joint_active_unit" ||
+      (isSameJointSession && prevActId !== nextActId);
+    // Under independent_carry_on, end_activation on Partner A leaves Partner B active (`Boolean(nextActId)`),
+    // so only close the replay tape once the ENTIRE joint activation has ended (`!nextActId`).
+    const isEndAct = Boolean(prevActId) && !nextActId;
+
+    if (isJointSwitch && this.currentRecordingTape) {
+      // Keep joint activation tape unified across partner switches
+      if (meaningfulDelta) {
+        this.appendBeatToCurrentTape(prev, next, stagedMoveHint);
+      }
+      this.emitStatus();
+      return;
+    }
 
     // Pure start_activation with zero board/marker/combat delta opens a fresh buffer
     // while strictly preserving `lastBotActivationTape` and `lastCompletedTape`.
@@ -659,15 +710,23 @@ export class ActivationReplayController {
           : "human";
         if (
           !this.currentRecordingTape ||
-          this.currentRecordingTape.actorUnitId !== nextActId
+          (this.currentRecordingTape.actorUnitId !== nextActId &&
+            !this.currentRecordingTape.jointUnitIds?.includes(nextActId))
         ) {
           this.finalizeCurrentRecordingTape();
           this.tapeSeq += 1;
+          const pPartner = activeJointIds
+            ? findProfile(
+                next,
+                activeJointIds[0] === prof.id ? activeJointIds[1] : activeJointIds[0]
+              )
+            : undefined;
           this.currentRecordingTape = {
             id: `replay_tape_${this.tapeSeq}`,
             actorUnitId: prof.id,
-            actorCode: prof.code,
+            actorCode: pPartner ? `${prof.code}+${pPartner.code}` : prof.code,
             actorName: prof.name,
+            ...(activeJointIds ? { jointUnitIds: activeJointIds } : {}),
             side: prof.side,
             controller,
             turn: next.turn,
@@ -695,7 +754,8 @@ export class ActivationReplayController {
 
         if (
           !this.currentRecordingTape ||
-          this.currentRecordingTape.actorUnitId !== actorId
+          (this.currentRecordingTape.actorUnitId !== actorId &&
+            !this.currentRecordingTape.jointUnitIds?.includes(actorId))
         ) {
           this.finalizeCurrentRecordingTape();
           this.tapeSeq += 1;
@@ -704,6 +764,7 @@ export class ActivationReplayController {
             actorUnitId: prof.id,
             actorCode: prof.code,
             actorName: prof.name,
+            ...(activeJointIds ? { jointUnitIds: activeJointIds } : {}),
             side: prof.side,
             controller,
             turn: next.turn,

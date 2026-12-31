@@ -665,6 +665,7 @@ export interface CustomBenchUnitSpec {
   markers?: Record<string, number>;
   flags?: string[];
   fireteamId?: string;
+  fireteamKind?: string;
 }
 
 export function buildCustomBenchUnitProfile(
@@ -729,7 +730,10 @@ export function buildCustomBenchUnitProfile(
       (u) => u.id.toLowerCase() === upId.toLowerCase()
     );
     const catUp =
-      catalog.upgrades[upId] ?? catalog.abilities[upId] ?? (paidDef ? { id: paidDef.id, name: paidDef.name } : undefined);
+      catalog.upgrades[upId] ??
+      catalog.abilities[upId] ??
+      catalog.advancements?.[upId] ??
+      (paidDef ? { id: paidDef.id, name: paidDef.name } : undefined);
     if (!catUp) {
       throw new Error(
         `Proving Ground "${benchId}" references missing upgrade "${upId}" on [${spec.code}].`
@@ -788,6 +792,7 @@ export function buildCustomBenchUnitProfile(
     loadout,
     ...(purchasedUpgrades.length > 0 ? { purchasedUpgrades } : {}),
     ...(spec.fireteamId ? { fireteamId: spec.fireteamId } : {}),
+    ...(spec.fireteamKind ? { fireteamKind: spec.fireteamKind } : {}),
   };
 
   const metrics = computeUnitWeregildAndStats({
@@ -816,6 +821,47 @@ export function buildCustomBenchUnitProfile(
   profile.ducats = metrics.costDucats;
   profile.glory = metrics.costGlory;
   return profile;
+}
+
+/**
+ * Resolves mutual `fireteamId` pairs across a Proving Ground side's `UnitProfile[]`
+ * and synchronizes `fireteamId`, `fireteamPartnerId`, `fireteamKind`, and `FIRETEAM` keyword
+ * onto both `UnitProfile` and `state.units[id]`.
+ */
+export function linkCustomBenchFireteamStates(
+  state: MatchState,
+  side: Side
+): void {
+  const profiles = state.rosters[side].profiles;
+  const byFt = new Map<string, UnitProfile[]>();
+  for (const p of profiles) {
+    if (!p.fireteamId) continue;
+    const list = byFt.get(p.fireteamId) ?? [];
+    list.push(p);
+    byFt.set(p.fireteamId, list);
+  }
+  for (const [ftId, members] of byFt.entries()) {
+    if (members.length !== 2) continue;
+    const [a, b] = members;
+    const kind = a.fireteamKind ?? b.fireteamKind;
+    for (const [self, partner] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      self.fireteamId = ftId;
+      self.fireteamPartnerId = partner.id;
+      if (kind) self.fireteamKind = kind;
+      if (!self.keywords.includes("FIRETEAM")) {
+        self.keywords.push("FIRETEAM");
+      }
+      const u = state.units[self.id];
+      if (u) {
+        u.fireteamId = ftId;
+        u.fireteamPartnerId = partner.id;
+        if (kind) u.fireteamKind = kind;
+      }
+    }
+  }
 }
 
 /**

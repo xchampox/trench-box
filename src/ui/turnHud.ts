@@ -47,7 +47,11 @@ import {
   autoDeployRemainingMatchUnits,
   collectObjectiveGroups,
   collectUnitTraitTokens,
+  computeSideFireteamSlotBudget,
+  evaluatePairEligibility,
   findBestSpecialInfiltratorPlacement,
+  formatFireteamPairKindLabel,
+  formatFireteamShortTag,
   generateVerifiedBattlefield,
   getHighGroundSecretForSide,
   getHuntForHeroesSecretForSide,
@@ -64,6 +68,7 @@ import {
   SUPPLY_RAID_CACHE_RADIUS_INCHES,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
+  validateSideFireteamPairings,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
 
@@ -150,6 +155,7 @@ export class TurnHud {
   private manualMoraleText: Record<Side, string> = { south: "", north: "" };
   private knownClaimedSignature = "";
   private lastLayoutSignature = "";
+  private deployFtExpandedSide: Side | null = null;
 
   constructor(
     canvasStageContainer: HTMLElement,
@@ -1359,6 +1365,8 @@ export class TurnHud {
       const chipsHtml = allUndeployedForSide
         .map(({ unit: u, cls, weight }) => {
           const tags: string[] = [];
+          const ftShort = formatFireteamShortTag(u.fireteamId);
+          if (ftShort) tags.push(ftShort);
           if (weight > 1) tags.push(`40mm+ ×${weight}`);
           if (cls.isInsomniac) tags.push("INSOMNIAC 1ST");
           if (cls.seedDugInOnOpen) tags.push("Shovel");
@@ -1438,6 +1446,71 @@ export class TurnHud {
         })
         .join("");
 
+      const deploySide = dep.nextSide;
+      const deploySideProfiles = state.rosters[deploySide].profiles;
+      const deploySideFaction = state.rosters[deploySide].faction ?? null;
+      const deployFtBudget = computeSideFireteamSlotBudget(
+        deploySideProfiles,
+        ruleset.catalog,
+        deploySideFaction,
+        state
+      );
+      const deployFtIsHuman = !isSideAiControlled(state, deploySide);
+      let deployFtToggleHtml = "";
+      let deployFtPanelHtml = "";
+      if (deployFtIsHuman && deployFtBudget.totalMaxPairs > 0) {
+        const pairMap = new Map<string, UnitProfile[]>();
+        for (const p of deploySideProfiles) {
+          if (!p.fireteamId) continue;
+          const arr = pairMap.get(p.fireteamId) ?? [];
+          arr.push(p);
+          pairMap.set(p.fireteamId, arr);
+        }
+        const pairs = [...pairMap.entries()]
+          .filter(([, m]) => m.length === 2)
+          .map(([ftId, m]) => ({
+            fireteamId: ftId,
+            unitA: m[0],
+            unitB: m[1],
+            kind: m[0].fireteamKind ?? m[1].fireteamKind ?? "warband",
+          }));
+        const expanded = this.deployFtExpandedSide === deploySide;
+        deployFtToggleHtml = `<button type="button" id="thud-toggle-ft-linker" class="action-btn secondary-btn compact-btn" data-thud-ft-toggle="${deploySide}" title="Edit Fireteam pairs before Turn 1 starts">🔗 Fireteams (${pairs.length}/${deployFtBudget.totalMaxPairs})</button>`;
+        if (expanded) {
+          const pairedIds = new Set(pairs.flatMap((pr) => [pr.unitA.id, pr.unitB.id]));
+          const unpaired = deploySideProfiles.filter((p) => !pairedIds.has(p.id));
+          const optsHtml = unpaired
+            .map((p) => `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.code)}] ${escapeHtml(p.name)}</option>`)
+            .join("");
+          const pairChips = pairs
+            .map(
+              (pr) => `
+              <span class="pgs-ft-pair-row">
+                <span class="pgs-ft-tag">${escapeHtml(formatFireteamShortTag(pr.fireteamId) || "🔗 FT")}</span>
+                <span class="pgs-ft-members">[${escapeHtml(pr.unitA.code)}] + [${escapeHtml(pr.unitB.code)}]</span>
+                <span class="pgs-ft-kind">${escapeHtml(formatFireteamPairKindLabel(pr.kind as import("../rulesets/v1_0").FireteamPairKind, deploySideFaction))}</span>
+                <button type="button" class="mini-btn" data-thud-ft-unpair="${escapeHtml(pr.fireteamId)}" title="Unpair">✕</button>
+              </span>
+            `
+            )
+            .join("");
+          deployFtPanelHtml = `
+            <div class="pgs-ft-linker" data-thud-ft-linker="${deploySide}">
+              <div class="pgs-ft-list">${pairChips || `<span class="rs-micro-hint">No Fireteams linked yet.</span>`}</div>
+              ${
+                unpaired.length >= 2 && pairs.length < deployFtBudget.totalMaxPairs
+                  ? `<div class="pgs-ft-add-row">
+                      <select class="field-input compact-select" id="thud-ft-a"><option value="">Model A…</option>${optsHtml}</select>
+                      <select class="field-input compact-select" id="thud-ft-b"><option value="">Model B…</option>${optsHtml}</select>
+                      <button type="button" class="mini-btn primary-mini" id="thud-ft-pair-btn">+ Pair</button>
+                    </div>`
+                  : ""
+              }
+            </div>
+          `;
+        }
+      }
+
       return `
         <div class="thud-phase-drawer">
           <div class="thud-drawer-row">
@@ -1451,6 +1524,7 @@ export class TurnHud {
             ${waveBadge}
             ${capPillHtml}
             <div class="thud-actions-inline">
+              ${deployFtToggleHtml}
               ${
                 isSideAiControlled(state, "south") ||
                 isSideAiControlled(state, "north")
@@ -1471,6 +1545,7 @@ export class TurnHud {
               </button>
             </div>
           </div>
+          ${deployFtPanelHtml}
           <div class="thud-bench-strip">
             ${
               chipsHtml ||
@@ -2760,6 +2835,132 @@ export class TurnHud {
           `Deployed ${placedCount} Turn ${state.turn} Reinforcement(s).`,
           "success"
         );
+      });
+
+    // Deployment-phase Fireteam Linker (locked automatically once Turn 1 activations start)
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-toggle-ft-linker")
+      ?.addEventListener("click", (e) => {
+        const s = (e.currentTarget as HTMLButtonElement).dataset.thudFtToggle as Side | undefined;
+        if (!s) return;
+        this.deployFtExpandedSide = this.deployFtExpandedSide === s ? null : s;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-ft-unpair]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ftId = btn.dataset.thudFtUnpair;
+          const depSide = this.store.getState().scenarioState?.deployment?.nextSide;
+          if (!ftId || !depSide) return;
+          const st = this.store.getState();
+          const remaining = new Map<string, { unitAId: string; unitBId: string; kind: string }>();
+          for (const p of st.rosters[depSide].profiles) {
+            if (!p.fireteamId || p.fireteamId === ftId || !p.fireteamPartnerId) continue;
+            if (remaining.has(p.fireteamId)) continue;
+            remaining.set(p.fireteamId, {
+              unitAId: p.id,
+              unitBId: p.fireteamPartnerId,
+              kind: p.fireteamKind ?? "warband",
+            });
+          }
+          const nextPairs = [...remaining.values()].map((pr, idx) => ({
+            fireteamId: `ft_${idx + 1}`,
+            unitAId: pr.unitAId,
+            unitBId: pr.unitBId,
+            fireteamKind: pr.kind,
+          }));
+          this.store.setSideFireteamPairings(depSide, nextPairs);
+          this.callbacks.onToast("Unpaired Fireteam.", "info");
+        });
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#thud-ft-pair-btn")
+      ?.addEventListener("click", () => {
+        const depSide = this.store.getState().scenarioState?.deployment?.nextSide;
+        if (!depSide) return;
+        const selA = this.rootEl.querySelector<HTMLSelectElement>("#thud-ft-a");
+        const selB = this.rootEl.querySelector<HTMLSelectElement>("#thud-ft-b");
+        const unitAId = selA?.value ?? "";
+        const unitBId = selB?.value ?? "";
+        if (!unitAId || !unitBId || unitAId === unitBId) {
+          this.callbacks.onToast("Select 2 distinct models to pair.", "error");
+          return;
+        }
+        const st = this.store.getState();
+        const profiles = st.rosters[depSide].profiles;
+        const factionId = st.rosters[depSide].faction ?? null;
+        const pA = profiles.find((p) => p.id === unitAId);
+        const pB = profiles.find((p) => p.id === unitBId);
+        if (!pA || !pB) return;
+        const elig = evaluatePairEligibility(pA, pB, ruleset.catalog, factionId, st);
+        if (!elig.eligible || !elig.kind) {
+          this.callbacks.onToast(elig.reason ?? "Models cannot form a Fireteam.", "error");
+          return;
+        }
+        const existingMap = new Map<string, { fireteamId: string; unitAId: string; unitBId: string; kind: string }>();
+        for (const p of profiles) {
+          if (!p.fireteamId || !p.fireteamPartnerId || existingMap.has(p.fireteamId)) continue;
+          existingMap.set(p.fireteamId, {
+            fireteamId: p.fireteamId,
+            unitAId: p.id,
+            unitBId: p.fireteamPartnerId,
+            kind: p.fireteamKind ?? "warband",
+          });
+        }
+        const candidatePairs = [
+          ...[...existingMap.values()].map((e) => ({
+            fireteamId: e.fireteamId,
+            unitAId: e.unitAId,
+            unitBId: e.unitBId,
+            kind: e.kind as import("../rulesets/v1_0").FireteamPairKind,
+          })),
+          {
+            fireteamId: `ft_${existingMap.size + 1}`,
+            unitAId,
+            unitBId,
+            kind: elig.kind,
+          },
+        ];
+        const trialProfiles: UnitProfile[] = profiles.map((p) => ({
+          ...p,
+          fireteamId: undefined,
+          fireteamPartnerId: undefined,
+          fireteamKind: undefined,
+        }));
+        for (const pr of candidatePairs) {
+          const tA = trialProfiles.find((p) => p.id === pr.unitAId);
+          const tB = trialProfiles.find((p) => p.id === pr.unitBId);
+          if (tA && tB) {
+            tA.fireteamId = pr.fireteamId;
+            tA.fireteamPartnerId = tB.id;
+            tA.fireteamKind = pr.kind;
+            tB.fireteamId = pr.fireteamId;
+            tB.fireteamPartnerId = tA.id;
+            tB.fireteamKind = pr.kind;
+          }
+        }
+        const validation = validateSideFireteamPairings(
+          trialProfiles,
+          ruleset.catalog,
+          factionId
+        );
+        if (!validation.valid) {
+          this.callbacks.onToast(validation.violations[0] ?? "Fireteam cap reached.", "error");
+          return;
+        }
+        this.store.setSideFireteamPairings(
+          depSide,
+          candidatePairs.map((pr, idx) => ({
+            fireteamId: `ft_${idx + 1}`,
+            unitAId: pr.unitAId,
+            unitBId: pr.unitBId,
+            fireteamKind: pr.kind,
+          }))
+        );
+        this.callbacks.onToast(`Linked [${pA.code}] + [${pB.code}] (${formatFireteamPairKindLabel(elig.kind, factionId)}).`, "success");
       });
 
     // Deployment Bench

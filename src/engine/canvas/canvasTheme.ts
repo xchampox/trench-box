@@ -73,6 +73,8 @@ export interface SideTokenTheme {
   readonly south: SideTokenPalette;
   readonly north: SideTokenPalette;
   readonly activeTurnHalo: string;
+  readonly coActivePartnerRingStroke: string;
+  readonly coActivePartnerTetherStroke: string;
   readonly selectionHalo: string;
   readonly hoverHalo: string;
   readonly selectedBrass: string;
@@ -136,6 +138,8 @@ export const SIDE_TOKEN_THEME: SideTokenTheme = {
     bodyCoreHatch: "rgba(252, 165, 165, 0.34)",
   },
   activeTurnHalo: "#34d399",
+  coActivePartnerRingStroke: "#38bdf8",
+  coActivePartnerTetherStroke: "rgba(56, 189, 248, 0.72)",
   selectionHalo: "#ffe07d",
   hoverHalo: "rgba(255, 224, 125, 0.55)",
   selectedBrass: "#f0c75e",

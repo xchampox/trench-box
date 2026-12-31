@@ -60,12 +60,13 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_elitist",
   "ab_foundguilty",
   "eq_gavelofjustice",
-  // Mendelist Ammo Monk (p. 7) — Faithful Followers stays ⚠ v0.1
+  // Mendelist Ammo Monk (p. 7) — Faithful Followers live in v0.2 (M8A.2)
   "ab_ammunitionsacramentaction",
   "ab_ammunitionsacrament",
   "ab_bulletoftheguidedpathsacrament",
   "ab_cartridgeofhiswrathsacrament",
   "ab_echoofhiswordsacrament",
+  "ab_faithfulfollowers",
   // Communicant Anti-Tank Hunter (p. 8)
   "ab_ironfists",
   // Combat Biologist (p. 9) — Vivisector stays ⚠ v0.1 for Inflict Pain
@@ -77,8 +78,10 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_slow",
   "ab_scriptureguardian_slow",
   "eq_vengefulscripture",
-  // Mamluk Faris (p. 12) — Automaton Destrier & Sworn Brethren (FIRETEAM) stay ⚠ v0.1
+  // Mamluk Faris (p. 12) — Sworn Brethren live in v0.2; Automaton Destrier stays ⚠ v0.1
   "ab_martialprowess",
+  "ab_swornbrethren",
+  "ab_swornbretheren",
   "eq_mamlukgreatsword",
   // Goetic Warlock (p. 13) — Goetic Portal stays ⚠ v0.1
   "ab_goeticmagick",
@@ -89,10 +92,12 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_necroticgaze",
   // Sin Eater (p. 14) — Devour/Purge/Hunger stay ⚠ v0.1
   "eq_tenderisermaul",
-  // Core Rulebook p. 74: 1G Trench Companion — Loyal Beast (FIRETEAM) & Mercy Companion stay ⚠ v0.1
+  // Core Rulebook p. 74: 1G Trench Companion — Loyal Beast live in v0.2; Mercy/Martyrdom Companion stay ⚠ v0.1
   "ab_agile",
   "ab_packloyalty",
   "ab_fierceloyalty",
+  "ab_loyalbeast",
+  "up_loyalbeast",
   "ab_teethandclaws",
   "ab_packmentality",
   "ab_guardian",
@@ -117,7 +122,6 @@ export const MERCENARIES_CAMPAIGN_IDS: readonly string[] = [
  * Unscripted Mercenary/Companion IDs routed to the Mercenaries `⚠ v0.1` lore quip bucket.
  */
 export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
-  "ab_faithfulfollowers",
   "eq_vivisector",
   "ab_eyeofgod",
   "ab_voiceofgodaction",
@@ -136,10 +140,6 @@ export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
   "ab_mercycompanion",
   "up_mercycompanion",
   "up_companion_mercy",
-  "ab_swornbrethren",
-  "ab_swornbretheren",
-  "ab_loyalbeast",
-  "up_loyalbeast",
   "eq_trenchcompanion",
 ]);
 

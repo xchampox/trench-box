@@ -864,7 +864,7 @@ test("Pass C-2: all 4 v1.1 800D / 6G starter presets pass validateWarbandRoster 
   );
   assert.equal(
     na.profiles.filter((p) => p.keywords.includes("FIRETEAM")).length,
-    2
+    4
   );
 
   // Heretic Legion INFILTRATOR Death Commando

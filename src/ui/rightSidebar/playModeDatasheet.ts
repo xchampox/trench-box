@@ -33,6 +33,7 @@ import {
   computeUnitWeregildAndStats,
   COURT_SIN_FACTION_IDS,
   evaluateMove,
+  formatFireteamShortTag,
   isAmmunitionModifierKeyword,
   listSubfactionGrantedUnitAbilities,
   resolveBaseArchetypeModelId,
@@ -86,8 +87,6 @@ const TAXONOMY_UNIT_KEYWORDS: ReadonlySet<string> = new Set([
 const UNSCRIPTED_UNIT_EFFECT_KEYWORDS: Readonly<Record<string, string>> = {
   SKIRMISHER:
     "SKIRMISHER (⚠ v0.1): Reactive skirmish reposition on enemy Charge is tracked manually in v0.1.",
-  FIRETEAM:
-    "FIRETEAM (⚠ v0.1): Concentrated Attack (3-Blood Bloodbath) is live; simultaneous dual-activation lands in v0.2.",
   MINED:
     "MINED (⚠ v0.1): Minefield trigger effects are tracked manually in v0.1.",
   DEPLOYABLE:
@@ -95,6 +94,8 @@ const UNSCRIPTED_UNIT_EFFECT_KEYWORDS: Readonly<Record<string, string>> = {
 };
 
 const KEYWORD_GLOSSARY_TOOLTIPS: Readonly<Record<string, string>> = {
+  FIRETEAM:
+    "FIRETEAM: Paired with 1 partner (max 1 Fireteam/model). Both may Activate simultaneously, interleaving ACTIONS freely; if either Activation ends early, both end.",
   TOUGH:
     "TOUGH: First Out of Action Injury result each game becomes Down instead (then TOUGH is spent).",
   STRONG:
@@ -1031,10 +1032,27 @@ export function buildUnitDatasheetParts(
       </button>
     `;
 
+  const liveUnitState = state.units[profile.id];
+  const ftShortTag = formatFireteamShortTag(
+    liveUnitState?.fireteamId ?? profile.fireteamId,
+    liveUnitState?.fireteamKind ?? profile.fireteamKind
+  );
+  const ftPartnerId = liveUnitState?.fireteamPartnerId ?? profile.fireteamPartnerId;
+  const ftPartnerProf = ftPartnerId
+    ? state.rosters[profile.side].profiles.find((p) => p.id === ftPartnerId)
+    : undefined;
+  const ftBadgeHtml = ftShortTag
+    ? `<span class="ds-ft-badge" title="Paired Fireteam${
+        ftPartnerProf ? ` with [${escapeHtml(ftPartnerProf.code)}] ${escapeHtml(ftPartnerProf.name)}` : ""
+      }">🔗 ${escapeHtml(ftShortTag)}${
+        ftPartnerProf ? ` +[${escapeHtml(ftPartnerProf.code)}]` : ""
+      }</span>`
+    : "";
+
   const combatProfileHtml = `
       <div class="ds-combat-block" data-ds-section="combat-profile">
         <div class="ds-combat-head">
-          <span class="field-label no-margin">Combat Profile</span>
+          <span class="field-label no-margin">Combat Profile ${ftBadgeHtml}</span>
           <span class="ds-combat-hint">Click stat → Dice</span>
         </div>
         <div class="ds-stats-grid">

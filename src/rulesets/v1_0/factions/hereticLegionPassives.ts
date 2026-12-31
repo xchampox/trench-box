@@ -107,7 +107,9 @@ export const HERETIC_SCRIPTED_IDS: readonly string[] = [
   "eq_tankpalanquin",
   "up_tankpalanquin",
   "ab_bulkytank",
-  // Knights of Avarice
+  // Knights of Avarice & Bank of Mammon Patron
+  "sk_plutocracy",
+  "ab_plutocracy",
   "ab_priceofgreedaction",
   "ab_priceofgreed",
   "rl_priceofgreed",

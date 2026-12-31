@@ -43,6 +43,9 @@ import type {
   FireteamMemberEconomySnapshot,
   ForcedMoveConfig,
   InjuryRollOutcome,
+  JointActivationEndPolicy,
+  JointActivationState,
+  JointActivationUnitResetSnapshot,
   LoSPair,
   MatchConfig,
   MatchState,
@@ -116,6 +119,9 @@ export interface SpawnUnitInput {
   loadout?: UnitLoadout;
   purchasedUpgrades?: string[];
   initialMarkers?: Record<string, number>;
+  fireteamId?: string;
+  fireteamPartnerId?: string;
+  fireteamKind?: string;
   x?: number;
   y?: number;
   z?: number;
@@ -142,6 +148,9 @@ export interface DeployWarbandUnitInput {
   loadout?: UnitLoadout;
   purchasedUpgrades?: string[];
   initialMarkers?: Record<string, number>;
+  fireteamId?: string;
+  fireteamPartnerId?: string;
+  fireteamKind?: string;
 }
 
 export interface DeployImportedWarbandInput {
@@ -271,6 +280,7 @@ export function createBlankMatchState(
       north: { shaken: false },
     },
     activeActivation: null,
+    jointActivation: null,
     vp: { south: 0, north: 0 },
     deedsVp: { south: 0, north: 0 },
     sidePools: { south: {}, north: {} },
@@ -818,6 +828,15 @@ export function validateAndNormalizeMatchState(
       if (typeof p.sandboxLoadoutOverride === "boolean" && p.sandboxLoadoutOverride) {
         profile.sandboxLoadoutOverride = true;
       }
+      if (typeof p.fireteamId === "string" && p.fireteamId.trim()) {
+        profile.fireteamId = p.fireteamId.trim();
+      }
+      if (typeof p.fireteamPartnerId === "string" && p.fireteamPartnerId.trim()) {
+        profile.fireteamPartnerId = p.fireteamPartnerId.trim();
+      }
+      if (typeof p.fireteamKind === "string" && p.fireteamKind.trim()) {
+        profile.fireteamKind = p.fireteamKind.trim();
+      }
       const normStats = normalizeUnitCombatStats(p.stats);
       if (normStats) {
         profile.stats = normStats;
@@ -927,6 +946,15 @@ export function validateAndNormalizeMatchState(
       if (Object.keys(bound).length > 0) {
         unitState.boundAmmunition = bound;
       }
+    }
+    if (typeof u.fireteamId === "string" && u.fireteamId.trim()) {
+      unitState.fireteamId = u.fireteamId.trim();
+    }
+    if (typeof u.fireteamPartnerId === "string" && u.fireteamPartnerId.trim()) {
+      unitState.fireteamPartnerId = u.fireteamPartnerId.trim();
+    }
+    if (typeof u.fireteamKind === "string" && u.fireteamKind.trim()) {
+      unitState.fireteamKind = u.fireteamKind.trim();
     }
     units[unitId] = unitState;
   }
@@ -1265,6 +1293,107 @@ export function validateAndNormalizeMatchState(
       ) as NonNullable<MatchState["actionLog"]>)
     : undefined;
 
+  const parseJointActivation = (rawJoint: unknown): JointActivationState | null => {
+    if (!rawJoint || typeof rawJoint !== "object" || Array.isArray(rawJoint)) {
+      return null;
+    }
+    const j = rawJoint as Partial<JointActivationState>;
+    if (
+      !Array.isArray(j.unitIds) ||
+      j.unitIds.length !== 2 ||
+      typeof j.unitIds[0] !== "string" ||
+      typeof j.unitIds[1] !== "string" ||
+      !units[j.unitIds[0]] ||
+      !units[j.unitIds[1]] ||
+      j.unitIds[0] === j.unitIds[1]
+    ) {
+      return null;
+    }
+    const endPolicy: JointActivationEndPolicy =
+      j.endPolicy === "independent_carry_on" ? "independent_carry_on" : "shared";
+    const endedUnitIds = Array.isArray(j.endedUnitIds)
+      ? Array.from(
+          new Set(
+            j.endedUnitIds.filter(
+              (id): id is string =>
+                typeof id === "string" &&
+                (id === j.unitIds![0] || id === j.unitIds![1])
+            )
+          )
+        )
+      : [];
+    const hitsInflictedByUnitId: Record<string, string[]> = {};
+    if (
+      j.hitsInflictedByUnitId &&
+      typeof j.hitsInflictedByUnitId === "object" &&
+      !Array.isArray(j.hitsInflictedByUnitId)
+    ) {
+      for (const [uid, rawList] of Object.entries(j.hitsInflictedByUnitId)) {
+        if (!Array.isArray(rawList)) continue;
+        hitsInflictedByUnitId[uid] = Array.from(
+          new Set(rawList.filter((x): x is string => typeof x === "string" && x.trim().length > 0))
+        );
+      }
+    }
+    let preActivationSnapshots:
+      | Record<string, JointActivationUnitResetSnapshot>
+      | undefined;
+    if (
+      j.preActivationSnapshots &&
+      typeof j.preActivationSnapshots === "object" &&
+      !Array.isArray(j.preActivationSnapshots)
+    ) {
+      const snaps: Record<string, JointActivationUnitResetSnapshot> = {};
+      for (const [uid, rawSnap] of Object.entries(j.preActivationSnapshots)) {
+        if (!rawSnap || typeof rawSnap !== "object" || Array.isArray(rawSnap)) continue;
+        const rs = rawSnap as Partial<JointActivationUnitResetSnapshot>;
+        if (
+          !isFiniteNumber(rs.x) ||
+          !isFiniteNumber(rs.y) ||
+          !isFiniteNumber(rs.z) ||
+          !isFiniteNumber(rs.rot)
+        ) {
+          continue;
+        }
+        const m: Record<string, number> = {};
+        if (rs.markers && typeof rs.markers === "object" && !Array.isArray(rs.markers)) {
+          for (const [mk, mv] of Object.entries(rs.markers)) {
+            if (isFiniteNumber(mv) && mv > 0) m[mk] = Math.round(mv);
+          }
+        }
+        snaps[uid] = {
+          x: roundCoord(rs.x),
+          y: roundCoord(rs.y),
+          z: roundCoord(rs.z),
+          rot: roundCoord(normalizeDegrees(rs.rot)),
+          markers: m,
+          flags: Array.isArray(rs.flags)
+            ? rs.flags.filter((f): f is string => typeof f === "string")
+            : [],
+        };
+      }
+      if (Object.keys(snaps).length > 0) {
+        preActivationSnapshots = snaps;
+      }
+    }
+    return {
+      unitIds: [j.unitIds[0], j.unitIds[1]],
+      endPolicy,
+      endedUnitIds,
+      hitsInflictedByUnitId,
+      ...(j.nonRiskyJointRolls ? { nonRiskyJointRolls: true } : {}),
+      ...(typeof j.ruleLabel === "string" && j.ruleLabel.trim()
+        ? { ruleLabel: j.ruleLabel.trim() }
+        : {}),
+      ...(preActivationSnapshots ? { preActivationSnapshots } : {}),
+    };
+  };
+
+  const parsedActiveActivation = parseActiveActivation(s.activeActivation);
+  const parsedJointActivation = parsedActiveActivation
+    ? parseJointActivation(s.jointActivation)
+    : null;
+
   const normalized: MatchState = {
     schemaVersion: 1,
     rulesetId: s.rulesetId,
@@ -1281,7 +1410,8 @@ export function validateAndNormalizeMatchState(
       south: parseSideWarbandState(rawSideState.south),
       north: parseSideWarbandState(rawSideState.north),
     },
-    activeActivation: parseActiveActivation(s.activeActivation),
+    activeActivation: parsedActiveActivation,
+    jointActivation: parsedJointActivation,
     ...(parsedPendingReaction ? { pendingReaction: parsedPendingReaction } : {}),
     ...(parsedMatchConfig ? { matchConfig: parsedMatchConfig } : {}),
     ...(parsedScenarioState ? { scenarioState: parsedScenarioState } : {}),
@@ -2165,6 +2295,7 @@ export class EngineStore {
         isUnitNonBlocking(actUnit, this.ruleset.statusFlags)
       ) {
         this.state.activeActivation = null;
+        this.state.jointActivation = null;
       } else if (this.state.activeActivation.fireteamPartnerId) {
         const partnerId = this.state.activeActivation.fireteamPartnerId;
         const pUnit = this.state.units[partnerId];
@@ -2177,6 +2308,8 @@ export class EngineStore {
           this.state.activeActivation.fireteamPartnerSnapshot = null;
         }
       }
+    } else if (this.state.jointActivation) {
+      this.state.jointActivation = null;
     }
 
     if (this.canvasPickMode) {
@@ -2738,6 +2871,13 @@ export class EngineStore {
       ...(input.purchasedUpgrades && input.purchasedUpgrades.length > 0
         ? { purchasedUpgrades: [...input.purchasedUpgrades] }
         : {}),
+      ...(input.fireteamId?.trim() ? { fireteamId: input.fireteamId.trim() } : {}),
+      ...(input.fireteamPartnerId?.trim()
+        ? { fireteamPartnerId: input.fireteamPartnerId.trim() }
+        : {}),
+      ...(input.fireteamKind?.trim()
+        ? { fireteamKind: input.fireteamKind.trim() }
+        : {}),
     };
 
     const spawnX = input.x ?? defaultX;
@@ -2766,6 +2906,11 @@ export class EngineStore {
         rot: normalizeDegrees(input.rot ?? defaultRot),
         markers: initialMarkers,
         flags: [],
+        ...(profile.fireteamId ? { fireteamId: profile.fireteamId } : {}),
+        ...(profile.fireteamPartnerId
+          ? { fireteamPartnerId: profile.fireteamPartnerId }
+          : {}),
+        ...(profile.fireteamKind ? { fireteamKind: profile.fireteamKind } : {}),
       };
       this.resolveDraftUnitNonOverlap(draft, id, undefined, {
         autoTerrainZ: input.z === undefined && this.autoSnapZ,
@@ -3116,6 +3261,13 @@ export class EngineStore {
           ...(u.purchasedUpgrades && u.purchasedUpgrades.length > 0
             ? { purchasedUpgrades: [...u.purchasedUpgrades] }
             : {}),
+          ...(u.fireteamId?.trim() ? { fireteamId: u.fireteamId.trim() } : {}),
+          ...(u.fireteamPartnerId?.trim()
+            ? { fireteamPartnerId: u.fireteamPartnerId.trim() }
+            : {}),
+          ...(u.fireteamKind?.trim()
+            ? { fireteamKind: u.fireteamKind.trim() }
+            : {}),
         };
 
         draft.rosters[side].profiles.push(profile);
@@ -3126,6 +3278,11 @@ export class EngineStore {
           rot: facingRot,
           markers: this.sanitizeInitialMarkers(u.initialMarkers),
           flags: [],
+          ...(profile.fireteamId ? { fireteamId: profile.fireteamId } : {}),
+          ...(profile.fireteamPartnerId
+            ? { fireteamPartnerId: profile.fireteamPartnerId }
+            : {}),
+          ...(profile.fireteamKind ? { fireteamKind: profile.fireteamKind } : {}),
         };
         this.resolveDraftUnitNonOverlap(draft, id, undefined, {
           autoTerrainZ: this.autoSnapZ,
@@ -3136,6 +3293,29 @@ export class EngineStore {
           base: profile.base,
         });
         deployedIds.push(id);
+      }
+
+      // Resolve any mutual `fireteamId` pair linkages among freshly deployed units so `fireteamPartnerId` points to live IDs
+      const byFireteam = new Map<string, string[]>();
+      for (const did of deployedIds) {
+        const p = draft.rosters[side].profiles.find((x) => x.id === did);
+        if (p?.fireteamId) {
+          const arr = byFireteam.get(p.fireteamId) ?? [];
+          arr.push(did);
+          byFireteam.set(p.fireteamId, arr);
+        }
+      }
+      for (const ids of byFireteam.values()) {
+        if (ids.length !== 2) continue;
+        const [aId, bId] = ids;
+        const pA = draft.rosters[side].profiles.find((x) => x.id === aId);
+        const pB = draft.rosters[side].profiles.find((x) => x.id === bId);
+        if (pA && pB) {
+          pA.fireteamPartnerId = bId;
+          pB.fireteamPartnerId = aId;
+          if (draft.units[aId]) draft.units[aId].fireteamPartnerId = bId;
+          if (draft.units[bId]) draft.units[bId].fireteamPartnerId = aId;
+        }
       }
     });
 
@@ -3471,27 +3651,7 @@ export class EngineStore {
         (draft.activeActivation?.unitId === unitId ||
           draft.activeActivation?.fireteamPartnerId === unitId)
       ) {
-        const partnerId =
-          draft.activeActivation.unitId === unitId
-            ? draft.activeActivation.fireteamPartnerId
-            : draft.activeActivation.unitId;
-        u.flags = u.flags.filter((f) => f !== "deferred");
-        if (partnerId && draft.units[partnerId]) {
-          draft.units[partnerId].flags = draft.units[partnerId].flags.filter(
-            (f) => f !== "deferred"
-          );
-          if (!draft.units[partnerId].flags.includes("activated")) {
-            draft.units[partnerId].flags.push("activated");
-          }
-        }
-        draft.activeActivation = null;
-        const actorProfile = this.findUnitProfile(unitId);
-        if (actorProfile) {
-          if (draft.scenarioState?.sideFirstActivationTaken) {
-            draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
-          }
-          this.syncActiveSideAfterActivationEnd(draft, actorProfile.side);
-        }
+        this.endOrCarryOnJointActivationInDraft(draft, unitId);
       }
       this.resolveDraftUnitNonOverlap(draft, unitId, prev);
       for (const marker of draft.scenarioMarkers) {
@@ -4336,6 +4496,7 @@ export class EngineStore {
     this.mutate((draft) => {
       draft.turn = Math.max(1, draft.turn + 1);
       draft.activeActivation = null;
+      draft.jointActivation = null;
       for (const u of Object.values(draft.units)) {
         u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
       }
@@ -4431,9 +4592,310 @@ export class EngineStore {
     return false;
   }
 
+  /**
+   * Rules-agnostic helper: captures a unit's pose, markers, and flags prior to activation
+   * so Referee Reset Activation can restore both partners cleanly.
+   */
+  private captureJointUnitResetSnapshot(
+    u: UnitState
+  ): JointActivationUnitResetSnapshot {
+    return {
+      x: roundCoord(u.x),
+      y: roundCoord(u.y),
+      z: roundCoord(u.z),
+      rot: roundCoord(normalizeDegrees(u.rot)),
+      markers: { ...u.markers },
+      flags: [...u.flags],
+    };
+  }
+
+  /**
+   * Rules-agnostic RAW non-BG3 cross-partner movement closure:
+   * once the currently focused partner commits a move, stunt, or attack, any
+   * in-progress movement on the other partner's saved snapshot closes immediately.
+   */
+  private closePartnerSnapshotMovement(
+    act: ActiveActivationState | null | undefined
+  ): void {
+    const snap = act?.fireteamPartnerSnapshot;
+    if (!snap) return;
+    if (snap.movementSlot !== null && snap.moveUsedInches > 1e-4) {
+      snap.moveActionClosed = true;
+    }
+    if (snap.dashAttempted && snap.dashPassed) {
+      snap.dashActionClosed = true;
+    }
+  }
+
+  /**
+   * Rules-agnostic joint hit recorder: keeps `jointActivation.hitsInflictedByUnitId`
+   * and `activeActivation.jointHitTargetIds` strictly synchronized.
+   */
+  private recordJointHitsOnDraft(
+    draft: MatchState,
+    attackerId: string,
+    targetIds: readonly string[]
+  ): void {
+    const act = draft.activeActivation;
+    if (!act || targetIds.length === 0) return;
+    if (act.fireteamPartnerId) {
+      const jointList = act.jointHitTargetIds ?? [];
+      for (const tid of targetIds) {
+        const key = `${attackerId}:${tid}`;
+        if (!jointList.includes(key)) {
+          jointList.push(key);
+        }
+      }
+      act.jointHitTargetIds = jointList;
+    }
+    if (draft.jointActivation && draft.jointActivation.unitIds.includes(attackerId)) {
+      const prev = draft.jointActivation.hitsInflictedByUnitId[attackerId] ?? [];
+      const next = [...prev];
+      for (const tid of targetIds) {
+        if (!next.includes(tid)) {
+          next.push(tid);
+        }
+      }
+      draft.jointActivation.hitsInflictedByUnitId[attackerId] = next;
+    }
+  }
+
+  /**
+   * Rules-agnostic end-of-activation handler honoring `jointActivation.endPolicy`:
+   * - `"shared"` (default): ends BOTH partners, clears `activeActivation` & `jointActivation`, passes priority.
+   * - `"independent_carry_on"`: ends ONLY `endingUnitId`, appends to `endedUnitIds`, and
+   *   promotes the surviving un-ended partner to `activeActivation` until both have ended.
+   */
+  private endOrCarryOnJointActivationInDraft(
+    draft: MatchState,
+    endingUnitId: string,
+    opts?: {
+      forceEndBoth?: boolean;
+      explicitNextSide?: Side;
+    }
+  ): { carriedOnUnitId: string | null; endedUnitIds: string[] } {
+    const act = draft.activeActivation;
+    const joint = draft.jointActivation;
+    const actorProfile =
+      draft.rosters.south.profiles.find((p) => p.id === endingUnitId) ??
+      draft.rosters.north.profiles.find((p) => p.id === endingUnitId);
+    const actorSide: Side = actorProfile?.side ?? draft.activeSide ?? "south";
+
+    const isIndependent =
+      !opts?.forceEndBoth &&
+      Boolean(joint && joint.endPolicy === "independent_carry_on");
+
+    if (isIndependent && act && joint) {
+      const otherId =
+        act.unitId === endingUnitId
+          ? act.fireteamPartnerId ?? null
+          : act.unitId;
+      const uEnding = draft.units[endingUnitId];
+      if (uEnding) {
+        uEnding.flags = uEnding.flags.filter((f) => f !== "deferred");
+        if (!uEnding.flags.includes("activated")) {
+          uEnding.flags.push("activated");
+        }
+      }
+      if (!joint.endedUnitIds.includes(endingUnitId)) {
+        joint.endedUnitIds = [...joint.endedUnitIds, endingUnitId];
+      }
+      if (draft.scenarioState && this.scenarioHooks?.onActivationEnded) {
+        this.scenarioHooks.onActivationEnded({
+          draft,
+          ruleset: this.ruleset,
+          unitId: endingUnitId,
+        });
+      }
+
+      const otherU = otherId ? draft.units[otherId] : undefined;
+      const otherCanCarryOn = Boolean(
+        otherId &&
+          otherU &&
+          !isUnitNonBlocking(otherU, this.ruleset.statusFlags) &&
+          !otherU.flags.includes("activated") &&
+          !joint.endedUnitIds.includes(otherId)
+      );
+
+      if (otherCanCarryOn && otherId && otherU) {
+        if (act.unitId === endingUnitId) {
+          const snap = act.fireteamPartnerSnapshot;
+          const otherProf =
+            draft.rosters.south.profiles.find((p) => p.id === otherId) ??
+            draft.rosters.north.profiles.find((p) => p.id === otherId);
+          const pDown = otherU.flags.includes("down");
+          const incoming: FireteamMemberEconomySnapshot =
+            snap && snap.unitId === otherId
+              ? structuredClone(snap)
+              : {
+                  unitId: otherId,
+                  beganActivationDown: pDown,
+                  downDecision: pDown ? "pending" : "stood_free",
+                  stoodUpFromDown: false,
+                  movementSlot: null,
+                  moveAllowanceInches: pDown ? 0 : otherProf?.move ?? 6,
+                  moveUsedInches: 0,
+                  chargeTargetIds: [],
+                  chargeBonusRoll: null,
+                  dashAttempted: false,
+                  dashPassed: false,
+                  dashFailedEndPending: false,
+                  dashAllowanceInches: pDown ? 0 : otherProf?.move ?? 6,
+                  dashUsedInches: 0,
+                  activeDragMode: "idle",
+                  shootUsed: false,
+                  shootWasAssault: false,
+                  shootWasHeavy: false,
+                  fightUsed: false,
+                  spellsCastIds: [],
+                  taediumRiskyPending: false,
+                  appliedTriggers: [],
+                  moveStartPose: {
+                    x: roundCoord(otherU.x),
+                    y: roundCoord(otherU.y),
+                    rot: roundCoord(normalizeDegrees(otherU.rot)),
+                  },
+                  dashStartPose: null,
+                };
+          draft.activeActivation = {
+            ...incoming,
+            fireteamPartnerId: null,
+            fireteamPartnerSnapshot: null,
+            jointHitTargetIds: [...(act.jointHitTargetIds ?? [])],
+            refereeOverride: act.refereeOverride,
+            activeDragMode: "idle",
+          };
+        } else {
+          // The off-focus partner ended; keep focused actor active with partner cleared
+          act.fireteamPartnerId = null;
+          act.fireteamPartnerSnapshot = null;
+        }
+        return { carriedOnUnitId: otherId, endedUnitIds: [endingUnitId] };
+      }
+
+      // Both partners have now ended
+      draft.activeActivation = null;
+      draft.jointActivation = null;
+      if (draft.scenarioState?.sideFirstActivationTaken) {
+        draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
+      }
+      this.syncActiveSideAfterActivationEnd(draft, actorSide, opts?.explicitNextSide);
+      return { carriedOnUnitId: null, endedUnitIds: [endingUnitId] };
+    }
+
+    // Shared (or solo) termination: mark all un-ended units in the active pair activated
+    const rawIds = new Set<string>([endingUnitId]);
+    if (act) {
+      rawIds.add(act.unitId);
+      if (act.fireteamPartnerId) rawIds.add(act.fireteamPartnerId);
+    }
+    if (joint) {
+      for (const id of joint.unitIds) {
+        if (!joint.endedUnitIds.includes(id)) rawIds.add(id);
+      }
+    }
+    const newlyEndedIds = [...rawIds].filter((id) => Boolean(draft.units[id]));
+    for (const doneId of newlyEndedIds) {
+      const uDone = draft.units[doneId];
+      if (!uDone) continue;
+      uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+      if (!uDone.flags.includes("activated")) {
+        uDone.flags.push("activated");
+      }
+    }
+    draft.activeActivation = null;
+    draft.jointActivation = null;
+    if (draft.scenarioState && this.scenarioHooks?.onActivationEnded) {
+      for (const doneId of newlyEndedIds) {
+        this.scenarioHooks.onActivationEnded({
+          draft,
+          ruleset: this.ruleset,
+          unitId: doneId,
+        });
+      }
+    }
+    if (draft.scenarioState?.sideFirstActivationTaken) {
+      draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
+    }
+    this.syncActiveSideAfterActivationEnd(draft, actorSide, opts?.explicitNextSide);
+    return { carriedOnUnitId: null, endedUnitIds: newlyEndedIds };
+  }
+
+  /**
+   * Updates rules-agnostic Fireteam pair metadata across `rosters[side].profiles`
+   * and any deployed `units[id]` entries in one atomic Undo snapshot.
+   */
+  setSideFireteamPairings(
+    side: Side,
+    pairs: ReadonlyArray<{
+      fireteamId: string;
+      unitAId: string;
+      unitBId: string;
+      fireteamKind?: string;
+    }>
+  ): void {
+    this.mutate((draft) => {
+      const pairByUnit = new Map<
+        string,
+        { fireteamId: string; partnerId: string; fireteamKind?: string }
+      >();
+      for (const pair of pairs) {
+        if (!pair.fireteamId || !pair.unitAId || !pair.unitBId) continue;
+        if (pair.unitAId === pair.unitBId) continue;
+        if (pairByUnit.has(pair.unitAId) || pairByUnit.has(pair.unitBId)) continue;
+        pairByUnit.set(pair.unitAId, {
+          fireteamId: pair.fireteamId,
+          partnerId: pair.unitBId,
+          fireteamKind: pair.fireteamKind,
+        });
+        pairByUnit.set(pair.unitBId, {
+          fireteamId: pair.fireteamId,
+          partnerId: pair.unitAId,
+          fireteamKind: pair.fireteamKind,
+        });
+      }
+
+      for (const prof of draft.rosters[side].profiles) {
+        const assigned = pairByUnit.get(prof.id);
+        const u = draft.units[prof.id];
+        if (assigned) {
+          prof.fireteamId = assigned.fireteamId;
+          prof.fireteamPartnerId = assigned.partnerId;
+          if (assigned.fireteamKind) {
+            prof.fireteamKind = assigned.fireteamKind;
+          } else {
+            delete prof.fireteamKind;
+          }
+          if (u) {
+            u.fireteamId = assigned.fireteamId;
+            u.fireteamPartnerId = assigned.partnerId;
+            if (assigned.fireteamKind) {
+              u.fireteamKind = assigned.fireteamKind;
+            } else {
+              delete u.fireteamKind;
+            }
+          }
+        } else {
+          delete prof.fireteamId;
+          delete prof.fireteamPartnerId;
+          delete prof.fireteamKind;
+          if (u) {
+            delete u.fireteamId;
+            delete u.fireteamPartnerId;
+            delete u.fireteamKind;
+          }
+        }
+      }
+    });
+  }
+
   startUnitActivation(input: {
     unitId: string;
     fireteamPartnerId?: string | null;
+    jointPartnerUnitId?: string | null;
+    jointEndPolicy?: JointActivationEndPolicy;
+    jointNonRiskyRolls?: boolean;
+    jointRuleLabel?: string;
     moveAllowanceInches: number;
     dashAllowanceInches: number;
     isStartingDown?: boolean;
@@ -4449,16 +4911,18 @@ export class EngineStore {
 
     const startingDown =
       input.isStartingDown ?? u.flags.includes("down");
+    const requestedPartnerId =
+      input.jointPartnerUnitId ?? input.fireteamPartnerId ?? null;
     const validPartner =
-      input.fireteamPartnerId &&
-      input.fireteamPartnerId !== input.unitId &&
-      this.state.units[input.fireteamPartnerId] &&
+      requestedPartnerId &&
+      requestedPartnerId !== input.unitId &&
+      this.state.units[requestedPartnerId] &&
       !isUnitNonBlocking(
-        this.state.units[input.fireteamPartnerId],
+        this.state.units[requestedPartnerId],
         this.ruleset.statusFlags
       ) &&
-      this.findUnitProfile(input.fireteamPartnerId)?.side === profile.side
-        ? input.fireteamPartnerId
+      this.findUnitProfile(requestedPartnerId)?.side === profile.side
+        ? requestedPartnerId
         : null;
 
     let partnerSnapshot: FireteamMemberEconomySnapshot | null = null;
@@ -4565,30 +5029,187 @@ export class EngineStore {
         },
         dashStartPose: null,
       };
+      if (validPartner) {
+        const draftU = draft.units[input.unitId]!;
+        const draftPU = draft.units[validPartner]!;
+        draft.jointActivation = {
+          unitIds: [input.unitId, validPartner],
+          endPolicy: input.jointEndPolicy ?? "shared",
+          endedUnitIds: [],
+          hitsInflictedByUnitId: {
+            [input.unitId]: [],
+            [validPartner]: [],
+          },
+          ...(input.jointNonRiskyRolls ? { nonRiskyJointRolls: true } : {}),
+          ...(input.jointRuleLabel ? { ruleLabel: input.jointRuleLabel } : {}),
+          preActivationSnapshots: {
+            [input.unitId]: this.captureJointUnitResetSnapshot(draftU),
+            [validPartner]: this.captureJointUnitResetSnapshot(draftPU),
+          },
+        };
+      } else {
+        draft.jointActivation = null;
+      }
       if (draft.scenarioState && this.scenarioHooks?.onActivationStarted) {
         this.scenarioHooks.onActivationStarted({
           draft,
           ruleset: this.ruleset,
           unitId: input.unitId,
         });
+        if (validPartner) {
+          this.scenarioHooks.onActivationStarted({
+            draft,
+            ruleset: this.ruleset,
+            unitId: validPartner,
+          });
+        }
       }
     });
   }
 
   /**
-   * Freely switches the currently acting member within a simultaneous `FIRETEAM` joint activation,
-   * preserving each member's personal movement/action usage and shared `jointHitTargetIds` (`Concentrated Attack`).
+   * Upgrades a fresh, untouched solo activation (0 distance moved, 0 actions/stunts/spells taken)
+   * into a simultaneous joint activation with `partnerUnitId`.
    */
-  switchFireteamActiveMember(): boolean {
+  joinPartnerActivation(input: {
+    partnerUnitId: string;
+    jointEndPolicy?: JointActivationEndPolicy;
+    jointNonRiskyRolls?: boolean;
+    jointRuleLabel?: string;
+    partnerMoveAllowanceInches?: number;
+    partnerDashAllowanceInches?: number;
+    partnerIsStartingDown?: boolean;
+  }): boolean {
     const act = this.state.activeActivation;
-    if (!act || !act.fireteamPartnerId) return false;
+    if (!act || act.fireteamPartnerId || this.state.jointActivation || this.state.pendingReaction) {
+      return false;
+    }
+    const isUntouched =
+      act.movementSlot === null &&
+      act.moveUsedInches < 1e-4 &&
+      !act.dashAttempted &&
+      act.dashUsedInches < 1e-4 &&
+      !act.shootUsed &&
+      !act.fightUsed &&
+      act.spellsCastIds.length === 0;
+    if (!isUntouched) return false;
+
+    const actorProfile = this.findUnitProfile(act.unitId);
+    const partnerProfile = this.findUnitProfile(input.partnerUnitId);
+    const partnerU = this.state.units[input.partnerUnitId];
+    const actorU = this.state.units[act.unitId];
+    if (
+      !actorProfile ||
+      !actorU ||
+      !partnerProfile ||
+      !partnerU ||
+      partnerProfile.id === actorProfile.id ||
+      partnerProfile.side !== actorProfile.side ||
+      isUnitNonBlocking(partnerU, this.ruleset.statusFlags) ||
+      partnerU.flags.includes("activated")
+    ) {
+      return false;
+    }
+
+    const pDown = input.partnerIsStartingDown ?? partnerU.flags.includes("down");
+    const pMoveAllow =
+      input.partnerMoveAllowanceInches ?? (pDown ? 0 : partnerProfile.move);
+    const pDashAllow =
+      input.partnerDashAllowanceInches ?? (pDown ? 0 : partnerProfile.move);
+    const partnerSnapshot: FireteamMemberEconomySnapshot = {
+      unitId: partnerProfile.id,
+      beganActivationDown: pDown,
+      downDecision: pDown ? "pending" : "stood_free",
+      stoodUpFromDown: false,
+      movementSlot: null,
+      moveAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pMoveAllow)),
+      moveUsedInches: 0,
+      moveActionClosed: false,
+      chargeTargetIds: [],
+      chargeBonusRoll: null,
+      dashAttempted: false,
+      dashPassed: false,
+      dashFailedEndPending: false,
+      dashAllowanceInches: pDown ? 0 : Math.max(0, roundCoord(pDashAllow)),
+      dashUsedInches: 0,
+      dashActionClosed: false,
+      activeDragMode: "idle",
+      shootUsed: false,
+      shootWasAssault: false,
+      shootWasHeavy: false,
+      fightUsed: false,
+      spellsCastIds: [],
+      taediumRiskyPending: false,
+      appliedTriggers: [],
+      moveStartPose: {
+        x: roundCoord(partnerU.x),
+        y: roundCoord(partnerU.y),
+        rot: roundCoord(normalizeDegrees(partnerU.rot)),
+      },
+      dashStartPose: null,
+    };
+
+    this.mutate((draft) => {
+      if (!draft.activeActivation) return;
+      draft.activeActivation.fireteamPartnerId = partnerProfile.id;
+      draft.activeActivation.fireteamPartnerSnapshot = partnerSnapshot;
+      draft.activeActivation.jointHitTargetIds = [];
+      draft.jointActivation = {
+        unitIds: [act.unitId, partnerProfile.id],
+        endPolicy: input.jointEndPolicy ?? "shared",
+        endedUnitIds: [],
+        hitsInflictedByUnitId: {
+          [act.unitId]: [],
+          [partnerProfile.id]: [],
+        },
+        ...(input.jointNonRiskyRolls ? { nonRiskyJointRolls: true } : {}),
+        ...(input.jointRuleLabel ? { ruleLabel: input.jointRuleLabel } : {}),
+        preActivationSnapshots: {
+          [act.unitId]: this.captureJointUnitResetSnapshot(draft.units[act.unitId]!),
+          [partnerProfile.id]: this.captureJointUnitResetSnapshot(
+            draft.units[partnerProfile.id]!
+          ),
+        },
+      };
+      if (draft.scenarioState && this.scenarioHooks?.onActivationStarted) {
+        this.scenarioHooks.onActivationStarted({
+          draft,
+          ruleset: this.ruleset,
+          unitId: partnerProfile.id,
+        });
+      }
+    });
+    return true;
+  }
+
+  /**
+   * Freely switches the currently acting member within a simultaneous joint activation,
+   * preserving each member's personal movement/action usage and shared hit tracking.
+   * Never switches while `state.pendingReaction` is open or when the partner has already ended.
+   */
+  switchFireteamActiveMember(targetUnitId?: string): boolean {
+    const act = this.state.activeActivation;
+    if (!act || !act.fireteamPartnerId || this.state.pendingReaction) return false;
     const partnerId = act.fireteamPartnerId;
+    if (targetUnitId && targetUnitId !== partnerId) return false;
+    if (this.state.jointActivation?.endedUnitIds.includes(partnerId)) {
+      return false;
+    }
     const partnerUnit = this.state.units[partnerId];
     const partnerProfile = this.findUnitProfile(partnerId);
     if (
       !partnerUnit ||
       !partnerProfile ||
-      isUnitNonBlocking(partnerUnit, this.ruleset.statusFlags)
+      isUnitNonBlocking(partnerUnit, this.ruleset.statusFlags) ||
+      partnerUnit.flags.includes("activated")
+    ) {
+      return false;
+    }
+    // Never switch into a partner that was knocked Down during this joint activation
+    if (
+      partnerUnit.flags.includes("down") &&
+      act.fireteamPartnerSnapshot &&
+      !act.fireteamPartnerSnapshot.beganActivationDown
     ) {
       return false;
     }
@@ -4734,6 +5355,10 @@ export class EngineStore {
     });
 
     return true;
+  }
+
+  switchJointActiveUnit(targetUnitId: string): boolean {
+    return this.switchFireteamActiveMember(targetUnitId);
   }
 
   resolveActivationDownStand(
@@ -4990,6 +5615,7 @@ export class EngineStore {
             }
           }
         }
+        this.closePartnerSnapshotMovement(a);
         this.enforceActiveOvalAntiPivot(this.state, input.unitId);
       }
     }
@@ -5270,6 +5896,7 @@ export class EngineStore {
         uActor.flags.push("deferred");
       }
       draft.activeActivation = null;
+      draft.jointActivation = null;
 
       if (input?.nextSide || actorProfile) {
         this.syncActiveSideAfterActivationEnd(
@@ -5285,19 +5912,17 @@ export class EngineStore {
     unitId?: string;
     enemyBloodUnitIds?: readonly string[];
     nextSide?: Side;
+    endBoth?: boolean;
   }): void {
     const targetId = input?.unitId ?? this.state.activeActivation?.unitId;
     if (!targetId || !this.state.units[targetId]) return;
     const actorProfile = this.findUnitProfile(targetId);
-    const partnerId =
-      this.state.activeActivation?.unitId === targetId
-        ? this.state.activeActivation.fireteamPartnerId ?? null
-        : null;
 
     this.forcedMoveConfig = { active: false, mode: this.forcedMoveConfig.mode };
     this.canvasPickMode = null;
     this.combatTargeting = null;
 
+    let carriedOnId: string | null = null;
     this.mutate((draft) => {
       const bloodDef = this.ruleset.markerTypes.find((m) => m.id === "blood");
       const bloodMax = bloodDef?.max ?? 6;
@@ -5308,30 +5933,42 @@ export class EngineStore {
         eu.markers.blood = nextBlood;
       }
 
-      for (const doneId of [targetId, ...(partnerId ? [partnerId] : [])]) {
-        const uDone = draft.units[doneId];
-        if (!uDone) continue;
-        uDone.flags = uDone.flags.filter((f) => f !== "deferred");
-        if (!uDone.flags.includes("activated")) {
-          uDone.flags.push("activated");
+      if (
+        draft.activeActivation?.unitId === targetId ||
+        draft.activeActivation?.fireteamPartnerId === targetId
+      ) {
+        const res = this.endOrCarryOnJointActivationInDraft(draft, targetId, {
+          forceEndBoth: input?.endBoth,
+          explicitNextSide: input?.nextSide,
+        });
+        carriedOnId = res.carriedOnUnitId;
+      } else {
+        const uDone = draft.units[targetId];
+        if (uDone) {
+          uDone.flags = uDone.flags.filter((f) => f !== "deferred");
+          if (!uDone.flags.includes("activated")) {
+            uDone.flags.push("activated");
+          }
+        }
+        if (draft.scenarioState && this.scenarioHooks?.onActivationEnded) {
+          this.scenarioHooks.onActivationEnded({
+            draft,
+            ruleset: this.ruleset,
+            unitId: targetId,
+          });
+        }
+        if (actorProfile && draft.scenarioState?.sideFirstActivationTaken) {
+          draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
+        }
+        if (input?.nextSide || actorProfile) {
+          this.syncActiveSideAfterActivationEnd(
+            draft,
+            actorProfile?.side ?? draft.activeSide ?? "south",
+            input?.nextSide
+          );
         }
       }
 
-      if (draft.activeActivation?.unitId === targetId) {
-        draft.activeActivation = null;
-      }
-
-      if (draft.scenarioState && this.scenarioHooks?.onActivationEnded) {
-        this.scenarioHooks.onActivationEnded({
-          draft,
-          ruleset: this.ruleset,
-          unitId: targetId,
-        });
-      }
-
-      if (actorProfile && draft.scenarioState?.sideFirstActivationTaken) {
-        draft.scenarioState.sideFirstActivationTaken[actorProfile.side] = true;
-      }
       if (draft.matchConfig && actorProfile) {
         draft.actionLog = [
           ...(draft.actionLog ?? []),
@@ -5342,15 +5979,12 @@ export class EngineStore {
           },
         ];
       }
-
-      if (input?.nextSide || actorProfile) {
-        this.syncActiveSideAfterActivationEnd(
-          draft,
-          actorProfile?.side ?? draft.activeSide ?? "south",
-          input?.nextSide
-        );
-      }
     });
+
+    if (carriedOnId) {
+      this.selection = { kind: "unit", id: carriedOnId };
+      this.emit();
+    }
   }
 
   cancelActiveActivation(): void {
@@ -5359,6 +5993,7 @@ export class EngineStore {
     this.combatTargeting = null;
     this.mutate((draft) => {
       draft.activeActivation = null;
+      draft.jointActivation = null;
     });
   }
 
@@ -5579,18 +6214,9 @@ export class EngineStore {
         ) {
           act.appliedTriggers.push(opts.triggerKey);
         }
+        this.closePartnerSnapshotMovement(act);
         if (outcome.endsActivation) {
-          const partnerId = act.fireteamPartnerId ?? null;
-          for (const doneId of [unitId, ...(partnerId ? [partnerId] : [])]) {
-            const uDone = draft.units[doneId];
-            if (!uDone) continue;
-            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
-            if (!uDone.flags.includes("activated")) {
-              uDone.flags.push("activated");
-            }
-          }
-          draft.activeActivation = null;
-          this.syncActiveSideAfterActivationEnd(draft, actorProfile.side);
+          this.endOrCarryOnJointActivationInDraft(draft, unitId);
         }
       }
 
@@ -5735,57 +6361,34 @@ export class EngineStore {
           }
         }
 
-        // If either member of the active activation (or solo active unit) was knocked Down or OoA, immediately end activation for BOTH Fireteam members!
+        // If either member of the active activation (or solo active unit) was knocked Down or OoA, honor endPolicy
         if (
           draft.activeActivation &&
           (draft.activeActivation.unitId === delta.unitId ||
             draft.activeActivation.fireteamPartnerId === delta.unitId) &&
           (delta.addFlags.includes("down") || delta.addFlags.includes("ooa"))
         ) {
-          const curAct = draft.activeActivation;
-          const actSideProf =
-            draft.rosters.south.profiles.find((p) => p.id === curAct.unitId) ??
-            draft.rosters.north.profiles.find((p) => p.id === curAct.unitId);
-          for (const doneId of [
-            curAct.unitId,
-            ...(curAct.fireteamPartnerId ? [curAct.fireteamPartnerId] : []),
-          ]) {
-            const uDone = draft.units[doneId];
-            if (!uDone) continue;
-            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
-            if (!uDone.flags.includes("activated")) {
-              uDone.flags.push("activated");
-            }
-          }
-          draft.activeActivation = null;
-          if (actSideProf) {
-            if (draft.scenarioState?.sideFirstActivationTaken) {
-              draft.scenarioState.sideFirstActivationTaken[actSideProf.side] = true;
-            }
-            this.syncActiveSideAfterActivationEnd(draft, actSideProf.side);
-          }
+          this.endOrCarryOnJointActivationInDraft(draft, delta.unitId);
         }
       }
 
       // 2. Update active activation tracking if the attacker is the active unit
       const act = draft.activeActivation;
       if (act && act.unitId === input.attackerId) {
-        // Track hits landed by this Fireteam member for Concentrated Attack
+        this.closePartnerSnapshotMovement(act);
+        // Track hits landed by this joint member for Concentrated Attack
         if (
-          act.fireteamPartnerId &&
+          (act.fireteamPartnerId || draft.jointActivation) &&
           input.combatLogEntry &&
           (input.combatLogEntry.actionOutcome === "SUCCESS" ||
             input.combatLogEntry.actionOutcome === "CRITICAL" ||
             input.combatLogEntry.actionOutcome === "AUTO_SUCCESS")
         ) {
-          const jointList = act.jointHitTargetIds ?? [];
-          for (const t of input.combatLogEntry.targets) {
-            const key = `${input.attackerId}:${t.unitId}`;
-            if (!jointList.includes(key)) {
-              jointList.push(key);
-            }
-          }
-          act.jointHitTargetIds = jointList;
+          this.recordJointHitsOnDraft(
+            draft,
+            input.attackerId,
+            input.combatLogEntry.targets.map((t) => t.unitId)
+          );
         }
         const isFirstSubAttack = (input.subAttackIndex ?? 1) <= 1;
         if (input.actionMode === "shoot") {
@@ -5856,20 +6459,7 @@ export class EngineStore {
         }
 
         if (input.endsAttackerActivation) {
-          const partnerId = act.fireteamPartnerId ?? null;
-          for (const doneId of [
-            input.attackerId,
-            ...(partnerId ? [partnerId] : []),
-          ]) {
-            const uDone = draft.units[doneId];
-            if (!uDone) continue;
-            uDone.flags = uDone.flags.filter((f) => f !== "deferred");
-            if (!uDone.flags.includes("activated")) {
-              uDone.flags.push("activated");
-            }
-          }
-          draft.activeActivation = null;
-          this.syncActiveSideAfterActivationEnd(draft, attackerProfile.side);
+          this.endOrCarryOnJointActivationInDraft(draft, input.attackerId);
         }
       }
 

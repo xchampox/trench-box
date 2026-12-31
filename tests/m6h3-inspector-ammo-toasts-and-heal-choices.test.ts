@@ -710,7 +710,7 @@ describe("Milestone M6H.3 — Play-Mode Inspector, Live TOUGH, Explicit AMMUNITI
       assert.ok(combatTexts.some((t) => t.includes("NEGATE HEAVY")), "STRONG implies NEGATE HEAVY");
       assert.ok(combatTexts.some((t) => t.includes("NEGATE FIRE")), "DEMONIC implies NEGATE FIRE");
       assert.ok(combatTexts.some((t) => t.includes("SKIRMISHER") && t.includes("⚠ v0.1")), "SKIRMISHER badged ⚠ v0.1");
-      assert.ok(combatTexts.some((t) => t.includes("FIRETEAM") && t.includes("⚠ v0.1")), "FIRETEAM badged ⚠ v0.1");
+      assert.ok(combatTexts.some((t) => t.includes("FIRETEAM") && !t.includes("⚠ v0.1")), "FIRETEAM graduated from ⚠ v0.1 in M8A.2");
       assert.ok(taxTexts.some((t) => t.includes("LIMITED POTENTIAL") && !t.includes("MK")), "Artist initial MK stripped");
       const combatSet = new Set(combatTexts);
       for (const tt of taxTexts) {

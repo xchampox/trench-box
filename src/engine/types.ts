@@ -131,6 +131,10 @@ export interface UnitProfile {
   abilities?: string[];
   ducats?: number;
   glory?: number;
+  /** Optional opaque pre-game/roster Fireteam pair metadata interpreted only by ruleset modules. */
+  fireteamId?: string;
+  fireteamPartnerId?: string;
+  fireteamKind?: string;
 }
 
 export interface UnitState {
@@ -143,6 +147,10 @@ export interface UnitState {
   notes?: string;
   oracleCloakUsedTurn?: number;
   boundAmmunition?: Record<string, string>;
+  /** Optional opaque Fireteam pairing fields interpreted only by ruleset modules. */
+  fireteamId?: string;
+  fireteamPartnerId?: string;
+  fireteamKind?: string;
 }
 
 export type DiceRollMode = "action" | "injury" | "bloodbath";
@@ -563,6 +571,27 @@ export interface PendingMatchReaction {
   payload: Record<string, unknown>;
 }
 
+export type JointActivationEndPolicy = "shared" | "independent_carry_on";
+
+export interface JointActivationUnitResetSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  markers: Record<string, number>;
+  flags: string[];
+}
+
+export interface JointActivationState {
+  unitIds: [string, string];
+  endPolicy: JointActivationEndPolicy;
+  endedUnitIds: string[];
+  hitsInflictedByUnitId: Record<string, string[]>;
+  nonRiskyJointRolls?: boolean;
+  ruleLabel?: string;
+  preActivationSnapshots?: Record<string, JointActivationUnitResetSnapshot>;
+}
+
 export interface MatchState {
   schemaVersion: 1;
   rulesetId: string;
@@ -575,6 +604,7 @@ export interface MatchState {
     north: SideWarbandState;
   };
   activeActivation?: ActiveActivationState | null;
+  jointActivation?: JointActivationState | null;
   pendingReaction?: PendingMatchReaction | null;
   matchConfig?: MatchConfig | null;
   scenarioState?: ScenarioRuntimeState | null;

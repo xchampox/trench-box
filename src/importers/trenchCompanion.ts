@@ -36,6 +36,7 @@ import {
   PILGRIM_CAMPAIGN_IDS,
   PILGRIM_SCRIPTED_IDS,
   extractInitialKeywordMarkers,
+  inferDefaultFireteamPairingsForRoster,
   isMercenaryCatalogModel,
   lookupBaseCatalogSilhouetteHeight,
   resolveCanonicalEquipmentId,
@@ -1479,6 +1480,9 @@ export interface StagedWarbandModel {
   stats: UnitCombatStats;
   loadout: UnitLoadout;
   unscriptedNotices: UnscriptedNotice[];
+  fireteamId?: string;
+  fireteamPartnerIndex?: number;
+  fireteamKind?: string;
 }
 
 export interface ParsedTrenchCompanionWarband {
@@ -2629,6 +2633,75 @@ export function parseTrenchCompanionWarband(
     }),
   }));
 
+  // 4.5. Deterministic Fireteam auto-pairing (Rules 1–6: FIRETEAM, Loyal Hound, Sworn Brethren, Loyal Beast, Plutocracy)
+  // Parses any explicit JSON `fireteam` / `fireteam-id` indicators and infers valid disjoint pairs without double-charging costs.
+  {
+    const rawModelsArr = Array.isArray(root.models)
+      ? (root.models as Record<string, unknown>[])
+      : [];
+    const tempProfiles = stagedModels.map((sm, idx) => {
+      const rawRec = rawModelsArr[idx];
+      const rawFt =
+        rawRec && typeof rawRec === "object"
+          ? (rawRec["fireteam-id"] ??
+              rawRec["fireteamId"] ??
+              rawRec["fireteam"])
+          : undefined;
+      const explicitFtId =
+        typeof rawFt === "string" && rawFt.trim()
+          ? rawFt.trim()
+          : typeof rawFt === "number" && Number.isFinite(rawFt)
+          ? `ft_${Math.round(rawFt)}`
+          : undefined;
+      return {
+        id: `imp_${idx}`,
+        code: sm.code,
+        name: sm.customName,
+        unitType: sm.modelName,
+        modelId: sm.modelId || undefined,
+        factionId: inferredFactionId,
+        side: "south" as const,
+        base: sm.base,
+        silhouetteHeight: sm.silhouetteHeight,
+        move: sm.move,
+        fly: sm.fly,
+        keywords: [...sm.keywords],
+        auras: sm.auras,
+        stats: sm.stats,
+        loadout: sm.loadout,
+        ...(explicitFtId ? { fireteamId: explicitFtId } : {}),
+      };
+    });
+    const inferredPairs = inferDefaultFireteamPairingsForRoster(
+      tempProfiles,
+      ruleset.catalog,
+      inferredFactionId
+    );
+    for (const pair of inferredPairs) {
+      const idxA = Number(pair.unitAId.slice(4));
+      const idxB = Number(pair.unitBId.slice(4));
+      if (
+        Number.isInteger(idxA) &&
+        Number.isInteger(idxB) &&
+        stagedModels[idxA] &&
+        stagedModels[idxB]
+      ) {
+        stagedModels[idxA].fireteamId = pair.fireteamId;
+        stagedModels[idxA].fireteamPartnerIndex = idxB;
+        stagedModels[idxA].fireteamKind = pair.kind;
+        stagedModels[idxB].fireteamId = pair.fireteamId;
+        stagedModels[idxB].fireteamPartnerIndex = idxA;
+        stagedModels[idxB].fireteamKind = pair.kind;
+        if (!stagedModels[idxA].keywords.some((k) => k.toUpperCase() === "FIRETEAM")) {
+          stagedModels[idxA].keywords.push("FIRETEAM");
+        }
+        if (!stagedModels[idxB].keywords.some((k) => k.toUpperCase() === "FIRETEAM")) {
+          stagedModels[idxB].keywords.push("FIRETEAM");
+        }
+      }
+    }
+  }
+
   // 5. Re-apply faction-dependent `TC_PREBAKED_DELTAS` rules (e.g. inferred Sloth `Witch Knight` when warband faction was inferred from roster tokens rather than explicit `faction-id`)
   if (inferredFactionId === COURT_SIN_FACTION_IDS.sloth) {
     const witchKnightRule = TC_PREBAKED_DELTAS.find(
@@ -3100,5 +3173,7 @@ export function stagedModelToDeployUnit(
       : {}),
     stats: structuredClone(model.stats),
     loadout: structuredClone(model.loadout),
+    ...(model.fireteamId ? { fireteamId: model.fireteamId } : {}),
+    ...(model.fireteamKind ? { fireteamKind: model.fireteamKind } : {}),
   };
 }

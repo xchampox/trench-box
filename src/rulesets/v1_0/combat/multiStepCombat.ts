@@ -42,6 +42,7 @@ import type {
   UnitState,
 } from "../../../engine/types";
 import { formatToastActionOutcome } from "../diceToastFormat";
+import { isActiveJointActivationNonRisky } from "../fireteamRules";
 import {
   canCastDistinctSpell,
   closeInProgressMovementActions,
@@ -1525,7 +1526,8 @@ function finalizeDeferredCombatSubAttack(input: {
   } else if (
     fin.endsAttackerActivationOnRiskyFail &&
     attackerProf &&
-    !unitHasSupremePontiffsCrucifix(attackerProf, ruleset.catalog)
+    !unitHasSupremePontiffsCrucifix(attackerProf, ruleset.catalog) &&
+    !isActiveJointActivationNonRisky(draft, fin.attackerId)
   ) {
     const atkU = draft.units[fin.attackerId];
     if (
@@ -1545,8 +1547,24 @@ function finalizeDeferredCombatSubAttack(input: {
 
   let endedAttackerActivation = false;
   if (act && act.unitId === fin.attackerId) {
+    // RAW non-BG3 cross-partner movement closure: Partner B committing an attack closes Partner A's in-progress movement
+    if (act.fireteamPartnerSnapshot) {
+      if (
+        act.fireteamPartnerSnapshot.movementSlot !== null &&
+        act.fireteamPartnerSnapshot.moveUsedInches > 1e-4
+      ) {
+        act.fireteamPartnerSnapshot.moveActionClosed = true;
+      }
+      if (
+        act.fireteamPartnerSnapshot.dashAttempted &&
+        act.fireteamPartnerSnapshot.dashPassed
+      ) {
+        act.fireteamPartnerSnapshot.dashActionClosed = true;
+      }
+    }
+
     if (
-      act.fireteamPartnerId &&
+      (act.fireteamPartnerId || draft.jointActivation) &&
       (fin.actionOutcome === "SUCCESS" ||
         fin.actionOutcome === "CRITICAL" ||
         fin.actionOutcome === "AUTO_SUCCESS") &&
@@ -1559,6 +1577,18 @@ function finalizeDeferredCombatSubAttack(input: {
         if (!joint.includes(k)) joint.push(k);
       }
       act.jointHitTargetIds = joint;
+      if (
+        draft.jointActivation &&
+        draft.jointActivation.unitIds.includes(fin.attackerId)
+      ) {
+        const prevHits =
+          draft.jointActivation.hitsInflictedByUnitId[fin.attackerId] ?? [];
+        const nextHits = [...prevHits];
+        for (const tid of hitTargetIds) {
+          if (!nextHits.includes(tid)) nextHits.push(tid);
+        }
+        draft.jointActivation.hitsInflictedByUnitId[fin.attackerId] = nextHits;
+      }
     }
 
     if (
@@ -1670,34 +1700,89 @@ function finalizeDeferredCombatSubAttack(input: {
     );
     if (endsReason || selfIncapNow) {
       endedAttackerActivation = true;
-      for (const id of [
-        act.unitId,
-        ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : []),
-      ]) {
-        const u = draft.units[id];
-        if (!u) continue;
-        u.flags = u.flags.filter((f) => f !== "deferred");
-        if (!u.flags.includes("activated")) u.flags.push("activated");
+      const jointNow = draft.jointActivation;
+      const isIndependentCarryOn = Boolean(
+        jointNow && jointNow.endPolicy === "independent_carry_on"
+      );
+
+      if (isIndependentCarryOn && jointNow) {
+        const curU = draft.units[act.unitId];
+        if (curU) {
+          curU.flags = curU.flags.filter(
+            (f) =>
+              f !== "deferred" &&
+              f !== "ammo_sacrament_guided" &&
+              f !== "ammo_sacrament_wrath" &&
+              f !== "ammo_sacrament_echo"
+          );
+          if (!curU.flags.includes("activated")) curU.flags.push("activated");
+        }
+        if (!jointNow.endedUnitIds.includes(act.unitId)) {
+          jointNow.endedUnitIds = [...jointNow.endedUnitIds, act.unitId];
+        }
+        const partnerId = act.fireteamPartnerId ?? null;
+        const partnerU = partnerId ? draft.units[partnerId] : undefined;
+        const partnerCanCarryOn = Boolean(
+          partnerId &&
+            partnerU &&
+            !isUnitNonBlocking(partnerU, ruleset.statusFlags) &&
+            !partnerU.flags.includes("activated") &&
+            !jointNow.endedUnitIds.includes(partnerId) &&
+            act.fireteamPartnerSnapshot
+        );
+        if (partnerCanCarryOn && act.fireteamPartnerSnapshot) {
+          draft.activeActivation = {
+            ...structuredClone(act.fireteamPartnerSnapshot),
+            fireteamPartnerId: null,
+            fireteamPartnerSnapshot: null,
+            jointHitTargetIds: [...(act.jointHitTargetIds ?? [])],
+            refereeOverride: act.refereeOverride,
+            activeDragMode: "idle",
+          };
+        } else {
+          draft.activeActivation = null;
+          draft.jointActivation = null;
+        }
+      } else {
+        for (const id of [
+          act.unitId,
+          ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : []),
+        ]) {
+          const u = draft.units[id];
+          if (!u) continue;
+          u.flags = u.flags.filter(
+            (f) =>
+              f !== "deferred" &&
+              f !== "ammo_sacrament_guided" &&
+              f !== "ammo_sacrament_wrath" &&
+              f !== "ammo_sacrament_echo"
+          );
+          if (!u.flags.includes("activated")) u.flags.push("activated");
+        }
+        draft.activeActivation = null;
+        draft.jointActivation = null;
       }
-      draft.activeActivation = null;
-      if (draft.scenarioState?.sideFirstActivationTaken) {
-        draft.scenarioState.sideFirstActivationTaken[fin.attackerSide] = true;
-      }
-      if (!draft.matchConfig?.provingGround && draft.scenarioState) {
-        const opp = oppositeSide(fin.attackerSide);
-        const oppHasReady = draft.rosters[opp].profiles.some((p) => {
-          const u = draft.units[p.id];
-          return u && !isUnitNonBlocking(u, ruleset.statusFlags) && !u.flags.includes("activated");
-        });
-        const ownHasReady = draft.rosters[fin.attackerSide].profiles.some((p) => {
-          const u = draft.units[p.id];
-          return u && !isUnitNonBlocking(u, ruleset.statusFlags) && !u.flags.includes("activated");
-        });
-        draft.activeSide = oppHasReady
-          ? opp
-          : ownHasReady
-          ? fin.attackerSide
-          : draft.activeSide;
+
+      if (!draft.activeActivation) {
+        if (draft.scenarioState?.sideFirstActivationTaken) {
+          draft.scenarioState.sideFirstActivationTaken[fin.attackerSide] = true;
+        }
+        if (!draft.matchConfig?.provingGround && draft.scenarioState) {
+          const opp = oppositeSide(fin.attackerSide);
+          const oppHasReady = draft.rosters[opp].profiles.some((p) => {
+            const u = draft.units[p.id];
+            return u && !isUnitNonBlocking(u, ruleset.statusFlags) && !u.flags.includes("activated");
+          });
+          const ownHasReady = draft.rosters[fin.attackerSide].profiles.some((p) => {
+            const u = draft.units[p.id];
+            return u && !isUnitNonBlocking(u, ruleset.statusFlags) && !u.flags.includes("activated");
+          });
+          draft.activeSide = oppHasReady
+            ? opp
+            : ownHasReady
+            ? fin.attackerSide
+            : draft.activeSide;
+        }
       }
     }
   }
@@ -4497,6 +4582,7 @@ export function resolveMultiStepCombatLedgeFall(input: {
       if (!vu.flags.includes("activated")) vu.flags.push("activated");
     }
     draft.activeActivation = null;
+    draft.jointActivation = null;
   };
 
   let stepToast = "";

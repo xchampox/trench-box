@@ -1401,23 +1401,35 @@ export function resolveEffectiveUnitKeywords(
     out.add("MERCENARY");
   }
 
-  // Trench Companion `Fierce Loyalty` (Rulebook p. 74): inherits parent Warband Faction Keyword
+  // Trench Companion `Fierce Loyalty` (Rulebook p. 74): inherits owner's / parent Warband's Faction Keyword
   const companionBaseId = resolveBaseArchetypeModelId(catalog, profile);
-  if (companionBaseId === "md_trenchcompanion" && factionId) {
-    if (factionInheritsFrom(catalog, factionId, "fc_newantioch")) {
-      out.add("NEW ANTIOCH");
-    } else if (factionInheritsFrom(catalog, factionId, "fc_trenchpilgrim")) {
-      out.add("PILGRIM");
-    } else if (factionInheritsFrom(catalog, factionId, "fc_ironsultanate")) {
-      out.add("SULTANATE");
-    } else if (factionInheritsFrom(catalog, factionId, "fc_hereticlegion")) {
-      out.add("HERETIC");
-    } else if (factionInheritsFrom(catalog, factionId, "fc_cultoftheblackgrail")) {
-      out.add("BLACK GRAIL");
-    } else if (
-      factionInheritsFrom(catalog, factionId, "fc_courtofthesevenheadedserpent")
-    ) {
-      out.add("THE COURT");
+  if (companionBaseId === "md_trenchcompanion") {
+    let resolvedCompFid = factionId;
+    if (!resolvedCompFid && state) {
+      const ownerId =
+        state.units[profile.id]?.fireteamPartnerId ?? profile.fireteamPartnerId;
+      const ownerProf = ownerId
+        ? state.rosters[profile.side].profiles.find((p) => p.id === ownerId)
+        : undefined;
+      resolvedCompFid =
+        ownerProf?.factionId ?? state.rosters[profile.side].faction ?? null;
+    }
+    if (resolvedCompFid) {
+      if (factionInheritsFrom(catalog, resolvedCompFid, "fc_newantioch")) {
+        out.add("NEW ANTIOCH");
+      } else if (factionInheritsFrom(catalog, resolvedCompFid, "fc_trenchpilgrim")) {
+        out.add("PILGRIM");
+      } else if (factionInheritsFrom(catalog, resolvedCompFid, "fc_ironsultanate")) {
+        out.add("SULTANATE");
+      } else if (factionInheritsFrom(catalog, resolvedCompFid, "fc_hereticlegion")) {
+        out.add("HERETIC");
+      } else if (factionInheritsFrom(catalog, resolvedCompFid, "fc_cultoftheblackgrail")) {
+        out.add("BLACK GRAIL");
+      } else if (
+        factionInheritsFrom(catalog, resolvedCompFid, "fc_courtofthesevenheadedserpent")
+      ) {
+        out.add("THE COURT");
+      }
     }
   }
 
@@ -5503,44 +5515,82 @@ export function validateWarbandRoster(input: {
     }
   }
 
-  // New Antioch & Variant Fireteam pairing caps:
+  // New Antioch & Variant Fireteam pairing caps + bonus Fireteams (Sworn Brethren, Loyal Beast, Plutocracy):
   // - Base NA & standard variants: max 2 Fireteams (4 models)
   // - Free State of Prussia (`Expert Fireteams`, Prussia p. 11): max 3 Fireteams (6 models)
   // - Red Brigade (`Loyal Hound`, Red Brigade p. 8): 2 base Fireteams + up to 2 dog-handler Loyal Hound Fireteams (max 8 models)
-  if (
-    factionInheritsFrom(catalog, factionId, "fc_newantioch") &&
-    fireteamCount > 0
-  ) {
-    let maxFireteams = 2;
-    let label = "New Antioch Warband";
-    if (factionId === "fc_newantioch_fv_freestateofprussia") {
-      maxFireteams = 3;
-      label = "Free State of Prussia Warband (Expert Fireteams)";
-    } else if (factionId === "fc_newantioch_fv_theredbrigade") {
-      const loyalHoundDogs = profiles.filter(
-        (p) =>
-          resolveBaseArchetypeModelId(catalog, p) === "md_trenchdogsoftheredbrigade" &&
-          isUnitUpgradePurchased(p, "ab_loyalhound", catalog)
-      ).length;
-      const loyalHoundHandlers = profiles.filter(
-        (p) =>
-          resolveBaseArchetypeModelId(catalog, p) !== "md_trenchdogsoftheredbrigade" &&
-          isUnitUpgradePurchased(p, "ab_loyalhound", catalog)
-      ).length;
-      const extraDogFireteams = Math.min(2, loyalHoundDogs, loyalHoundHandlers);
-      maxFireteams = 2 + extraDogFireteams;
-      label = "Red Brigade Warband";
+  // - Plus bonus Fireteams from Mamluk Faris (`Sworn Brethren`), Trench Companion (`Loyal Beast`), and Bank of Mammon (`Plutocracy`)
+  if (fireteamCount > 0) {
+    const swornBrethrenBonus = profiles.filter(
+      (p) => resolveBaseArchetypeModelId(catalog, p) === "md_mamlukfaris"
+    ).length;
+    const loyalBeastBonus = profiles.filter(
+      (p) =>
+        resolveBaseArchetypeModelId(catalog, p) === "md_trenchcompanion" &&
+        (isUnitUpgradePurchased(p, "ab_loyalbeast", catalog) ||
+          p.fireteamKind === "loyal_beast")
+    ).length;
+    const plutocracyBonus = profiles.filter((p) =>
+      (p.loadout?.advancements ?? []).some(
+        (a) =>
+          a.id.trim().toLowerCase() === "sk_plutocracy" ||
+          a.name.trim().toLowerCase() === "plutocracy"
+      ) ||
+      (p.abilities ?? []).some((a) => a.trim().toLowerCase() === "sk_plutocracy")
+    ).length;
+
+    if (factionInheritsFrom(catalog, factionId, "fc_newantioch")) {
+      let maxFireteams = 2;
+      let label = "New Antioch Warband";
+      if (factionId === "fc_newantioch_fv_freestateofprussia") {
+        maxFireteams = 3;
+        label = "Free State of Prussia Warband (Expert Fireteams)";
+      } else if (factionId === "fc_newantioch_fv_theredbrigade") {
+        const loyalHoundDogs = profiles.filter(
+          (p) =>
+            resolveBaseArchetypeModelId(catalog, p) === "md_trenchdogsoftheredbrigade" &&
+            (isUnitUpgradePurchased(p, "ab_loyalhound", catalog) ||
+              p.fireteamKind === "loyal_hound")
+        ).length;
+        const loyalHoundHandlers = profiles.filter(
+          (p) =>
+            resolveBaseArchetypeModelId(catalog, p) !== "md_trenchdogsoftheredbrigade" &&
+            (isUnitUpgradePurchased(p, "ab_loyalhound", catalog) ||
+              p.fireteamKind === "loyal_hound")
+        ).length;
+        const extraDogFireteams = Math.min(2, loyalHoundDogs, loyalHoundHandlers);
+        maxFireteams = 2 + extraDogFireteams;
+        label = "Red Brigade Warband";
+      }
+      maxFireteams += swornBrethrenBonus + loyalBeastBonus + plutocracyBonus;
+      const maxFireteamModels = maxFireteams * 2;
+      if (fireteamCount > maxFireteamModels) {
+        rosterViolations.push(
+          `${label} exceeds max ${maxFireteams} Fireteams / ${maxFireteamModels} FIRETEAM models (has ${fireteamCount}).`
+        );
+      }
+      if (fireteamCount % 2 !== 0) {
+        rosterViolations.push(
+          `${label} FIRETEAM models must be paired in teams of 2 (has ${fireteamCount}).`
+        );
+      }
     }
-    const maxFireteamModels = maxFireteams * 2;
-    if (fireteamCount > maxFireteamModels) {
-      rosterViolations.push(
-        `${label} exceeds max ${maxFireteams} Fireteams / ${maxFireteamModels} FIRETEAM models (has ${fireteamCount}).`
-      );
-    }
-    if (fireteamCount % 2 !== 0) {
-      rosterViolations.push(
-        `${label} FIRETEAM models must be paired in teams of 2 (has ${fireteamCount}).`
-      );
+
+    // Universal Disjoint Pair Invariant (Rulebook p. 25): no model may belong to > 1 Fireteam
+    const seenFtUnit = new Set<string>();
+    for (const p of profiles) {
+      if (!p.fireteamPartnerId) continue;
+      if (p.fireteamPartnerId === p.id) {
+        rosterViolations.push(`[${p.code}] cannot form a Fireteam with itself.`);
+        continue;
+      }
+      const mate = profiles.find((o) => o.id === p.fireteamPartnerId);
+      if (mate && mate.fireteamPartnerId && mate.fireteamPartnerId !== p.id) {
+        rosterViolations.push(
+          `[${mate.code}] cannot be in more than 1 Fireteam (Rulebook p. 25).`
+        );
+      }
+      seenFtUnit.add(p.id);
     }
   }
 

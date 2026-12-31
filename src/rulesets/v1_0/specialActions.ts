@@ -28,6 +28,7 @@ import {
   resolveDefenderArmourSplit,
   unitHasStandfastArmour,
 } from "./combatRules";
+import { isActiveJointActivationNonRisky } from "./fireteamRules";
 import {
   checkHideOrFadeTerrainEligibility,
   checkSharkToothBloodFrenzyEligibility,
@@ -2514,10 +2515,10 @@ export function previewUnitSpecialActionRoll(input: {
     Math.round(manualActionDiceMod);
 
   const autoPassByCharm = Boolean(act?.charmOfAcediaPending);
-  const suppressRiskyEnd = unitHasSupremePontiffsCrucifix(
-    profile,
-    ruleset.catalog
-  );
+  const nonRiskyByPlutocracy = isActiveJointActivationNonRisky(state, unitId);
+  const suppressRiskyEnd =
+    unitHasSupremePontiffsCrucifix(profile, ruleset.catalog) ||
+    nonRiskyByPlutocracy;
 
   const actOdds = computeActionOdds({
     rulesetDice: ruleset.dice,
@@ -2596,7 +2597,7 @@ export function previewUnitSpecialActionRoll(input: {
   return {
     effectiveDiceMod,
     requiresRoll: true,
-    isRisky: option.isRisky,
+    isRisky: option.isRisky && !nonRiskyByPlutocracy,
     autoPassByCharm,
     hitProb: actOdds.hitProb,
     critProb: actOdds.critProb,

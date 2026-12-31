@@ -74,6 +74,7 @@ import {
   unitHasGures,
   unitHasIronWallSapperCorpsClimbBonus,
 } from "./factions/ironSultanatePassives";
+import { isActiveJointActivationNonRisky } from "./fireteamRules";
 import {
   evaluateNewAntiochEnvironmentalInjuryModifiers,
   unitHasEireBerserker,
@@ -845,7 +846,9 @@ function applyNewAntiochStuntPostGuards(
   profile: UnitProfile,
   catalog: RulesetCatalog,
   uState?: MatchState["units"][string],
-  infectionSpentForAction = 0
+  infectionSpentForAction = 0,
+  state?: MatchState,
+  unitId?: string
 ): ResolvedStuntOutcome {
   let result = outcome;
   if (infectionSpentForAction > 0) {
@@ -913,22 +916,32 @@ function applyNewAntiochStuntPostGuards(
       ],
     };
   }
-  // Papal States `Supreme Pontiff's Crucifix`: failed Risky Success Rolls do not end Activation
-  // (still ends if the model was knocked Down or taken OoA by a Fall / Hazard)
+  // Papal States `Supreme Pontiff's Crucifix` & Bank of Mammon `Plutocracy` (joint activation only):
+  // failed Risky Success Rolls do not end Activation (still ends if the model was knocked Down or OoA)
   if (
     result.endsActivation &&
     !result.addFlags.includes("down") &&
-    !result.addFlags.includes("ooa") &&
-    unitHasSupremePontiffsCrucifix(profile, catalog)
+    !result.addFlags.includes("ooa")
   ) {
-    result = {
-      ...result,
-      endsActivation: false,
-      notes: [
-        ...result.notes,
-        "Supreme Pontiff's Crucifix: failed Risky roll does not end Activation",
-      ],
-    };
+    if (state && unitId && isActiveJointActivationNonRisky(state, unitId)) {
+      result = {
+        ...result,
+        endsActivation: false,
+        notes: [
+          ...result.notes,
+          "Plutocracy (Joint Activation): Risky roll treated as normal Success Roll",
+        ],
+      };
+    } else if (unitHasSupremePontiffsCrucifix(profile, catalog)) {
+      result = {
+        ...result,
+        endsActivation: false,
+        notes: [
+          ...result.notes,
+          "Supreme Pontiff's Crucifix: failed Risky roll does not end Activation",
+        ],
+      };
+    }
   }
   const diceBits: string[] = [];
   if (result.actionRoll && result.actionRoll.allDice.length > 0) {
@@ -993,7 +1006,9 @@ export function executeV1SheerClimb(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 
@@ -1045,7 +1060,9 @@ export function executeV1GapJump(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 
@@ -1100,7 +1117,9 @@ export function executeV1FallingInjury(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 
@@ -1169,7 +1188,9 @@ export function executeV1DivingCharge(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 
@@ -1243,7 +1264,9 @@ export function executeV1LedgeKnockdown(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 
@@ -1313,7 +1336,9 @@ export function executeV1DangerousTerrain(
     found.profile,
     ruleset.catalog,
     found.state,
-    mods.actualInfectionSpent
+    mods.actualInfectionSpent,
+    state,
+    unitId
   );
 }
 

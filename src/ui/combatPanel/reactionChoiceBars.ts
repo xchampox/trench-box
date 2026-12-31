@@ -714,6 +714,11 @@ export function renderPendingPreInjuryDrawer(
                   : ""
               }
               ${
+                def.concentratedAttackActive
+                  ? `<span class="mini-chip active cbt-concentrated-chip" title="Concentrated Attack: Fireteam partner already hit this standing target this joint Activation — Bloodbath costs ${def.bloodbathCost} Blood/Infection (min 2)">🎯 Concentrated Attack (${def.bloodbathCost}🩸 Bloodbath)</span>`
+                  : ""
+              }
+              ${
                 pool.bloodbathAvailable
                   ? `<button type="button" class="mini-chip bloodbath-chip ${
                       useBb ? "active" : ""

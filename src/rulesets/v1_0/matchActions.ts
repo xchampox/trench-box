@@ -132,6 +132,10 @@ import {
   type PerTargetInjuryModifiers,
   type UnitCombatStateDelta,
 } from "./combatRules";
+import {
+  isActiveJointActivationNonRisky,
+  validateJointActivationPair,
+} from "./fireteamRules";
 import { formatDiceRollBreakdown, formatToastActionOutcome } from "./diceToastFormat";
 import { v1_0Ruleset } from "./index";
 import {
@@ -370,9 +374,22 @@ export type MatchActionPacket =
   | { type: "choose_morale_order"; side: Side; firstSide: Side }
   | { type: "resolve_morale_check"; side: Side; targetSide: Side; mode: "roll" | "sound_retreat" | "great_banner_pass" | "great_banner_flee" }
   | { type: "score_turn_objectives"; side: Side }
-  | { type: "start_activation"; side: Side; unitId: string; fireteamPartnerId?: string | null }
+  | {
+      type: "start_activation";
+      side: Side;
+      unitId: string;
+      fireteamPartnerId?: string | null;
+      jointPartnerUnitId?: string | null;
+    }
+  | {
+      type: "join_partner_activation";
+      side: Side;
+      unitId: string;
+      partnerUnitId: string;
+    }
   | { type: "stand_up_decision"; side: Side; unitId: string; decision: "stood_half" | "stood_free" | "stay_down" }
   | { type: "switch_fireteam_member"; side: Side; fromUnitId: string; toUnitId: string }
+  | { type: "switch_joint_active_unit"; side: Side; unitId: string }
   | { type: "arm_taedium_operandi"; side: Side; unitId: string }
   | { type: "break_vessel"; side: Side; unitId: string }
   | { type: "defer_activation"; side: Side; unitId: string; sinDeductions?: { unitId: string; amount: number }[] }
@@ -579,7 +596,7 @@ export type MatchActionPacket =
       reactionId?: string;
     }
   | { type: "referee_reset_activation"; side: Side; unitId: string }
-  | { type: "end_activation"; side: Side; unitId: string }
+  | { type: "end_activation"; side: Side; unitId: string; endBoth?: boolean }
   | { type: "end_turn"; side: Side };
 
 export type ApplyMatchActionResult =
@@ -791,24 +808,127 @@ function applyEndOfActivationCourtTicksToDraft(
   return { pervQueue, appliedCount, sources };
 }
 
-function finishActiveActivation(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, actorSide: Side): void {
+function captureUnitResetSnapshot(u: MatchState["units"][string]): {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  markers: Record<string, number>;
+  flags: string[];
+} {
+  return {
+    x: roundCoord(u.x),
+    y: roundCoord(u.y),
+    z: roundCoord(u.z),
+    rot: roundCoord(normalizeDegrees(u.rot)),
+    markers: { ...u.markers },
+    flags: [...u.flags],
+  };
+}
+
+/**
+ * RAW v1.1 non-BG3 cross-partner movement closure:
+ * switching active focus to Partner B to inspect ranges/LoS does NOT lock Partner A's
+ * unclosed movement, but as soon as Partner B commits any move, stunt, attack, spell,
+ * or `★ Action`, close any in-progress Move/Dash ACTION on Partner A's saved snapshot.
+ */
+function closePartnerInProgressMovementOnDraft(draft: MatchState): void {
+  const snap = draft.activeActivation?.fireteamPartnerSnapshot;
+  if (!snap) return;
+  if (snap.movementSlot !== null && snap.moveUsedInches > 1e-4) {
+    snap.moveActionClosed = true;
+  }
+  if (snap.dashAttempted && snap.dashPassed) {
+    snap.dashActionClosed = true;
+  }
+}
+
+function finishActiveActivation(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  actorSide: Side,
+  opts?: { endingUnitId?: string; forceEndBoth?: boolean }
+): void {
   const act = draft.activeActivation;
+  const joint = draft.jointActivation;
+  const hooks = descriptor.buildLifecycleHooks();
+
   if (act) {
-    // Micro-Guardrail #2: flush any still-armed Volatile Reaction ACTION blood
-    // BEFORE ending Activation / running End-of-Activation Injury Roll!
-    flushAllArmedVolatileReactionBlood(draft, ruleset, act.unitId);
-    applyEndOfActivationCourtTicksToDraft(draft, ruleset, act.unitId, false);
-    const endedUnitIds = [act.unitId, ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : [])];
-    for (const id of endedUnitIds) {
-      const u = draft.units[id];
-      if (!u) continue;
-      u.flags = stripAmmoSacramentFlags(u.flags.filter((f) => f !== "deferred"));
-      if (!u.flags.includes("activated")) u.flags.push("activated");
-    }
-    draft.activeActivation = null;
-    const hooks = descriptor.buildLifecycleHooks();
-    for (const id of endedUnitIds) {
-      hooks.onActivationEnded?.({ draft, ruleset, unitId: id });
+    const endingUnitId = opts?.endingUnitId ?? act.unitId;
+    const isIndependentCarryOn =
+      !opts?.forceEndBoth &&
+      Boolean(joint && joint.endPolicy === "independent_carry_on");
+
+    if (isIndependentCarryOn && joint) {
+      flushAllArmedVolatileReactionBlood(draft, ruleset, endingUnitId);
+      applyEndOfActivationCourtTicksToDraft(draft, ruleset, endingUnitId, false);
+      const uEnd = draft.units[endingUnitId];
+      if (uEnd) {
+        uEnd.flags = stripAmmoSacramentFlags(uEnd.flags.filter((f) => f !== "deferred"));
+        if (!uEnd.flags.includes("activated")) uEnd.flags.push("activated");
+      }
+      if (!joint.endedUnitIds.includes(endingUnitId)) {
+        joint.endedUnitIds = [...joint.endedUnitIds, endingUnitId];
+      }
+      hooks.onActivationEnded?.({ draft, ruleset, unitId: endingUnitId });
+
+      const otherId =
+        act.unitId === endingUnitId ? act.fireteamPartnerId ?? null : act.unitId;
+      const otherU = otherId ? draft.units[otherId] : undefined;
+      const otherCanCarryOn = Boolean(
+        otherId &&
+          otherU &&
+          !isUnitNonBlocking(otherU, ruleset.statusFlags) &&
+          !otherU.flags.includes("activated") &&
+          !joint.endedUnitIds.includes(otherId)
+      );
+      if (otherCanCarryOn && otherId) {
+        if (act.unitId === endingUnitId && act.fireteamPartnerSnapshot) {
+          draft.activeActivation = {
+            ...structuredClone(act.fireteamPartnerSnapshot),
+            fireteamPartnerId: null,
+            fireteamPartnerSnapshot: null,
+            jointHitTargetIds: [...(act.jointHitTargetIds ?? [])],
+            refereeOverride: act.refereeOverride,
+            activeDragMode: "idle",
+          };
+        } else {
+          act.fireteamPartnerId = null;
+          act.fireteamPartnerSnapshot = null;
+        }
+        return;
+      }
+
+      // Both partners have ended
+      draft.activeActivation = null;
+      draft.jointActivation = null;
+    } else {
+      // Shared (or solo / forceEndBoth): end all un-ended units in this activation
+      const alreadyEnded = new Set<string>(joint?.endedUnitIds ?? []);
+      const endedUnitIds: string[] = [];
+      const candidates = [
+        act.unitId,
+        ...(act.fireteamPartnerId ? [act.fireteamPartnerId] : []),
+        ...(joint ? joint.unitIds : []),
+      ];
+      for (const id of candidates) {
+        if (!id || alreadyEnded.has(id) || endedUnitIds.includes(id)) continue;
+        endedUnitIds.push(id);
+      }
+      for (const id of endedUnitIds) {
+        flushAllArmedVolatileReactionBlood(draft, ruleset, id);
+        applyEndOfActivationCourtTicksToDraft(draft, ruleset, id, false);
+        const u = draft.units[id];
+        if (!u) continue;
+        u.flags = stripAmmoSacramentFlags(u.flags.filter((f) => f !== "deferred"));
+        if (!u.flags.includes("activated")) u.flags.push("activated");
+      }
+      draft.activeActivation = null;
+      draft.jointActivation = null;
+      for (const id of endedUnitIds) {
+        hooks.onActivationEnded?.({ draft, ruleset, unitId: id });
+      }
     }
   }
   if (draft.scenarioState?.sideFirstActivationTaken) draft.scenarioState.sideFirstActivationTaken[actorSide] = true;
@@ -904,12 +1024,14 @@ function buildFireteamSnapshot(act: ActiveActivationState): FireteamMemberEconom
     unitId: act.unitId, beganActivationDown: act.beganActivationDown, downDecision: act.downDecision,
     stoodUpFromDown: act.stoodUpFromDown, movementSlot: act.movementSlot,
     moveAllowanceInches: act.moveAllowanceInches, moveUsedInches: act.moveUsedInches,
+    ...(act.moveActionClosed ? { moveActionClosed: true } : {}),
     moveStartPose: act.moveStartPose ? { ...act.moveStartPose } : null,
     ...(act.declaredChargeTargetId !== undefined ? { declaredChargeTargetId: act.declaredChargeTargetId } : {}),
     ...(act.chargeSucceeded !== undefined ? { chargeSucceeded: act.chargeSucceeded } : {}),
     chargeTargetIds: [...act.chargeTargetIds], chargeBonusRoll: act.chargeBonusRoll,
     dashAttempted: act.dashAttempted, dashPassed: act.dashPassed, dashFailedEndPending: act.dashFailedEndPending,
     dashAllowanceInches: act.dashAllowanceInches, dashUsedInches: act.dashUsedInches,
+    ...(act.dashActionClosed ? { dashActionClosed: true } : {}),
     dashStartPose: act.dashStartPose ? { ...act.dashStartPose } : null, activeDragMode: "idle",
     shootUsed: act.shootUsed, shootWasAssault: act.shootWasAssault, shootWasHeavy: act.shootWasHeavy,
     fightUsed: act.fightUsed, ...(act.fightWeaponsUsed ? { fightWeaponsUsed: [...act.fightWeaponsUsed] } : {}),
@@ -923,6 +1045,12 @@ function buildFireteamSnapshot(act: ActiveActivationState): FireteamMemberEconom
 
 function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, unitId: string): boolean {
   const act = draft.activeActivation;
+  const triggerList =
+    act && act.unitId === unitId
+      ? act.appliedTriggers
+      : act && act.fireteamPartnerId === unitId && act.fireteamPartnerSnapshot
+      ? act.fireteamPartnerSnapshot.appliedTriggers
+      : null;
   for (const h of evaluateStartOfActivationHooks(draft, ruleset, unitId)) {
     if (h.applied) continue;
     if (h.kind === "apply_marker" && h.markerDelta) {
@@ -932,17 +1060,17 @@ function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetCo
       const nextMarkerVal =
         draft.units[h.markerDelta.unitId]?.markers[h.markerDelta.markerId] ?? 0;
       if (h.markerDelta.alsoBlessing) adjustMarker(draft, ruleset, h.markerDelta.unitId, "blessing", h.markerDelta.alsoBlessing);
-      if (act && act.unitId === unitId) {
-        if (!act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+      if (triggerList) {
+        if (!triggerList.includes(h.key)) triggerList.push(h.key);
         if (h.key === "infection_tick") {
           const transTag = `infection_tick_transition:${prevMarkerVal}->${nextMarkerVal}`;
-          if (!act.appliedTriggers.some((t) => t.startsWith("infection_tick_transition:"))) {
-            act.appliedTriggers.push(transTag);
+          if (!triggerList.some((t) => t.startsWith("infection_tick_transition:"))) {
+            triggerList.push(transTag);
           }
         }
       }
     } else if (h.key === "banner_desert_wind_sandstorm") {
-      if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+      if (triggerList && !triggerList.includes(h.key)) triggerList.push(h.key);
     } else if (h.key === "start_dangerous_terrain" && h.dangerousTerrain) {
       const res = executeV1DangerousTerrain(draft, ruleset, unitId, h.dangerousTerrain, "activation_start", {
         rng: nextDeterministicMatchRng(draft, `start_danger_${unitId}`),
@@ -950,10 +1078,10 @@ function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetCo
       if (res) {
         applySingleUnitDelta(draft, ruleset, { unitId, markerDeltas: res.markerDeltas, addFlags: res.addFlags, removeFlags: res.removeFlags });
         if (res.rollLogEntries.length > 0) draft.rollLog = [...res.rollLogEntries, ...draft.rollLog].slice(0, 30);
-        if (act && act.unitId === unitId && !act.appliedTriggers.includes(h.key)) act.appliedTriggers.push(h.key);
+        if (triggerList && !triggerList.includes(h.key)) triggerList.push(h.key);
         if (res.endsActivation) {
           const p = findProfile(draft, unitId);
-          if (p) finishActiveActivation(draft, ruleset, descriptor, p.side);
+          if (p) finishActiveActivation(draft, ruleset, descriptor, p.side, { endingUnitId: unitId });
           return true;
         }
       }
@@ -1104,8 +1232,9 @@ function commitCombatPlanWithInterrupts(input: {
   const act = draft.activeActivation;
   let shouldEndActivation = false;
   if (act && act.unitId === attackerId) {
+    closePartnerInProgressMovementOnDraft(draft);
     if (
-      act.fireteamPartnerId &&
+      (act.fireteamPartnerId || draft.jointActivation) &&
       plan.actionRoll &&
       (plan.actionRoll.outcome === "SUCCESS" || plan.actionRoll.outcome === "CRITICAL" || plan.actionRoll.outcome === "AUTO_SUCCESS")
     ) {
@@ -1115,6 +1244,18 @@ function commitCombatPlanWithInterrupts(input: {
         if (!joint.includes(k)) joint.push(k);
       }
       act.jointHitTargetIds = joint;
+      if (
+        draft.jointActivation &&
+        draft.jointActivation.unitIds.includes(attackerId)
+      ) {
+        const prevHits =
+          draft.jointActivation.hitsInflictedByUnitId[attackerId] ?? [];
+        const nextHits = [...prevHits];
+        for (const t of plan.combatLogEntry.targets) {
+          if (!nextHits.includes(t.unitId)) nextHits.push(t.unitId);
+        }
+        draft.jointActivation.hitsInflictedByUnitId[attackerId] = nextHits;
+      }
     }
 
     if (action.actionMode === "shoot") {
@@ -1206,9 +1347,10 @@ function commitCombatPlanWithInterrupts(input: {
       const attackerU = draft.units[attackerId];
       if (
         plan.endsAttackerActivationReason === "RISKY Success Roll failed" &&
-        unitHasSupremePontiffsCrucifix(attackerProf, ruleset.catalog)
+        (unitHasSupremePontiffsCrucifix(attackerProf, ruleset.catalog) ||
+          isActiveJointActivationNonRisky(draft, attackerId))
       ) {
-        // Supreme Pontiff's Crucifix (Papal States p. 16): failed Risky rolls do not end Activation
+        // Supreme Pontiff's Crucifix (Papal States p. 16) or Plutocracy joint activation: failed Risky rolls do not end Activation
       } else if (
         plan.endsAttackerActivationReason === "RISKY Success Roll failed" &&
         input.useUnholyTrinketOnFail &&
@@ -1239,6 +1381,7 @@ function commitCombatPlanWithInterrupts(input: {
   if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
     draft.pendingReaction = null;
     draft.activeActivation = null;
+    draft.jointActivation = null;
     return;
   }
   if (queuedReactions.length > 0) enqueueOrActivateReaction(draft, queuedReactions, shouldEndActivation ? { actorSide: attackerProf.side } : null);
@@ -2102,29 +2245,43 @@ export function applyMatchAction(
       }
 
       const startingDown = u.flags.includes("down");
+      const requestedPartnerId =
+        cleanPacket.jointPartnerUnitId ?? cleanPacket.fireteamPartnerId ?? null;
       let validPartnerId: string | null = null;
       let partnerSnap: FireteamMemberEconomySnapshot | null = null;
-      if (cleanPacket.fireteamPartnerId && cleanPacket.fireteamPartnerId !== p.id && p.keywords.includes("FIRETEAM")) {
-        const pp = findProfile(draft, cleanPacket.fireteamPartnerId);
-        const pu = draft.units[cleanPacket.fireteamPartnerId];
-        if (pp && pu && pp.side === p.side && pp.keywords.includes("FIRETEAM") && !isUnitNonBlocking(pu, ruleset.statusFlags) && !pu.flags.includes("activated") && !isUnitLockedByMorpheanMind(draft, ruleset, pp.id).locked) {
-          validPartnerId = pp.id;
-          const pDown = pu.flags.includes("down");
-          const pBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, pp.id)
-            ? "banner_desert_wind_sandstorm"
-            : "banner_desert_wind_clear";
-          partnerSnap = {
-            unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
-            movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
-            moveActionClosed: false,
-            moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
-            chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
-            dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown, draft), dashUsedInches: 0,
-            dashActionClosed: false,
-            dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
-            fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: [pBannerTag],
-          };
+      let jointSpec: ReturnType<typeof validateJointActivationPair> | null = null;
+      if (requestedPartnerId) {
+        jointSpec = validateJointActivationPair(draft, ruleset, p.id, requestedPartnerId);
+        if (!jointSpec.ok) {
+          return fail(jointSpec.reason);
         }
+        const pp = findProfile(draft, requestedPartnerId)!;
+        const pu = draft.units[requestedPartnerId]!;
+        validPartnerId = pp.id;
+        const pDown = pu.flags.includes("down");
+        const pBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, pp.id)
+          ? "banner_desert_wind_sandstorm"
+          : "banner_desert_wind_clear";
+        const pStartTriggers: string[] = [pBannerTag, "ft_partner_hooks_run"];
+        if (unitIsUnguidedBlessedFlockCommunicantAtPosition(draft, ruleset, pp.id)) {
+          pStartTriggers.push("guidance_risky");
+        } else {
+          pStartTriggers.push("guidance_guided");
+        }
+        if (findOpposingWrathfulCherubFaceBearer(draft, ruleset, pp.id)) {
+          pStartTriggers.push("cherub_must_retreat");
+        }
+        partnerSnap = {
+          unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
+          movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
+          moveActionClosed: false,
+          moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
+          chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
+          dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown, draft), dashUsedInches: 0,
+          dashActionClosed: false,
+          dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
+          fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: pStartTriggers,
+        };
       }
 
       const mainBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, p.id)
@@ -2155,10 +2312,111 @@ export function applyMatchAction(
         dashUsedInches: 0, dashActionClosed: false, dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false,
         shootWasHeavy: false, fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: mainStartTriggers,
       };
-      applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
+      if (validPartnerId && jointSpec && jointSpec.ok) {
+        const pu = draft.units[validPartnerId]!;
+        draft.jointActivation = {
+          unitIds: [p.id, validPartnerId],
+          endPolicy: jointSpec.spec.endPolicy,
+          endedUnitIds: [],
+          hitsInflictedByUnitId: {
+            [p.id]: [],
+            [validPartnerId]: [],
+          },
+          ...(jointSpec.spec.nonRiskyJointRolls ? { nonRiskyJointRolls: true } : {}),
+          ruleLabel: jointSpec.spec.ruleLabel,
+          preActivationSnapshots: {
+            [p.id]: captureUnitResetSnapshot(u),
+            [validPartnerId]: captureUnitResetSnapshot(pu),
+          },
+        };
+      } else {
+        draft.jointActivation = null;
+      }
+      const mainEndedAtStart = applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, p.id);
       hooks.onActivationStarted?.({ draft, ruleset, unitId: p.id });
+      if (validPartnerId && draft.activeActivation) {
+        applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, validPartnerId);
+        hooks.onActivationStarted?.({ draft, ruleset, unitId: validPartnerId });
+      }
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
-      return succeed(`Started activation for [${p.code}].`);
+      const partnerProfForMsg = validPartnerId ? findProfile(draft, validPartnerId) : null;
+      return succeed(
+        partnerProfForMsg
+          ? `Started joint activation (${jointSpec?.ok ? jointSpec.spec.ruleLabel : "Fireteam"}) for [${p.code}] + [${partnerProfForMsg.code}]${mainEndedAtStart ? " (hazard triggered)" : ""}.`
+          : `Started activation for [${p.code}].`
+      );
+    }
+
+    case "join_partner_activation": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
+      if (draft.pendingReaction) return fail("Cannot join a partner while a reaction is pending.");
+      if (act.fireteamPartnerId || draft.jointActivation) {
+        return fail("A joint activation partner is already attached.");
+      }
+      const isUntouched =
+        act.movementSlot === null &&
+        act.moveUsedInches < 1e-4 &&
+        !act.dashAttempted &&
+        act.dashUsedInches < 1e-4 &&
+        !act.shootUsed &&
+        !act.fightUsed &&
+        act.spellsCastIds.length === 0;
+      if (!isUntouched) {
+        return fail("Can only attach a joint partner before moving or taking any ACTION.");
+      }
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      if (!p || !u) return fail("Active unit missing.");
+      const val = validateJointActivationPair(draft, ruleset, p.id, cleanPacket.partnerUnitId);
+      if (!val.ok) return fail(val.reason);
+      const pp = findProfile(draft, cleanPacket.partnerUnitId)!;
+      const pu = draft.units[cleanPacket.partnerUnitId]!;
+      const pDown = pu.flags.includes("down");
+      const pBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, pp.id)
+        ? "banner_desert_wind_sandstorm"
+        : "banner_desert_wind_clear";
+      const pStartTriggers: string[] = [pBannerTag, "ft_partner_hooks_run"];
+      if (unitIsUnguidedBlessedFlockCommunicantAtPosition(draft, ruleset, pp.id)) {
+        pStartTriggers.push("guidance_risky");
+      } else {
+        pStartTriggers.push("guidance_guided");
+      }
+      if (findOpposingWrathfulCherubFaceBearer(draft, ruleset, pp.id)) {
+        pStartTriggers.push("cherub_must_retreat");
+      }
+      act.fireteamPartnerId = pp.id;
+      act.jointHitTargetIds = [];
+      act.fireteamPartnerSnapshot = {
+        unitId: pp.id, beganActivationDown: pDown, downDecision: pDown ? "pending" : "stood_free", stoodUpFromDown: false,
+        movementSlot: null, moveAllowanceInches: computeStandardMoveAllowance(pp, false, pDown, ruleset.catalog, draft, ruleset), moveUsedInches: 0,
+        moveActionClosed: false,
+        moveStartPose: { x: roundCoord(pu.x), y: roundCoord(pu.y), rot: roundCoord(normalizeDegrees(pu.rot)) },
+        chargeTargetIds: [], chargeBonusRoll: null, dashAttempted: false, dashPassed: false, dashFailedEndPending: false,
+        dashAllowanceInches: computeDashMoveAllowance(pp, ruleset, false, draft.rosters[pp.side].faction, pDown, draft), dashUsedInches: 0,
+        dashActionClosed: false,
+        dashStartPose: null, activeDragMode: "idle", shootUsed: false, shootWasAssault: false, shootWasHeavy: false,
+        fightUsed: false, spellsCastIds: [], taediumRiskyPending: false, appliedTriggers: pStartTriggers,
+      };
+      draft.jointActivation = {
+        unitIds: [p.id, pp.id],
+        endPolicy: val.spec.endPolicy,
+        endedUnitIds: [],
+        hitsInflictedByUnitId: {
+          [p.id]: [],
+          [pp.id]: [],
+        },
+        ...(val.spec.nonRiskyJointRolls ? { nonRiskyJointRolls: true } : {}),
+        ruleLabel: val.spec.ruleLabel,
+        preActivationSnapshots: {
+          [p.id]: captureUnitResetSnapshot(u),
+          [pp.id]: captureUnitResetSnapshot(pu),
+        },
+      };
+      applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, pp.id);
+      hooks.onActivationStarted?.({ draft, ruleset, unitId: pp.id });
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(`Joined [${pp.code}] into ${val.spec.ruleLabel} with [${p.code}].`);
     }
 
     case "stand_up_decision": {
@@ -2193,22 +2451,58 @@ export function applyMatchAction(
       return succeed(`[${p.code}] Down decision: ${eff}.`);
     }
 
-    case "switch_fireteam_member": {
+    case "switch_fireteam_member":
+    case "switch_joint_active_unit": {
       const act = draft.activeActivation;
-      if (!act || act.unitId !== cleanPacket.fromUnitId || act.fireteamPartnerId !== cleanPacket.toUnitId || !act.fireteamPartnerSnapshot) {
-        return fail("Invalid Fireteam partner switch.");
+      if (draft.pendingReaction) {
+        return fail("Cannot switch joint activation partner while a reaction is pending.");
       }
-      const partnerU = draft.units[cleanPacket.toUnitId];
-      const partnerP = findProfile(draft, cleanPacket.toUnitId);
-      if (!partnerU || !partnerP || isUnitNonBlocking(partnerU, ruleset.statusFlags)) return fail("Fireteam partner unavailable.");
+      const targetPartnerId =
+        cleanPacket.type === "switch_joint_active_unit"
+          ? cleanPacket.unitId
+          : cleanPacket.toUnitId;
+      const expectedFromId =
+        cleanPacket.type === "switch_joint_active_unit"
+          ? act?.unitId
+          : cleanPacket.fromUnitId;
+      if (
+        !act ||
+        act.unitId !== expectedFromId ||
+        act.fireteamPartnerId !== targetPartnerId ||
+        !act.fireteamPartnerSnapshot
+      ) {
+        return fail("Invalid joint activation partner switch.");
+      }
+      if (draft.jointActivation?.endedUnitIds.includes(targetPartnerId)) {
+        return fail("Joint partner has already ended its activation.");
+      }
+      const partnerU = draft.units[targetPartnerId];
+      const partnerP = findProfile(draft, targetPartnerId);
+      if (
+        !partnerU ||
+        !partnerP ||
+        isUnitNonBlocking(partnerU, ruleset.statusFlags) ||
+        partnerU.flags.includes("activated")
+      ) {
+        return fail("Joint activation partner unavailable.");
+      }
+      if (
+        partnerU.flags.includes("down") &&
+        !act.fireteamPartnerSnapshot.beganActivationDown
+      ) {
+        return fail("Cannot switch to partner knocked Down during this activation.");
+      }
       const oldSnap = buildFireteamSnapshot(act);
       if (!oldSnap.appliedTriggers.includes("ft_visited")) {
         oldSnap.appliedTriggers.push("ft_visited");
       }
       draft.activeActivation = {
         ...structuredClone(act.fireteamPartnerSnapshot),
-        fireteamPartnerId: cleanPacket.fromUnitId, fireteamPartnerSnapshot: oldSnap,
-        jointHitTargetIds: [...(act.jointHitTargetIds ?? [])], refereeOverride: act.refereeOverride, activeDragMode: "idle",
+        fireteamPartnerId: act.unitId,
+        fireteamPartnerSnapshot: oldSnap,
+        jointHitTargetIds: [...(act.jointHitTargetIds ?? [])],
+        refereeOverride: act.refereeOverride,
+        activeDragMode: "idle",
       };
       if (!draft.activeActivation.appliedTriggers.includes("ft_visited")) {
         draft.activeActivation.appliedTriggers.push("ft_visited");
@@ -2217,7 +2511,7 @@ export function applyMatchAction(
         draft.activeActivation.appliedTriggers.push("ft_partner_hooks_run");
         applyStartOfActivationHooksToUnit(draft, ruleset, descriptor, partnerP.id);
       }
-      return succeed(`Switched Fireteam control to [${partnerP.code}].`);
+      return succeed(`Switched joint control to [${partnerP.code}].`);
     }
 
     case "arm_taedium_operandi": {
@@ -2225,6 +2519,7 @@ export function applyMatchAction(
       if (!act || act.unitId !== cleanPacket.unitId) return fail("Unit is not active.");
       const econ = evaluateActivationEconomy(draft, ruleset, cleanPacket.unitId);
       if (!econ?.taediumStatus.visible || !econ.taediumStatus.enabled || act.taediumRiskyPending) return fail("Taedium Operandi not eligible.");
+      closePartnerInProgressMovementOnDraft(draft);
       adjustMarker(draft, ruleset, cleanPacket.unitId, "sin", econ.taediumSinGain);
       act.taediumRiskyPending = true;
       act.appliedTriggers.push("taedium_operandi");
@@ -2238,6 +2533,7 @@ export function applyMatchAction(
       const p = findProfile(draft, cleanPacket.unitId);
       const u = draft.units[cleanPacket.unitId];
       if (!p || !u || !unitHasChthonicVessel(p, u, ruleset.catalog)) return fail("No unspent Chthonic Vessel.");
+      closePartnerInProgressMovementOnDraft(draft);
       const vKey = isFromBelowMatch(draft)
         ? nextVolatileActionInvocationKey(draft, "break_vessel")
         : null;
@@ -2261,6 +2557,7 @@ export function applyMatchAction(
       for (const d of deds) adjustMarker(draft, ruleset, d.unitId, "sin", -d.amount);
       if (!u.flags.includes("deferred")) u.flags.push("deferred");
       draft.activeActivation = null;
+      draft.jointActivation = null;
       if (!draft.matchConfig?.provingGround) {
         const opp = oppositeSide(p.side);
         if (hasUnactivatedUnitsForSide(draft, ruleset, opp)) draft.activeSide = opp;
@@ -2275,6 +2572,7 @@ export function applyMatchAction(
       const u = draft.units[act.unitId];
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !u || !econ?.dashStatus.enabled || act.dashAttempted) return fail("Dash not available.");
+      closePartnerInProgressMovementOnDraft(draft);
       const dashVKey = isFromBelowMatch(draft)
         ? nextVolatileActionInvocationKey(draft, "dash")
         : null;
@@ -2342,6 +2640,10 @@ export function applyMatchAction(
         hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Dash" });
         return succeed(`[${p.code}] passed Dash${dashFaceTag}${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`);
       }
+      if (isActiveJointActivationNonRisky(draft, p.id)) {
+        if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
+        return succeed(`[${p.code}] failed Dash${dashFaceTag}${holyDieselBloodNote} (Plutocracy joint roll: normal Success Roll, Activation continues).`);
+      }
       if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
         if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
         return succeed(`[${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote}, but Supreme Pontiff's Crucifix keeps Activation open.`);
@@ -2362,6 +2664,7 @@ export function applyMatchAction(
       const p = findProfile(draft, act.unitId);
       const econ = evaluateActivationEconomy(draft, ruleset, act.unitId);
       if (!p || !econ?.chargeStatus.enabled) return fail("Charge not available.");
+      closePartnerInProgressMovementOnDraft(draft);
 
       const candidates = evaluateChargeTargetCandidates(draft, ruleset, p.id);
       const requestedTargetId =
@@ -2674,11 +2977,15 @@ export function applyMatchAction(
       if (evalPath.climbEvents.length > 0 && !p.fly && evalPath.climbEvents[0].requiresRiskyRoll !== false) {
         const clRes = executeV1SheerClimb(draft, ruleset, p.id, evalPath.climbEvents[0], { rng: nextDeterministicMatchRng(draft, `climb_${p.id}`) });
         if (clRes && !clRes.passed) {
+          closePartnerInProgressMovementOnDraft(draft);
           if (clRes.relocateTo) {
             u.x = roundCoord(clRes.relocateTo.x);
             u.y = roundCoord(clRes.relocateTo.y);
             u.z = roundCoord(clRes.relocateTo.z);
             snapNonOverlappingSafe(draft, ruleset, p.id, prevPos);
+          }
+          if (isActiveJointActivationNonRisky(draft, p.id)) {
+            return succeed(`[${p.code}] failed Climb (Plutocracy joint roll: normal Success Roll, Activation continues).`);
           }
           if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
             return succeed(`[${p.code}] failed Risky Climb, but Supreme Pontiff's Crucifix keeps Activation open.`);
@@ -2731,6 +3038,7 @@ export function applyMatchAction(
       u.flags = stripStealthFlags(
         u.flags.filter((f) => f !== "dug_in" && f !== "fortified")
       );
+      closePartnerInProgressMovementOnDraft(draft);
       clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [p.id] });
       const spent = roundCoord(Math.max(0.01, evalPath.clampedEffectiveDist));
       if (mode === "dash") {
@@ -3127,6 +3435,7 @@ export function applyMatchAction(
       u.flags = stripStealthFlags(
         u.flags.filter((f) => f !== "dug_in" && f !== "fortified")
       );
+      closePartnerInProgressMovementOnDraft(draft);
       clearBrokenStealthFlagsOnDraft(draft, ruleset, { movedUnitIds: [p.id] });
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === p.id) {
@@ -3706,6 +4015,7 @@ export function applyMatchAction(
         if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
           draft.pendingReaction = null;
           draft.activeActivation = null;
+          draft.jointActivation = null;
           return;
         }
         if (nextQueue.length > 0) enqueueOrActivateReaction(draft, nextQueue, endSide ? { actorSide: endSide } : null);
@@ -3768,8 +4078,30 @@ export function applyMatchAction(
           });
         }
         if (fallRes) applySingleUnitDelta(draft, ruleset, { unitId: jumperId, markerDeltas: fallRes.markerDeltas, addFlags: fallRes.addFlags, removeFlags: fallRes.removeFlags });
-        if (jumperProf) finishActiveActivation(draft, ruleset, descriptor, jumperProf.side);
-        return succeed(`Failed Gap Jump landing (${sidePick}) resolved.`);
+        const jumperU = draft.units[jumperId];
+        const knockedDownOrOoa = Boolean(
+          fallRes?.addFlags.includes("down") ||
+            fallRes?.addFlags.includes("ooa") ||
+            jumperU?.flags.includes("down") ||
+            jumperU?.flags.includes("ooa")
+        );
+        const nonRiskySurvives =
+          !knockedDownOrOoa &&
+          Boolean(
+            jumperProf &&
+              (isActiveJointActivationNonRisky(draft, jumperId) ||
+                unitHasSupremePontiffsCrucifix(jumperProf, ruleset.catalog))
+          );
+        if (jumperProf && !nonRiskySurvives) {
+          finishActiveActivation(draft, ruleset, descriptor, jumperProf.side, {
+            endingUnitId: jumperId,
+          });
+        }
+        return succeed(
+          nonRiskySurvives
+            ? `Failed Gap Jump landing (${sidePick}) resolved (non-Risky — Activation continues).`
+            : `Failed Gap Jump landing (${sidePick}) resolved.`
+        );
       }
 
       if (rx.kind === "oracle_beast_cloak") {
@@ -4711,7 +5043,9 @@ export function applyMatchAction(
             targetProfile: targetP ?? null,
           });
 
+      const nonRiskyByPlutocracy = isActiveJointActivationNonRisky(draft, p.id);
       const effectiveSpecialIsRisky =
+        !nonRiskyByPlutocracy &&
         bonus.requiresRoll &&
         (bonus.isRisky ||
           isUnitSufferingBlessedFlockGuidanceRisky(draft, ruleset, p.id) ||
@@ -4727,6 +5061,8 @@ export function applyMatchAction(
           );
         }
       }
+
+      closePartnerInProgressMovementOnDraft(draft);
 
       if (
         !act.appliedTriggers.includes("first_action_charge") &&
@@ -6308,6 +6644,7 @@ export function applyMatchAction(
         if (checkImmediateTableWipe(draft, ruleset, descriptor)) {
           draft.pendingReaction = null;
           draft.activeActivation = null;
+          draft.jointActivation = null;
           return succeed(fsRes.haltedReason ?? lastStrikeSummary);
         }
 
@@ -6330,6 +6667,7 @@ export function applyMatchAction(
               retU.flags.push("activated");
             }
             draft.activeActivation = null;
+            draft.jointActivation = null;
           }
           return succeed(
             fsRes.haltedReason ??
@@ -6791,8 +7129,150 @@ export function applyMatchAction(
         return fail("Cannot reset activation for an Out of Action model.");
       }
 
-      if (draft.activeActivation?.unitId === p.id) {
+      if (
+        draft.activeActivation &&
+        (draft.activeActivation.unitId === p.id ||
+          draft.activeActivation.fireteamPartnerId === p.id ||
+          draft.jointActivation?.unitIds.includes(p.id))
+      ) {
         const prevAct = draft.activeActivation;
+        const prevJoint = draft.jointActivation;
+
+        // If resetting a joint activation, restore BOTH partners' pre-activation state (poses, markers, flags, jointActivation)
+        if (prevJoint) {
+          const [idA, idB] = prevJoint.unitIds;
+          const pA = findProfile(draft, idA);
+          const pB = findProfile(draft, idB);
+          const uA = draft.units[idA];
+          const uB = draft.units[idB];
+          if (pA && pB && uA && uB) {
+            const snapA = prevJoint.preActivationSnapshots?.[idA];
+            const snapB = prevJoint.preActivationSnapshots?.[idB];
+            if (snapA) {
+              uA.x = snapA.x;
+              uA.y = snapA.y;
+              uA.z = snapA.z;
+              uA.rot = snapA.rot;
+              uA.markers = { ...snapA.markers };
+              uA.flags = [...snapA.flags];
+            } else {
+              uA.flags = uA.flags.filter((f) => f !== "activated" && f !== "deferred");
+            }
+            if (snapB) {
+              uB.x = snapB.x;
+              uB.y = snapB.y;
+              uB.z = snapB.z;
+              uB.rot = snapB.rot;
+              uB.markers = { ...snapB.markers };
+              uB.flags = [...snapB.flags];
+            } else {
+              uB.flags = uB.flags.filter((f) => f !== "activated" && f !== "deferred");
+            }
+            const aDown = uA.flags.includes("down");
+            const bDown = uB.flags.includes("down");
+            const buildFreshTriggers = (uid: string, includePartnerHooksTag: boolean): string[] => {
+              const t: string[] = [
+                findOpposingBannerOfDesertWindBearer(draft, ruleset, uid)
+                  ? "banner_desert_wind_sandstorm"
+                  : "banner_desert_wind_clear",
+                ...(includePartnerHooksTag ? ["ft_partner_hooks_run"] : []),
+              ];
+              if (unitIsUnguidedBlessedFlockCommunicantAtPosition(draft, ruleset, uid)) {
+                t.push("guidance_risky");
+              } else {
+                t.push("guidance_guided");
+              }
+              if (findOpposingWrathfulCherubFaceBearer(draft, ruleset, uid)) {
+                t.push("cherub_must_retreat");
+              }
+              return t;
+            };
+            const partnerSnapReset: FireteamMemberEconomySnapshot = {
+              unitId: idB,
+              beganActivationDown: bDown,
+              downDecision: bDown ? "pending" : "stood_free",
+              stoodUpFromDown: false,
+              movementSlot: null,
+              moveAllowanceInches: computeStandardMoveAllowance(pB, false, bDown, ruleset.catalog, draft, ruleset),
+              moveUsedInches: 0,
+              moveActionClosed: false,
+              moveStartPose: { x: roundCoord(uB.x), y: roundCoord(uB.y), rot: roundCoord(normalizeDegrees(uB.rot)) },
+              declaredChargeTargetId: null,
+              chargeSucceeded: null,
+              chargeTargetIds: [],
+              chargeBonusRoll: null,
+              dashAttempted: false,
+              dashPassed: false,
+              dashFailedEndPending: false,
+              dashAllowanceInches: computeDashMoveAllowance(pB, ruleset, false, draft.rosters[pB.side].faction, bDown, draft),
+              dashUsedInches: 0,
+              dashActionClosed: false,
+              dashStartPose: null,
+              activeDragMode: "idle",
+              shootUsed: false,
+              shootWasAssault: false,
+              shootWasHeavy: false,
+              fightUsed: false,
+              fightWeaponsUsed: [],
+              spellsCastIds: [],
+              taediumRiskyPending: false,
+              divingChargeBonusPending: false,
+              appliedTriggers: buildFreshTriggers(idB, true),
+            };
+            draft.activeActivation = {
+              unitId: idA,
+              fireteamPartnerId: idB,
+              fireteamPartnerSnapshot: partnerSnapReset,
+              jointHitTargetIds: [],
+              beganActivationDown: aDown,
+              refereeOverride: prevAct.refereeOverride,
+              downDecision: aDown ? "pending" : "stood_free",
+              stoodUpFromDown: false,
+              movementSlot: null,
+              moveAllowanceInches: computeStandardMoveAllowance(pA, false, aDown, ruleset.catalog, draft, ruleset),
+              moveUsedInches: 0,
+              moveActionClosed: false,
+              moveStartPose: { x: roundCoord(uA.x), y: roundCoord(uA.y), rot: roundCoord(normalizeDegrees(uA.rot)) },
+              declaredChargeTargetId: null,
+              chargeSucceeded: null,
+              chargeTargetIds: [],
+              chargeBonusRoll: null,
+              dashAttempted: false,
+              dashPassed: false,
+              dashFailedEndPending: false,
+              dashAllowanceInches: computeDashMoveAllowance(pA, ruleset, false, draft.rosters[pA.side].faction, aDown, draft),
+              dashUsedInches: 0,
+              dashActionClosed: false,
+              dashStartPose: null,
+              activeDragMode: "idle",
+              shootUsed: false,
+              shootWasAssault: false,
+              shootWasHeavy: false,
+              fightUsed: false,
+              fightWeaponsUsed: [],
+              spellsCastIds: [],
+              taediumRiskyPending: false,
+              divingChargeBonusPending: false,
+              appliedTriggers: buildFreshTriggers(idA, false),
+            };
+            draft.jointActivation = {
+              ...prevJoint,
+              endedUnitIds: [],
+              hitsInflictedByUnitId: { [idA]: [], [idB]: [] },
+            };
+            if (
+              draft.pendingReaction &&
+              (draft.pendingReaction.actorUnitId === idA ||
+                draft.pendingReaction.actorUnitId === idB)
+            ) {
+              draft.pendingReaction = null;
+            }
+            return succeed(
+              `⚖ Referee reset joint activation for [${pA.code}] + [${pB.code}] (both partners restored).`
+            );
+          }
+        }
+
         const startingDown = u.flags.includes("down");
         const mainBannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, p.id)
           ? "banner_desert_wind_sandstorm"
@@ -6893,9 +7373,16 @@ export function applyMatchAction(
         enqueueOrActivateReaction(draft, endTicks.pervQueue, { actorSide: p.side });
         return succeed(`[${p.code}] ended activation (${endTicks.sources.join(" + ")} awaiting Perversion).`);
       }
-      finishActiveActivation(draft, ruleset, descriptor, p.side);
+      finishActiveActivation(draft, ruleset, descriptor, p.side, {
+        endingUnitId: p.id,
+        forceEndBoth: cleanPacket.endBoth,
+      });
       hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
-      return succeed(`Ended activation for [${p.code}].`);
+      return succeed(
+        draft.activeActivation
+          ? `[${p.code}] ended activation — [${findProfile(draft, draft.activeActivation.unitId)?.code ?? draft.activeActivation.unitId}] carries on.`
+          : `Ended activation for [${p.code}].`
+      );
     }
 
     case "end_turn": {

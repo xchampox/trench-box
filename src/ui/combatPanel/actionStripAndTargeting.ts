@@ -1013,6 +1013,11 @@ export function renderCombatActionPanel(
               : ""
           }
           ${
+            def?.concentratedAttackActive
+              ? `<span class="mini-chip active cbt-concentrated-chip" title="Concentrated Attack: Fireteam partner already hit this standing target this joint Activation — Bloodbath costs ${def.bloodbathCost} Blood/Infection (min 2)">🎯 Concentrated Attack (${def.bloodbathCost}🩸 Bloodbath)</span>`
+              : ""
+          }
+          ${
             def && def.serpentMoonMaxSin >= 2
               ? `<button type="button" class="mini-chip ${
                   (ui.toggles.serpentMoonSinSpent ?? 0) > 0 ? "active" : ""
@@ -1391,6 +1396,9 @@ export function renderCombatActionPanel(
                   ? "Mode locked for this Shoot ACTION"
                   : "Full Auto: AUTOMATIC 5, RISKY, RELOAD"
               }">🔥 Full Auto (5)${multiShotModeLocked ? " 🔒" : ""}</button>`
+            : "",
+          def?.concentratedAttackActive
+            ? `<span class="mini-chip active cbt-concentrated-chip" title="Concentrated Attack: Fireteam partner already hit this standing target this joint Activation — Bloodbath costs ${def.bloodbathCost} Blood/Infection (min 2)">🎯 Concentrated Attack (${def.bloodbathCost}🩸 Bloodbath)</span>`
             : "",
           def && def.serpentMoonMaxSin >= 2
             ? `<button type="button" class="mini-chip ${

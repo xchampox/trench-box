@@ -49,6 +49,7 @@ import {
   evaluateStartOfActivationHooks,
   extractUnitSpecialActions,
   formatDiceRollBreakdown,
+  formatFireteamShortTag,
   findOpposingBannerOfDesertWindBearer,
   findOpposingStandardOfMammonBearer,
   findOpposingWrathfulCherubFaceBearer,
@@ -62,12 +63,12 @@ import {
   isHumanGameplayDispatchLocked,
   isSideAiControlled,
   isUnitInBlessedFlockWarband,
+  listEligibleJointActivationPartners,
   LEFT_HAND_PATH_RANGE_INCHES,
   LEFT_HAND_PATH_SIN_COST,
   LEFT_HAND_PATH_SPELL_ID,
   reconcileSinDonorAllocation,
   resolveBaseArchetypeModelId,
-  resolveEffectiveUnitKeywords,
   resolveSideController,
   resolveUnitEffectiveFactionId,
   sinAllocationMapToDeductions,
@@ -1097,9 +1098,18 @@ export class ActivationBar {
       profile.id
     ).filter((h) => !h.applied && h.kind === "apply_marker" && h.markerDelta);
 
+    const matchedJointSpec = partnerId
+      ? listEligibleJointActivationPartners(state, ruleset, profile.id).find(
+          (e) => e.partnerId === partnerId
+        ) ?? null
+      : null;
+
     this.store.startUnitActivation({
       unitId: profile.id,
       fireteamPartnerId: partnerId,
+      jointEndPolicy: matchedJointSpec?.endPolicy ?? "shared",
+      jointNonRiskyRolls: Boolean(matchedJointSpec?.nonRiskyJointRolls),
+      jointRuleLabel: matchedJointSpec?.ruleLabel,
       moveAllowanceInches: moveAllowance,
       dashAllowanceInches: dashAllowance,
       isStartingDown,
@@ -1609,55 +1619,54 @@ export class ActivationBar {
     const isEngaged =
       getEngagedOpposingUnits(state, ruleset, profile.id).length > 0;
 
-    const selfEffFid = resolveUnitEffectiveFactionId(
+    const eligibleJointPartners = listEligibleJointActivationPartners(
       state,
-      ruleset.catalog,
-      profile
+      ruleset,
+      profile.id
     );
-    const selfHasFireteam = resolveEffectiveUnitKeywords(
-      state,
-      ruleset.catalog,
-      selfEffFid,
-      profile
-    ).has("FIRETEAM");
-    const requireFireteamKeyword = Boolean(state.scenarioState);
-
-    const friendlyCandidates = state.rosters[profile.side].profiles.filter(
-      (p) => {
-        if (p.id === profile.id) return false;
-        const pu = state.units[p.id];
-        if (!pu || isUnitNonBlocking(pu, ruleset.statusFlags)) return false;
-        if (pu.flags.includes("activated")) return false;
-        if (requireFireteamKeyword) {
-          if (!selfHasFireteam) return false;
-          const pFid = resolveUnitEffectiveFactionId(
-            state,
-            ruleset.catalog,
-            p
-          );
-          if (
-            !resolveEffectiveUnitKeywords(
-              state,
-              ruleset.catalog,
-              pFid,
-              p
-            ).has("FIRETEAM")
-          ) {
-            return false;
-          }
-          if (isUnitLockedByMorpheanMind(state, ruleset, p.id).locked) {
-            return false;
-          }
-        }
-        this.lhpTourPreviewPoint = null;
+    const friendlyCandidates = state.scenarioState
+      ? eligibleJointPartners
+          .map((e) => ({
+            spec: e,
+            profile: this.store.findUnitProfile(e.partnerId),
+          }))
+          .filter(
+            (x): x is { spec: (typeof eligibleJointPartners)[number]; profile: UnitProfile } =>
+              Boolean(x.profile)
+          )
+      : state.rosters[profile.side].profiles
+          .filter((p) => {
+            if (p.id === profile.id) return false;
+            const pu = state.units[p.id];
+            return Boolean(
+              pu &&
+                !isUnitNonBlocking(pu, ruleset.statusFlags) &&
+                !pu.flags.includes("activated")
+            );
+          })
+          .map((p) => {
+            const match = eligibleJointPartners.find((e) => e.partnerId === p.id);
+            return {
+              spec:
+                match ?? {
+                  partnerId: p.id,
+                  code: p.code,
+                  name: p.name,
+                  kind: "warband" as const,
+                  endPolicy: "shared" as const,
+                  nonRiskyJointRolls: false,
+                  ruleLabel: "Fireteam",
+                  badgeLabel: "🔗 FT",
+                },
+              profile: p,
+            };
+          });
+    this.lhpTourPreviewPoint = null;
     this.callbacks.onLeftHandPathResolved?.();
-    return true;
-      }
-    );
 
     if (
       this.stagedFireteamPartnerId &&
-      !friendlyCandidates.some((p) => p.id === this.stagedFireteamPartnerId)
+      !friendlyCandidates.some((c) => c.profile.id === this.stagedFireteamPartnerId)
     ) {
       this.stagedFireteamPartnerId = "";
     }
@@ -1665,14 +1674,20 @@ export class ActivationBar {
     const partnerOptsHtml = [
       `<option value="">Solo Activation</option>`,
       ...friendlyCandidates.map(
-        (p) =>
+        ({ spec, profile: p }) =>
           `<option value="${escapeHtml(p.id)}" ${
             p.id === this.stagedFireteamPartnerId ? "selected" : ""
-          }>⚡ Fireteam w/ [${escapeHtml(p.code)}] ${escapeHtml(
+          }>${escapeHtml(spec.badgeLabel)} [${escapeHtml(p.code)}] ${escapeHtml(
             p.name
           )}</option>`
       ),
     ].join("");
+    const primaryJointCandidate =
+      eligibleJointPartners.length > 0 ? eligibleJointPartners[0] : null;
+    const unitFtBadge = formatFireteamShortTag(
+      u.fireteamId ?? profile.fireteamId,
+      u.fireteamKind ?? profile.fireteamKind
+    );
 
     const otherActive = state.activeActivation
       ? this.store.findUnitProfile(state.activeActivation.unitId)
@@ -1732,9 +1747,21 @@ export class ActivationBar {
     if (isDown) {
       statusChips.push(`<span class="act-status-pill down">⬇ DOWN</span>`);
     }
-    if (this.stagedFireteamPartnerId) {
+    if (unitFtBadge) {
       statusChips.push(
-        `<span class="act-status-pill fireteam" title="Fireteam simultaneous activation: Concentrated Attack (+1 Blood on hit) unlocked!">⚡ CONCENTRATED ATTACK</span>`
+        `<span class="act-status-pill fireteam" title="Paired Fireteam">🔗 ${escapeHtml(
+          unitFtBadge
+        )}</span>`
+      );
+    }
+    if (this.stagedFireteamPartnerId) {
+      const stagedSpec = eligibleJointPartners.find(
+        (e) => e.partnerId === this.stagedFireteamPartnerId
+      );
+      statusChips.push(
+        `<span class="act-status-pill fireteam" title="Simultaneous dual-unit activation (${escapeHtml(
+          stagedSpec?.ruleLabel ?? "Fireteam"
+        )})">⚡ ${escapeHtml(stagedSpec?.ruleLabel ?? "JOINT ACTIVATION")}</span>`
       );
     }
 
@@ -1888,17 +1915,51 @@ export class ActivationBar {
                   ⚔ Attack
                 </button>
 
+                ${
+                  primaryJointCandidate && !isActivated
+                    ? `
+                      <button
+                        type="button"
+                        id="act-joint-quick-btn"
+                        class="act-btn act-primary-cta"
+                        data-joint-partner-id="${escapeHtml(
+                          primaryJointCandidate.partnerId
+                        )}"
+                        title="Start simultaneous ${escapeHtml(
+                          primaryJointCandidate.ruleLabel
+                        )} with [${escapeHtml(
+                          primaryJointCandidate.code
+                        )}] ${escapeHtml(primaryJointCandidate.name)}"
+                      >
+                        ⚡ Joint (+[${escapeHtml(primaryJointCandidate.code)}])
+                      </button>
+                    `
+                    : ""
+                }
+
                 <button
                   type="button"
                   id="act-start-btn"
-                  class="act-btn ${isActivated ? "act-secondary-cta" : "act-primary-cta"}"
+                  class="act-btn ${
+                    isActivated || primaryJointCandidate
+                      ? "act-secondary-cta"
+                      : "act-primary-cta"
+                  }"
                   title="${
                     isActivated
                       ? "Unit already marked Activated this Turn — click to re-open activation"
+                      : primaryJointCandidate
+                      ? "Start Solo activation (without joint partner)"
                       : "Begin this unit's Activation (Ctrl+Z undoable)"
                   }"
                 >
-                  ${isActivated ? "↺ Re-Activate" : "▶ Start Activation"}
+                  ${
+                    isActivated
+                      ? "↺ Re-Activate"
+                      : primaryJointCandidate
+                      ? "▶ Solo"
+                      : "▶ Start Activation"
+                  }
                 </button>
               `
           }
@@ -1911,6 +1972,15 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-deploy-autodeploy-all")
       ?.addEventListener("click", () => this.triggerAutoDeployRemaining());
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-joint-quick-btn")
+      ?.addEventListener("click", (e) => {
+        const pid = (e.currentTarget as HTMLButtonElement).dataset.jointPartnerId;
+        if (!pid) return;
+        this.stagedFireteamPartnerId = pid;
+        this.handleStartActivation(profile);
+      });
 
     this.rootEl
       .querySelector<HTMLSelectElement>("#act-fireteam-select")
@@ -3245,20 +3315,56 @@ export class ActivationBar {
 
     if (act.fireteamPartnerId) {
       const partner = this.store.findUnitProfile(act.fireteamPartnerId);
+      const jointRuleTag = state.jointActivation?.nonRiskyJointRolls
+        ? "🪙 Non-Risky"
+        : state.jointActivation?.endPolicy === "independent_carry_on"
+        ? "🙏 Faithful"
+        : state.jointActivation?.ruleLabel ?? "Fireteam";
       if (partner) {
         stripParts.push(
-          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" title="Switch active Fireteam control to [${escapeHtml(
+          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" ${
+            state.pendingReaction ? "disabled" : ""
+          } title="Switch active joint control to [${escapeHtml(
             partner.code
           )}] ${escapeHtml(
             partner.name
-          )} (freely alternate actions between both Fireteam members)">⇄ Switch to [${escapeHtml(
+          )} (Hotkey: B)">⇄ Switch → [${escapeHtml(
             partner.code
-          )}] (Fireteam)</button>`
+          )}] (${escapeHtml(jointRuleTag)})</button>`
         );
         stripParts.push(
           `<button type="button" class="act-hook-chip" id="act-select-partner" title="Inspect partner [${escapeHtml(
             partner.code
           )}] in Right Sidebar">👁 [${escapeHtml(partner.code)}]</button>`
+        );
+      }
+    } else if (
+      !state.jointActivation &&
+      !state.pendingReaction &&
+      act.movementSlot === null &&
+      act.moveUsedInches < 1e-4 &&
+      !act.dashAttempted &&
+      !act.shootUsed &&
+      !act.fightUsed &&
+      act.spellsCastIds.length === 0
+    ) {
+      const joinables = listEligibleJointActivationPartners(
+        state,
+        ruleset,
+        profile.id
+      );
+      if (joinables.length > 0) {
+        const j0 = joinables[0];
+        stripParts.push(
+          `<button type="button" class="act-hook-chip fireteam-chip" id="act-join-partner" data-join-partner-id="${escapeHtml(
+            j0.partnerId
+          )}" title="Attach [${escapeHtml(j0.code)}] ${escapeHtml(
+            j0.name
+          )} (${escapeHtml(
+            j0.ruleLabel
+          )}) into this fresh activation">+ Join [${escapeHtml(
+            j0.code
+          )}]</button>`
         );
       }
     }
@@ -4015,10 +4121,65 @@ export class ActivationBar {
       });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#act-join-partner")
+      ?.addEventListener("click", (e) => {
+        const partnerId = (e.currentTarget as HTMLButtonElement).dataset
+          .joinPartnerId;
+        if (!partnerId) return;
+        const stNow = this.store.getState();
+        const rNow = this.store.getRuleset();
+        if (stNow.matchConfig && stNow.scenarioState) {
+          const res = applyMatchAction(
+            stNow,
+            {
+              type: "join_partner_activation",
+              side: profile.side,
+              unitId: act.unitId,
+              partnerUnitId: partnerId,
+            },
+            rNow
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(res.summary, "success");
+        } else if (this.store.joinPartnerActivation({ partnerUnitId: partnerId })) {
+          this.callbacks.onToast("Joined partner into simultaneous activation.", "success");
+        }
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#act-switch-partner")
       ?.addEventListener("click", () => {
         const nextPartnerId = act.fireteamPartnerId;
-        if (nextPartnerId && this.store.switchFireteamActiveMember()) {
+        const stNow = this.store.getState();
+        if (!nextPartnerId || stNow.pendingReaction) return;
+        if (stNow.matchConfig && stNow.scenarioState) {
+          const res = applyMatchAction(
+            stNow,
+            {
+              type: "switch_joint_active_unit",
+              side: profile.side,
+              unitId: nextPartnerId,
+            },
+            this.store.getRuleset()
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          this.openPopover = null;
+          this.store.replaceMatchState(res.state);
+          this.store.selectEntity(
+            { kind: "unit", id: nextPartnerId },
+            { forceFocus: true }
+          );
+          this.callbacks.onPanToUnit(nextPartnerId);
+          return;
+        }
+        if (this.store.switchJointActiveUnit(nextPartnerId)) {
           this.openPopover = null;
           this.store.selectEntity(
             { kind: "unit", id: nextPartnerId },

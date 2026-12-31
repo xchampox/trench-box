@@ -600,10 +600,10 @@ describe("M3 Pass 6B-1 — Action Seam, Deterministic Tactical AI & 20-Match Hea
     const prideNonGoeticDemonic = prideDemonic.filter((p) => (p.loadout?.upgrades ?? []).length === 0);
     assert.ok(prideNonGoeticDemonic.length >= 2, "Pride must field non-Goetic DEMONIC Sin batteries for Non Pavebo");
 
-    // New Antioch specifics: explicit FIRETEAM pair & zero unscripted Binoculars
+    // New Antioch specifics: explicit FIRETEAM pairs (FT1 + FT2) & zero unscripted Binoculars
     const na = instantiateStarterWarbandPreset(v1_0Ruleset, "new_antioch_800", "south", { deterministicIds: true });
     const fireteamMembers = na.profiles.filter((p) => p.keywords.includes("FIRETEAM"));
-    assert.equal(fireteamMembers.length, 2, "New Antioch must field an explicit 2-model FIRETEAM pair");
+    assert.equal(fireteamMembers.length, 4, "New Antioch starter preset must field 2 explicit FIRETEAM pairs (FT1 & FT2)");
     assert.equal(
       na.profiles.some((p) => (p.loadout?.equipment ?? []).some((e) => e.id === "eq_binoculars")),
       false,

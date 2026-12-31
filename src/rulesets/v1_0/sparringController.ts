@@ -276,14 +276,22 @@ export function formatBotPacketHeadline(
       return `Morale Check (${state.rosters[packet.targetSide].name})`;
     case "score_turn_objectives":
       return `Score Turn ${state.turn} Objectives`;
-    case "start_activation":
-      return `Activate ${unitTag(state, packet.unitId)}`;
+    case "start_activation": {
+      const pId = packet.jointPartnerUnitId ?? packet.fireteamPartnerId;
+      return pId
+        ? `Joint Activate ${unitTag(state, packet.unitId)} + ${unitTag(state, pId)}`
+        : `Activate ${unitTag(state, packet.unitId)}`;
+    }
+    case "join_partner_activation":
+      return `Join Partner ${unitTag(state, packet.partnerUnitId)}`;
     case "stand_up_decision":
       return packet.decision === "stay_down"
         ? `Stay Down (${unitTag(state, packet.unitId)})`
         : `Stand Up (${unitTag(state, packet.unitId)})`;
     case "switch_fireteam_member":
       return `Switch Fireteam → ${unitTag(state, packet.toUnitId)}`;
+    case "switch_joint_active_unit":
+      return `Switch Partner → ${unitTag(state, packet.unitId)}`;
     case "arm_taedium_operandi":
       return `Arm Taedium Operandi (${unitTag(state, packet.unitId)})`;
     case "break_vessel":
@@ -668,6 +676,22 @@ export function buildBotActionOverlaySpec(
       ...baseSpec,
       actorUnitId: pkt.toUnitId,
       highlightUnitIds: [pkt.fromUnitId],
+    };
+  }
+  if (pkt.type === "switch_joint_active_unit") {
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      highlightUnitIds: state.activeActivation?.unitId
+        ? [state.activeActivation.unitId]
+        : [],
+    };
+  }
+  if (pkt.type === "join_partner_activation") {
+    return {
+      ...baseSpec,
+      actorUnitId: pkt.unitId,
+      highlightUnitIds: [pkt.partnerUnitId],
     };
   }
 
@@ -1055,6 +1079,9 @@ function extractPacketActorUnitId(
   }
   if (packet.type === "switch_fireteam_member") {
     return packet.toUnitId;
+  }
+  if (packet.type === "switch_joint_active_unit") {
+    return packet.unitId;
   }
   if (state.activeActivation?.unitId) {
     return state.activeActivation.unitId;

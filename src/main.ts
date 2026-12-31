@@ -1328,6 +1328,44 @@ export function bootstrap(): BootstrappedApp {
       syncDockMountsAndSightline();
       return handled;
     },
+    onTryPickSpecialActionUnit: (unitId) => {
+      const handled =
+        combatPanel?.handleCanvasSpecialActionUnitClick(unitId) ?? false;
+      if (handled) syncDockMountsAndSightline();
+      return handled;
+    },
+    onClickCoActivePartner: (partnerUnitId) => {
+      const st = store.getState();
+      if (st.pendingReaction || !st.activeActivation) return false;
+      if (st.activeActivation.fireteamPartnerId !== partnerUnitId) return false;
+      if (getHumanDispatchLock().locked) return false;
+      activationReplay.stopReplay();
+      canvasRef?.snapInFlightUnitMotions();
+      if (st.matchConfig && st.scenarioState) {
+        const res = applyMatchAction(
+          st,
+          {
+            type: "switch_joint_active_unit",
+            side: st.activeSide ?? "south",
+            unitId: partnerUnitId,
+          },
+          store.getRuleset()
+        );
+        if (!res.ok) {
+          showToast(res.reason, "error");
+          return false;
+        }
+        store.replaceMatchState(res.state);
+        store.selectEntity({ kind: "unit", id: partnerUnitId }, { forceFocus: true });
+        showToast(res.summary, "info");
+        return true;
+      }
+      if (store.switchJointActiveUnit(partnerUnitId)) {
+        store.selectEntity({ kind: "unit", id: partnerUnitId }, { forceFocus: true });
+        return true;
+      }
+      return false;
+    },
     getScenarioOverlay: (cursorWorld) => {
       const st = store.getState();
       if (!st.matchConfig || !st.scenarioState) return null;
@@ -2669,6 +2707,46 @@ export function bootstrap(): BootstrappedApp {
       e.preventDefault();
       turnHud.confirmStagedReinforcement();
       return;
+    }
+
+    // QWERTZ-safe Joint Activation Partner Switch hotkey (`B`): avoids Tab, Space, Q/E, F1, 1-9, Ctrl+Z
+    if (
+      !ctrlOrMeta &&
+      !e.altKey &&
+      !e.repeat &&
+      e.key.toLowerCase() === "b" &&
+      !canvas.isDraggingUnit()
+    ) {
+      const stNow = store.getState();
+      const partnerId = stNow.activeActivation?.fireteamPartnerId ?? null;
+      if (partnerId && !stNow.pendingReaction && !getHumanDispatchLock().locked) {
+        e.preventDefault();
+        activationReplay.stopReplay();
+        canvas.snapInFlightUnitMotions();
+        if (stNow.matchConfig && stNow.scenarioState) {
+          const res = applyMatchAction(
+            stNow,
+            {
+              type: "switch_joint_active_unit",
+              side: stNow.activeSide ?? "south",
+              unitId: partnerId,
+            },
+            store.getRuleset()
+          );
+          if (res.ok) {
+            store.replaceMatchState(res.state);
+            store.clearCombatTargeting();
+            store.selectEntity({ kind: "unit", id: partnerId }, { forceFocus: true });
+            panToUnit(partnerId);
+            showToast(res.summary, "info");
+          }
+        } else if (store.switchJointActiveUnit(partnerId)) {
+          store.clearCombatTargeting();
+          store.selectEntity({ kind: "unit", id: partnerId }, { forceFocus: true });
+          panToUnit(partnerId);
+        }
+        return;
+      }
     }
 
     if (e.code === "Space") {

@@ -595,8 +595,8 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
     assert.match(mainSrc, /e\.stopPropagation\(\)/);
   });
 
-  it("3. enforces FIRETEAM / joint-activation ⚠ v0.1 allowlist honesty while preserving Concentrated Attack Bloodbath", () => {
-    const mustCarryV01 = [
+  it("3. verifies M8A.2 FIRETEAM / joint-activation allowlist promotion while keeping Trench Companion variants honestly badged and Concentrated Attack live", () => {
+    const nowScriptedInM8A2 = [
       "kw_fireteam",
       "rl_newantiochfireteams",
       "rl_expertfireteams",
@@ -607,29 +607,24 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
       "ab_faithfulfollowers",
       "ab_loyalbeast",
       "up_loyalbeast",
-      "eq_trenchcompanion",
       "sk_plutocracy",
     ];
 
-    for (const id of mustCarryV01) {
+    for (const id of nowScriptedInM8A2) {
       assert.equal(
         FULLY_SCRIPTED_IN_MATCH_IDS.has(id),
-        false,
-        `${id} must NOT be in FULLY_SCRIPTED_IN_MATCH_IDS (FIRETEAM queued for v0.2)`
-      );
-      assert.equal(
-        PURE_STAT_OR_KEYWORD_BAKED_IDS.has(id),
-        false,
-        `${id} must NOT be in PURE_STAT_OR_KEYWORD_BAKED_IDS (FIRETEAM queued for v0.2)`
-      );
-      assert.equal(
-        CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id),
-        false,
-        `${id} must NOT be in CAMPAIGN_BOOKKEEPING_ONLY_IDS (FIRETEAM queued for v0.2)`
+        true,
+        `${id} must be promoted to FULLY_SCRIPTED_IN_MATCH_IDS in M8A.2`
       );
     }
 
-    // Verify importer emits non-bookkeeping ⚠ v0.1 notices for each audited rule
+    // Companion equipment item still represents Mercy/Martyrdom Companion sub-variants queued beyond v0.2
+    assert.equal(
+      FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_trenchcompanion"),
+      false,
+      "eq_trenchcompanion must remain unscripted until Mercy/Martyrdom Companion variants land"
+    );
+
     const notices = classifyUnitUnscriptedNotices({
       factionId: NEW_ANTIOCH_FACTION_IDS.base,
       loadout: {
@@ -650,8 +645,8 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
     }).filter((n) => !n.isBookkeepingOnly);
 
     const noticeIds = new Set(notices.map((n) => n.id.toLowerCase()));
+    assert.ok(noticeIds.has("eq_trenchcompanion"), "Expected eq_trenchcompanion to retain ⚠ v0.1 notice");
     for (const id of [
-      "eq_trenchcompanion",
       "ab_loyalhound",
       "ab_swornbrethren",
       "ab_faithfulfollowers",
@@ -660,7 +655,7 @@ describe("M6F — F1 Contextual HUD Help Overlay, GEMINI.md Sync & FIRETEAM v0.1
       "rl_expertfireteams",
       "sk_plutocracy",
     ]) {
-      assert.ok(noticeIds.has(id), `Expected non-bookkeeping ⚠ v0.1 notice for ${id}`);
+      assert.equal(noticeIds.has(id), false, `${id} should no longer emit a ⚠ v0.1 notice in M8A.2`);
     }
 
     // Verify Concentrated Attack 3-Blood Bloodbath combat hook still works live

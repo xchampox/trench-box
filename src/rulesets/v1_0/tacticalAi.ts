@@ -31,7 +31,13 @@ import {
   type CombatAttackToggles,
 } from "./combatRules";
 import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
+import { getActiveAmmoSacrament } from "./factions/mercenariesPassives";
 import { unitHasHolyDieselEngine } from "./factions/trenchPilgrimsPassives";
+import {
+  didJointPartnerHitTargetEarlier,
+  listEligibleJointActivationPartners,
+  unitIsMendelistAmmoMonk,
+} from "./fireteamRules";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
 import {
@@ -427,7 +433,33 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "scatter_direction", scatterAngleDeg: Math.floor(rng() * 360) }, reason: "Resolved deterministic scatter direction" };
 }
 
-interface ScoredAttack { packet: Extract<MatchActionPacket, { type: "declare_attack" }>; utility: number; reason: string; }
+interface ScoredAttack {
+  packet: Extract<MatchActionPacket, { type: "declare_attack" }>;
+  utility: number;
+  reason: string;
+  isReload?: boolean;
+}
+
+function countJointSwitchesInCurrentActivation(state: MatchState): {
+  count: number;
+  lastWasSwitch: boolean;
+} {
+  const log = state.actionLog ?? [];
+  let count = 0;
+  let lastWasSwitch = false;
+  for (let i = log.length - 1; i >= 0; i--) {
+    const t = log[i]?.type;
+    if (i === log.length - 1) {
+      lastWasSwitch =
+        t === "switch_fireteam_member" || t === "switch_joint_active_unit";
+    }
+    if (t === "start_activation") break;
+    if (t === "switch_fireteam_member" || t === "switch_joint_active_unit") {
+      count += 1;
+    }
+  }
+  return { count, lastWasSwitch };
+}
 
 function evaluateBestAttackForActiveUnit(
   state: MatchState, side: Side, unitId: string, ruleset: RulesetConstants,
@@ -593,8 +625,18 @@ function evaluateBestAttackForActiveUnit(
         : val * 1.2 - friendlySplashPenalty;
       if (maulMode === "swinging") util *= 1.4;
       if (wantT) util += 0.45;
-      if (action.parsed.hasReload) util -= 0.35;
-      if (act.fireteamPartnerId && (act.jointHitTargetIds ?? []).some((k) => k.startsWith(`${act.fireteamPartnerId}:`) && k.endsWith(`:${enemy.profile.id}`))) util += 1.4;
+      const jointSharedPartnerPending = Boolean(
+        state.jointActivation?.endPolicy === "shared" &&
+          act.fireteamPartnerId &&
+          !state.jointActivation.endedUnitIds.includes(act.fireteamPartnerId) &&
+          !(act.fireteamPartnerSnapshot?.appliedTriggers ?? []).includes("ft_visited")
+      );
+      if (action.parsed.hasReload) {
+        util -= jointSharedPartnerPending ? 2.0 : 0.35;
+      }
+      if (didJointPartnerHitTargetEarlier(state, unitId, enemy.profile.id)) {
+        util += 1.4;
+      }
       if (objEnemyIds.has(enemy.profile.id)) util += 0.9;
 
       if (util > 0.35 && (!best || util > best.utility + 1e-4)) {
@@ -606,6 +648,7 @@ function evaluateBestAttackForActiveUnit(
             ...(action.isTormentorChain ? { tormentorPullInches: 12 } : {}),
           },
           utility: util,
+          isReload: action.parsed.hasReload,
           reason: `${action.actionMode === "fight" ? "Fight" : action.actionMode === "spell" ? "Cast" : "Shoot"} [${enemy.profile.code}] w/ ${action.shortLabel} (${Math.round((finalPv.odds?.action.hitProb ?? 1) * 100)}% hit, ${Math.round((finalPv.odds?.outOfActionProb ?? 0) * 100)}% OoA)`,
         };
       }
@@ -1343,11 +1386,18 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       throw new Error(`No ready units for ${side}.`);
     }
     const chosen = [...pool].sort((a, b) => unitThreatValue(b.profile, b.uState) - unitThreatValue(a.profile, a.uState) || a.profile.id.localeCompare(b.profile.id))[0];
-    const partner = chosen.profile.keywords.includes("FIRETEAM")
-      ? pool.find((x) => x.profile.id !== chosen.profile.id && x.profile.keywords.includes("FIRETEAM")) : undefined;
+    const eligiblePartners = listEligibleJointActivationPartners(state, ruleset, chosen.profile.id);
+    const chosenPartner = eligiblePartners[0] ?? null;
     return {
-      packet: { type: "start_activation", side, unitId: chosen.profile.id, ...(partner ? { fireteamPartnerId: partner.profile.id } : {}) },
-      reason: `Activate [${chosen.profile.code}]${partner ? " + Fireteam partner" : ""}`,
+      packet: {
+        type: "start_activation",
+        side,
+        unitId: chosen.profile.id,
+        ...(chosenPartner ? { jointPartnerUnitId: chosenPartner.partnerId } : {}),
+      },
+      reason: `Activate [${chosen.profile.code}]${
+        chosenPartner ? ` + ${chosenPartner.ruleLabel} [${chosenPartner.code}]` : ""
+      }`,
     };
   }
 
@@ -1618,16 +1668,124 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     }
   }
 
+  const ja = state.jointActivation;
+  const jointPartnerId =
+    ja?.unitIds.find((id) => id !== profile.id) ?? act.fireteamPartnerId ?? null;
+  const jointPartnerEnded = Boolean(
+    !jointPartnerId || ja?.endedUnitIds.includes(jointPartnerId)
+  );
+  const jointPartner =
+    jointPartnerId && !jointPartnerEnded ? findUnit(state, jointPartnerId) : null;
+  const jointPartnerCanSwitch = Boolean(
+    jointPartner &&
+      !isUnitNonBlocking(jointPartner.uState, ruleset.statusFlags) &&
+      !jointPartner.uState.flags.includes("down") &&
+      Boolean(act.fireteamPartnerSnapshot)
+  );
+  const switchStats = countJointSwitchesInCurrentActivation(state);
+  const canSwitchJointPartner =
+    jointPartnerCanSwitch &&
+    switchStats.count < 3 &&
+    !switchStats.lastWasSwitch;
+
+  // Faithful Followers combo: Mendelist Ammo Monk blesses co-activating shooter BEFORE shooter fires!
+  if (
+    ja &&
+    jointPartner &&
+    !act.dashFailedEndPending &&
+    !act.reloadEndPending
+  ) {
+    const monkGap2D = measureBaseEdgeGap2D(
+      { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
+      {
+        center: { x: jointPartner.uState.x, y: jointPartner.uState.y },
+        rot: jointPartner.uState.rot,
+        base: jointPartner.profile.base,
+      }
+    ).gap2D;
+    const monkGap3D = measureBaseEdgeGap3D(monkGap2D, uState.z, jointPartner.uState.z);
+    if (
+      unitIsMendelistAmmoMonk(profile) &&
+      !act.appliedTriggers.includes("special_action:ammunition_sacrament") &&
+      !getActiveAmmoSacrament(jointPartner.uState) &&
+      monkGap3D <= 1.0 + 1e-4 &&
+      computeLoS25D({
+        observerProfile: profile,
+        observerState: uState,
+        targetProfile: jointPartner.profile,
+        targetState: jointPartner.uState,
+        terrain: state.terrain,
+        statusFlags: ruleset.statusFlags,
+        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      }).status !== "BLOCKED"
+    ) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "ammunition_sacrament",
+          targetUnitId: jointPartner.profile.id,
+          ammoSacramentMode: "echo",
+        },
+        reason: `Faithful Followers: [${profile.code}] grants Ammunition Sacrament to [${jointPartner.profile.code}]`,
+      };
+    }
+    if (
+      unitIsMendelistAmmoMonk(profile) &&
+      act.appliedTriggers.includes("special_action:ammunition_sacrament") &&
+      canSwitchJointPartner &&
+      !(act.fireteamPartnerSnapshot?.shootUsed)
+    ) {
+      return {
+        packet: {
+          type: "switch_joint_active_unit",
+          side,
+          unitId: jointPartner.profile.id,
+        },
+        reason: `Switch back to blessed [${jointPartner.profile.code}] to shoot`,
+      };
+    }
+    if (
+      unitIsMendelistAmmoMonk(jointPartner.profile) &&
+      canSwitchJointPartner &&
+      !act.shootUsed &&
+      !getActiveAmmoSacrament(uState) &&
+      !(act.fireteamPartnerSnapshot?.appliedTriggers ?? []).includes(
+        "special_action:ammunition_sacrament"
+      ) &&
+      monkGap3D <= 1.0 + 1e-4 &&
+      extractUnitCombatActions(state, ruleset, profile.id).some(
+        (a) => a.enabled && a.isRangedAttack
+      )
+    ) {
+      return {
+        packet: {
+          type: "switch_joint_active_unit",
+          side,
+          unitId: jointPartner.profile.id,
+        },
+        reason: `Faithful Followers: switch to [${jointPartner.profile.code}] to apply Ammunition Sacrament first`,
+      };
+    }
+  }
+
   const canStillAct =
     !act.shootUsed || econ.isEngaged || (econ.fightStatus.enabled && !act.fightUsed) || (act.movementSlot === null && !act.moveActionClosed) ||
     (act.movementSlot === "charge" && !act.moveActionClosed && act.moveUsedInches < 0.05) || (!act.dashAttempted && !act.dashActionClosed) ||
     (act.dashPassed && !act.dashActionClosed && act.dashUsedInches < 0.05) || econ.knownSpells.some((s) => !s.locked);
   const trySwitchFireteam = (): TacticalAiDecision | null => {
-    if (!act.fireteamPartnerId || !act.fireteamPartnerSnapshot) return null;
-    const ps = act.fireteamPartnerSnapshot;
-    const pu = state.units[act.fireteamPartnerId];
-    if (pu && !isUnitNonBlocking(pu, ruleset.statusFlags) && !ps.appliedTriggers.includes("ft_visited")) {
-      return { packet: { type: "switch_fireteam_member", side, fromUnitId: profile.id, toUnitId: act.fireteamPartnerId }, reason: "Switch Fireteam partner" };
+    if (!canSwitchJointPartner || !jointPartner) return null;
+    const ps = act.fireteamPartnerSnapshot!;
+    if (!ps.appliedTriggers.includes("ft_visited")) {
+      return {
+        packet: {
+          type: "switch_joint_active_unit",
+          side,
+          unitId: jointPartner.profile.id,
+        },
+        reason: `Switch joint partner → [${jointPartner.profile.code}]`,
+      };
     }
     return null;
   };
@@ -1661,6 +1819,23 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       if (ret) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "retreat", x: ret.x, y: ret.y, z: ret.z, useShadowWalker: true }, reason: `Shadow-Walker Retreat [${profile.code}]` };
     }
     if (bestAttack) return { packet: bestAttack.packet, reason: bestAttack.reason };
+  }
+  // Defer RELOAD attacks in a shared joint activation until the unvisited partner acts first!
+  if (
+    bestAttack?.isReload &&
+    ja?.endPolicy === "shared" &&
+    canSwitchJointPartner &&
+    jointPartner &&
+    !(act.fireteamPartnerSnapshot?.appliedTriggers ?? []).includes("ft_visited")
+  ) {
+    return {
+      packet: {
+        type: "switch_joint_active_unit",
+        side,
+        unitId: jointPartner.profile.id,
+      },
+      reason: `Defer RELOAD attack — switch to partner [${jointPartner.profile.code}] first`,
+    };
   }
   if (bestAttack && (act.movementSlot !== null || bestAttack.utility >= 2.2 || (econ.carriesHeavy && !econ.hasStrong))) {
     return { packet: bestAttack.packet, reason: bestAttack.reason };

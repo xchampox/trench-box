@@ -33,6 +33,7 @@ import {
   buildProvingGroundGuideLog,
   type CustomBenchUnitSpec,
   buildCustomBenchUnitProfile,
+  linkCustomBenchFireteamStates,
 } from "./shared";
 
 /* ============================================================================
@@ -129,6 +130,8 @@ export function buildNewAntioch5fBenchState(): MatchState {
       factionId: "fc_newantioch_fv_freestateofprussia",
       equipmentIds: ["eq_tanksplittersword", "eq_reinforcedarmour", "eq_combathelmet"],
       upgradeIds: ["ab_rapidassault"],
+      fireteamId: "ft_1",
+      fireteamKind: "prussia_expert",
       x: 15.0,
       y: 17.5,
       z: 0,
@@ -141,6 +144,8 @@ export function buildNewAntioch5fBenchState(): MatchState {
       factionId: "fc_newantioch_fv_freestateofprussia",
       equipmentIds: ["eq_grenades", "eq_submachinegun", "eq_trenchclub"],
       upgradeIds: ["ab_rapidassault"],
+      fireteamId: "ft_1",
+      fireteamKind: "prussia_expert",
       x: 15.5,
       y: 10.5,
       z: 0,
@@ -224,6 +229,8 @@ export function buildNewAntioch5fBenchState(): MatchState {
       modelId: "md_crimsoncommunicant",
       factionId: "fc_newantioch_fv_theredbrigade",
       equipmentIds: ["eq_greatsword", "eq_standardarmour"],
+      fireteamId: "ft_2",
+      fireteamKind: "red_brigade_loyal_hound",
       x: 31.8,
       y: 16.5,
       z: 0,
@@ -237,6 +244,8 @@ export function buildNewAntioch5fBenchState(): MatchState {
       factionId: "fc_newantioch_fv_theredbrigade",
       equipmentIds: ["eq_grenades"],
       upgradeIds: ["ab_guarddog"],
+      fireteamId: "ft_2",
+      fireteamKind: "red_brigade_loyal_hound",
       x: 31.8,
       y: 13.0,
       z: 0,
@@ -504,6 +513,8 @@ export function buildNewAntioch5fBenchState(): MatchState {
 
   validateAndPlace("south", southProfiles, southSpecs);
   validateAndPlace("north", northProfiles, northSpecs);
+  linkCustomBenchFireteamStates(state, "south");
+  linkCustomBenchFireteamStates(state, "north");
 
   state.matchConfig = {
     scenarioId: CLAIM_NO_MANS_LAND_SCENARIO.id,
@@ -711,7 +722,7 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
     subfactionGroup: "Free State of Prussia",
     stationLabel: "Station 2",
     title: "[STS] Frag Grenades → 10.0\" [N_TR3]",
-    expect: "12\" Prussian Masters of the Grenade range + Ignore Long Range",
+    expect: "12\" Prussian Masters of the Grenade + Ignore Long Range (🔗 FT1 Expert Fireteam w/ [HPT] for Concentrated Attack)",
     actorId: "pg_new_antioch_5f_south_3",
     focusTargetId: "pg_new_antioch_5f_north_4",
     kind: {
@@ -767,8 +778,8 @@ export const NEW_ANTIOCH_5F_TOUR_STEPS: ProvingGroundTourStep[] = [
     id: "na5f_dog_inspect",
     subfactionGroup: "The Red Brigade",
     stationLabel: "Station 4",
-    title: "[DOG] Inspect 16\" Guard Dog Bubble",
-    expect: "16\" anti-Infiltrator aura ring + Four Paws / Teeth & Claws",
+    title: "[DOG] Inspect 16\" Guard Dog Bubble & Loyal Hound FT2",
+    expect: "16\" anti-Infiltrator aura + Four Paws / Teeth & Claws + 🔗 FT2 Loyal Hound Fireteam w/ [CC] (bidirectional Concentrated Attack)",
     actorId: "pg_new_antioch_5f_south_10",
     kind: {
       type: "inspect",

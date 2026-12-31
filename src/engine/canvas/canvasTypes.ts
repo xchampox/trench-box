@@ -165,6 +165,10 @@ export interface BattlefieldCanvasCallbacks {
     markerId?: string | null;
     worldPoint: Point2D;
   }) => boolean;
+  /** Friendly-target click guard: when a `★ Actions` picker is armed, clicking a legal unit targets it instead of switching joint focus. */
+  onTryPickSpecialActionUnit?: (unitId: string) => boolean;
+  /** Idle click on the co-activated joint partner switches active focus to that partner. */
+  onClickCoActivePartner?: (partnerUnitId: string) => boolean;
   getScenarioOverlay?: (
     cursorWorld: Point2D | null
   ) => ScenarioCanvasOverlaySpec | null;

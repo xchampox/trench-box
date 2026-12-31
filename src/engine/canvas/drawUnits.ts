@@ -768,6 +768,12 @@ export function drawUnitTokenBodyAndStatuses(
   );
   const isDown = uState.flags.includes("down") || isHalvedHeight;
   const isActiveTurnUnit = state.activeActivation?.unitId === profile.id;
+  const isCoActivePartnerUnit = Boolean(
+    state.activeActivation?.fireteamPartnerId === profile.id &&
+      !isActiveTurnUnit &&
+      !isOoA &&
+      !isActivated
+  );
   const extraFlags = uState.flags.filter((fid) => {
     if (fid === "ooa" || fid === "activated" || fid === "down") return false;
     const def = ruleset.statusFlags.find((f) => f.id === fid);
@@ -835,7 +841,7 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.scale(vPose.scale, vPose.scale);
   }
 
-  // 1. Acting-unit halo + Inspected selection / hover halo
+  // 1. Acting-unit halo + Co-Active Joint Partner ring/tether + Inspected selection / hover halo
   if (isActiveTurnUnit && !isOoA) {
     ctx.save();
     ctx.rotate((uState.rot * Math.PI) / 180);
@@ -849,6 +855,39 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.setLineDash([6, 3]);
     ctx.strokeStyle = SIDE_TOKEN_THEME.activeTurnHalo;
     ctx.lineWidth = 2.1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  } else if (isCoActivePartnerUnit) {
+    // Draw subtle dashed tether back to the currently focused active partner
+    const mainId = state.activeActivation?.unitId;
+    const mainU = mainId ? state.units[mainId] : undefined;
+    if (mainU && !isUnitNonBlocking(mainU, ruleset.statusFlags)) {
+      const mainScreen = rc.worldToScreen(mainU.x, mainU.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(mainScreen.x - sp.x, mainScreen.y - sp.y);
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = SIDE_TOKEN_THEME.coActivePartnerTetherStroke;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+    // Draw crisp secondary co-active partner ring
+    ctx.save();
+    ctx.rotate((uState.rot * Math.PI) / 180);
+    ctx.beginPath();
+    const coPad = isSelected ? 7.2 : 5.2;
+    if (isRound) {
+      ctx.arc(0, 0, rxPx + coPad, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, rxPx + coPad, ryPx + coPad, 0, 0, Math.PI * 2);
+    }
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = SIDE_TOKEN_THEME.coActivePartnerRingStroke;
+    ctx.lineWidth = 2.2;
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
