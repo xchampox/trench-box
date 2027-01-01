@@ -7,7 +7,15 @@ import {
   rollDicePool,
 } from "../engine/dice";
 import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
-import { isUnitNonBlocking } from "../engine/geometry";
+import {
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
+  getBaseRadiiInches,
+  isUnitNonBlocking,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  roundCoord,
+} from "../engine/geometry";
 import {
   hasPendingInterrupt,
   pushInterruptFrame,
@@ -32,6 +40,7 @@ import type {
 import {
   applyMatchAction,
   autoDeployRemainingMatchUnits,
+  buildCombatPreviewContext,
   buildCovetedPositionOverlaySpec,
   buildGoeticPortalOverlaySpec,
   buildLeftHandPathOverlaySpec,
@@ -42,6 +51,7 @@ import {
   canUnitSkirmisherEvade,
   checkDivingChargeEligibility,
   classifyEngagedMoveDestination,
+  collectGreedyHeartsEligibleDonors,
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeDashRollModifiers,
@@ -57,6 +67,7 @@ import {
   evaluateLeftHandPathAvailability,
   evaluateMove,
   evaluateStartOfActivationHooks,
+  extractUnitCombatActions,
   extractUnitSpecialActions,
   findLiveFriendlyHornOfLuxuriaBearer,
   resolveValidForcedNextActivation,
@@ -72,6 +83,7 @@ import {
   getPendingSpecialChoice,
   getSilverDiceRemaining,
   getUnitTaediumSinGain,
+  GOETIC_PORTAL_RANGE_INCHES,
   hasBrandOfMolochFreeSpell,
   isBestialSkinCloakAvailableThisTurn,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
@@ -79,13 +91,18 @@ import {
   isSideAiControlled,
   isUnitEquipmentDisabled,
   isUnitInBlessedFlockWarband,
+  listCovetedPositionTargets,
   listEligibleJointActivationPartners,
+  listGoeticPortalAbductableEnemies,
+  listUncaringGluttonyTargets,
+  listWhatIsYoursIsMineTargets,
   LEFT_HAND_PATH_RANGE_INCHES,
   LEFT_HAND_PATH_SIN_COST,
   LEFT_HAND_PATH_SPELL_ID,
   markBestialSkinCloakUsedThisTurn,
   reconcileSinDonorAllocation,
   resolveBaseArchetypeModelId,
+  resolveCanonicalSpellId,
   resolveEffectiveGoeticSpellCost,
   resolveSideController,
   resolveUnitEffectiveFactionId,
@@ -104,6 +121,8 @@ import {
   unitIsLazaristCommunicant,
   unitIsUnguidedBlessedFlockCommunicantAtPosition,
   unitStandsUpWithoutPenalty,
+  validateGoeticPortalAbducteeDestination,
+  validateGoeticPortalWarlockDestination,
   validateLeftHandPathDestination,
   warbandHasCharmOfAcedia,
   type CachedAiPreview,
@@ -601,6 +620,23 @@ export class ActivationBar {
   private spellSinCost = 1;
   private spellSinAlloc: Record<string, number> = {};
   private spellSinQueue: SinDonorQueueState = { donorOrder: [], autoFilledCount: 0 };
+  // Wired Goetic Spell drawer state (M8B.5)
+  private spellTargetUnitId = "";
+  private spellSlavemasterCommand: "move" | "shoot" | "fight" | "sacrifice" = "shoot";
+  private spellSlavemasterTargetId = "";
+  private spellSlavemasterMoveTo: { x: number; y: number; z: number } | null = null;
+  private spellExquisiteUseVetiti = true;
+  private spellTransferCounts: Record<
+    string,
+    Record<"blood" | "blessing" | "sin" | "infection", number>
+  > = {};
+  private spellTransferSeedKey = "";
+  private spellGluttonyEquipmentId = "";
+  private spellPortalStage: "warlock" | "abduct" = "warlock";
+  private spellPortalDestPos: { x: number; y: number; z: number } | null = null;
+  private spellPortalAbductUnitId = "";
+  private spellPortalAbductDestPos: { x: number; y: number; z: number } | null = null;
+  private spellPortalAbductDropInches = 0;
 
   // Defer popover transient state
   private deferSpendSin = false;
@@ -767,9 +803,40 @@ export class ActivationBar {
       });
   }
 
+  private resetSpellSpecificState(): void {
+    this.spellTargetUnitId = "";
+    this.spellSlavemasterCommand = "shoot";
+    this.spellSlavemasterTargetId = "";
+    this.spellSlavemasterMoveTo = null;
+    this.spellExquisiteUseVetiti = true;
+    this.spellTransferCounts = {};
+    this.spellTransferSeedKey = "";
+    this.spellGluttonyEquipmentId = "";
+    this.spellPortalStage = "warlock";
+    this.spellPortalDestPos = null;
+    this.spellPortalAbductUnitId = "";
+    this.spellPortalAbductDestPos = null;
+    this.spellPortalAbductDropInches = 0;
+  }
+
   private resetTransientForUnit(unitId: string | null): void {
     this.lastSelectedUnitId = unitId;
     this.stagedFireteamPartnerId = "";
+    if (unitId) {
+      const st = this.store.getState();
+      const rs = this.store.getRuleset();
+      const u = st.units[unitId];
+      const prof = this.store.findUnitProfile(unitId);
+      if (u && prof && !u.flags.includes("activated") && !st.activeActivation) {
+        const linkedPartnerId = u.fireteamPartnerId ?? prof.fireteamPartnerId ?? null;
+        if (linkedPartnerId) {
+          const elig = listEligibleJointActivationPartners(st, rs, unitId);
+          if (elig.some((c) => c.partnerId === linkedPartnerId)) {
+            this.stagedFireteamPartnerId = linkedPartnerId;
+          }
+        }
+      }
+    }
     this.openPopover = null;
     this.subPopoverDragState = createDraggablePersistedState();
     this.selectedChargeTargetIds.clear();
@@ -781,12 +848,51 @@ export class ActivationBar {
     this.dashAcediaSinAlloc = {};
     this.spellSinAlloc = {};
     this.spellSinQueue = { donorOrder: [], autoFilledCount: 0 };
+    this.resetSpellSpecificState();
     this.deferSinAlloc = {};
     this.shadowWalkerSinAlloc = {};
     this.lhpSinAlloc = {};
     this.lhpSinQueue = { donorOrder: [], autoFilledCount: 0 };
     this.lhpActionKind = "move";
     this.customSpellName = "";
+  }
+
+  /**
+   * Programmatically opens the Charge popover with `targetId` pre-selected (used by
+   * `BenchTourController` for `declare_charge` tour steps).
+   */
+  armChargeForTourStep(
+    unitId: string,
+    targetId: string,
+    manualBonusDice?: number[]
+  ): boolean {
+    const state = this.store.getState();
+    const ruleset = this.store.getRuleset();
+    if (state.activeActivation?.unitId !== unitId) return false;
+    const cands = evaluateChargeTargetCandidates(state, ruleset, unitId);
+    const matched = cands.find((c) => c.targetId === targetId && c.eligible);
+    if (!matched) return false;
+    this.selectedChargeTargetIds = new Set([targetId]);
+    if (manualBonusDice && manualBonusDice.length > 0) {
+      this.chargeShowManualDice = true;
+      this.chargeManualDieText = manualBonusDice.join(",");
+    } else {
+      this.chargeShowManualDice = false;
+      this.chargeManualDieText = "";
+    }
+    this.openPopover = "charge";
+    this.render();
+    return true;
+  }
+
+  /**
+   * Programmatically opens the `✦ Spell` drawer pre-selected to `spellId`.
+   */
+  openSpellPopoverForSpell(unitId: string, spellId?: string): boolean {
+    const state = this.store.getState();
+    if (state.activeActivation?.unitId !== unitId) return false;
+    this.openSpellPopover(unitId, spellId);
+    return this.openPopover === "spell";
   }
 
   /**
@@ -822,8 +928,206 @@ export class ActivationBar {
     return true;
   }
 
+  private listSlavemasterYokeFiends(
+    state: MatchState,
+    ruleset: RulesetConstants,
+    casterId: string
+  ): Array<{ unitId: string; code: string; name: string; gap3D: number; move: number }> {
+    const caster = this.store.findUnitProfile(casterId);
+    const cu = state.units[casterId];
+    if (!caster || !cu || isUnitNonBlocking(cu, ruleset.statusFlags)) return [];
+    const out: Array<{ unitId: string; code: string; name: string; gap3D: number; move: number }> = [];
+    for (const p of state.rosters[caster.side].profiles) {
+      if (p.id === casterId) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const baseArch = resolveBaseArchetypeModelId(ruleset.catalog, p);
+      if (baseArch !== "md_yokefiend" && !/yokefiend/i.test(p.modelId ?? "")) continue;
+      const g2 = measureBaseEdgeGap2D(
+        { center: { x: cu.x, y: cu.y }, rot: cu.rot, base: caster.base },
+        { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base }
+      ).gap2D;
+      const gap3D = roundCoord(measureBaseEdgeGap3D(g2, cu.z, u.z));
+      if (gap3D <= 18.0 + 1e-4) {
+        out.push({ unitId: p.id, code: p.code, name: p.name, gap3D, move: p.move });
+      }
+    }
+    return out.sort((a, b) => a.gap3D - b.gap3D || a.unitId.localeCompare(b.unitId));
+  }
+
+  private listSlavemasterCombatTargets(
+    state: MatchState,
+    ruleset: RulesetConstants,
+    yokeFiendId: string,
+    mode: "shoot" | "fight"
+  ): Array<{ unitId: string; code: string; name: string; weaponLabel: string }> {
+    const yf = this.store.findUnitProfile(yokeFiendId);
+    const yfU = state.units[yokeFiendId];
+    if (!yf || !yfU || isUnitNonBlocking(yfU, ruleset.statusFlags)) return [];
+    const opt = extractUnitCombatActions(state, ruleset, yokeFiendId, {
+      ignoreActivationLocks: true,
+    }).find((a) => a.actionMode === mode && a.enabled);
+    if (!opt) return [];
+    const oppSide: Side = yf.side === "south" ? "north" : "south";
+    const out: Array<{ unitId: string; code: string; name: string; weaponLabel: string }> = [];
+    for (const ep of state.rosters[oppSide].profiles) {
+      const eu = state.units[ep.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const prev = buildCombatPreviewContext({
+        state,
+        ruleset,
+        attackerId: yokeFiendId,
+        action: opt,
+        targetUnitId: ep.id,
+        toggles: { isOutOfActivationCommand: true },
+      });
+      if (prev?.legality.legal) {
+        out.push({
+          unitId: ep.id,
+          code: ep.code,
+          name: ep.name,
+          weaponLabel: opt.shortLabel,
+        });
+      }
+    }
+    return out;
+  }
+
+  private listExquisitePainTargets(
+    state: MatchState,
+    ruleset: RulesetConstants,
+    casterId: string
+  ): Array<{ unitId: string; code: string; name: string; side: Side; isSelf: boolean; isFriendly: boolean }> {
+    const caster = this.store.findUnitProfile(casterId);
+    const cu = state.units[casterId];
+    if (!caster || !cu || isUnitNonBlocking(cu, ruleset.statusFlags)) return [];
+    const occluders = collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags);
+    const out: Array<{ unitId: string; code: string; name: string; side: Side; isSelf: boolean; isFriendly: boolean }> = [];
+    for (const s of ["south", "north"] as const) {
+      for (const p of state.rosters[s].profiles) {
+        const u = state.units[p.id];
+        if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+        if (p.id !== casterId) {
+          const los = computeLoS25D({
+            observerProfile: caster,
+            observerState: cu,
+            targetProfile: p,
+            targetState: u,
+            terrain: state.terrain,
+            statusFlags: ruleset.statusFlags,
+            infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+            unitOccluders: occluders,
+          });
+          if (los.status === "BLOCKED") continue;
+        }
+        out.push({
+          unitId: p.id,
+          code: p.code,
+          name: p.name,
+          side: p.side,
+          isSelf: p.id === casterId,
+          isFriendly: p.side === caster.side,
+        });
+      }
+    }
+    return out.sort((a, b) => {
+      const rank = (x: typeof a) => (x.isFriendly ? (x.isSelf ? 2 : 1) : 0);
+      return rank(a) - rank(b) || a.code.localeCompare(b.code);
+    });
+  }
+
+  private findHitUnitNearPoint(
+    state: MatchState,
+    worldPoint: Point2D,
+    allowedIds: readonly string[]
+  ): string | null {
+    let bestId: string | null = null;
+    let bestDist = Infinity;
+    for (const uid of allowedIds) {
+      const u = state.units[uid];
+      const p = this.store.findUnitProfile(uid);
+      if (!u || !p) continue;
+      const rad = Math.max(
+        getBaseRadiiInches(p.base).rx,
+        getBaseRadiiInches(p.base).ry
+      );
+      const d = Math.hypot(worldPoint.x - u.x, worldPoint.y - u.y);
+      if (d <= rad + 0.55 && d < bestDist) {
+        bestDist = d;
+        bestId = uid;
+      }
+    }
+    return bestId;
+  }
+
+  private syncSpellCanvasPickMode(unitId: string, rawSpellId: string): void {
+    const ruleset = this.store.getRuleset();
+    const canon =
+      rawSpellId === "__custom__"
+        ? "__custom__"
+        : resolveCanonicalSpellId(rawSpellId, ruleset.catalog) ?? rawSpellId;
+    const curPick = this.store.getCanvasPickMode();
+    const isSpellPick =
+      curPick?.kind === "redeploy_point" &&
+      curPick.label !== "Left-Hand Path";
+
+    if (canon === "up_goeticportal") {
+      this.store.setCanvasPickMode({
+        kind: "redeploy_point",
+        unitId,
+        maxRangeInches: GOETIC_PORTAL_RANGE_INCHES,
+        label: "Goetic Portal",
+      });
+      return;
+    }
+    if (canon === "up_covetedposition") {
+      this.store.setCanvasPickMode({
+        kind: "redeploy_point",
+        unitId,
+        maxRangeInches: 12,
+        label: "Coveted Position",
+      });
+      return;
+    }
+    if (canon === "up_exquisitepain") {
+      this.store.setCanvasPickMode({
+        kind: "redeploy_point",
+        unitId,
+        maxRangeInches: 99,
+        label: "Exquisite Pain",
+      });
+      return;
+    }
+    if (canon === "up_whatisyoursismine") {
+      this.store.setCanvasPickMode({
+        kind: "redeploy_point",
+        unitId,
+        maxRangeInches: 99,
+        label: "What is Yours is Mine",
+      });
+      return;
+    }
+    if (canon === "up_slavemaster") {
+      this.store.setCanvasPickMode({
+        kind: "redeploy_point",
+        unitId,
+        maxRangeInches: 18,
+        label:
+          this.spellSlavemasterCommand === "move"
+            ? "Slavemaster Move"
+            : "Slavemaster",
+      });
+      return;
+    }
+    if (isSpellPick) {
+      this.store.clearCanvasPickMode();
+    }
+  }
+
   /**
-   * Builds the generic `RedeployOverlaySpec` when `Left-Hand Path` placement mode is armed.
+   * Builds the generic `RedeployOverlaySpec` when `Left-Hand Path` or a board-staged
+   * Goetic Spell (`Goetic Portal`, `Coveted Position`, `Exquisite Pain`, `What is Yours is Mine`,
+   * `Slavemaster`) placement mode is armed.
    */
   buildLeftHandPathOverlay(cursorWorld: Point2D | null): RedeployOverlaySpec | null {
     const pick = this.store.getCanvasPickMode();
@@ -835,6 +1139,116 @@ export class ActivationBar {
     const ruleset = this.store.getRuleset();
     const act = state.activeActivation;
     if (!act || act.unitId !== pick.unitId) return null;
+
+    const u = state.units[pick.unitId];
+    if (!u) return null;
+
+    if (pick.label === "Goetic Portal") {
+      return buildGoeticPortalOverlaySpec({
+        state,
+        ruleset,
+        warlockId: pick.unitId,
+        stage:
+          this.spellPortalStage === "abduct" &&
+          this.spellPortalDestPos &&
+          this.spellPortalAbductUnitId
+            ? "abduct"
+            : "warlock",
+        warlockNewPos: this.spellPortalDestPos,
+        abductUnitId: this.spellPortalAbductUnitId || null,
+        cursorWorld:
+          this.spellPortalStage === "abduct"
+            ? cursorWorld ?? this.spellPortalAbductDestPos
+            : cursorWorld ?? this.spellPortalDestPos ?? this.lhpTourPreviewPoint,
+      });
+    }
+    if (pick.label === "Coveted Position") {
+      return buildCovetedPositionOverlaySpec({
+        state,
+        ruleset,
+        casterId: pick.unitId,
+      });
+    }
+    if (pick.label === "Exquisite Pain") {
+      const targets = this.listExquisitePainTargets(state, ruleset, pick.unitId);
+      return {
+        unitId: pick.unitId,
+        originCenter: { x: u.x, y: u.y },
+        originZ: u.z,
+        rangeRadiusFromOriginCenterInches: 0,
+        rangeLabel: "✦ Click any model in LoS (Exquisite Pain)",
+        highlightTerrainIds: [],
+        highlightUnitIds: targets.map((t) => t.unitId),
+        ghost: null,
+      };
+    }
+    if (pick.label === "What is Yours is Mine") {
+      const targets = listWhatIsYoursIsMineTargets(state, ruleset, pick.unitId);
+      return {
+        unitId: pick.unitId,
+        originCenter: { x: u.x, y: u.y },
+        originZ: u.z,
+        rangeRadiusFromOriginCenterInches: 0,
+        rangeLabel: "✦ Click model in LoS (What is Yours is Mine)",
+        highlightTerrainIds: [],
+        highlightUnitIds: targets.map((t) => t.unitId),
+        ghost: null,
+      };
+    }
+    if (pick.label === "Slavemaster" || pick.label === "Slavemaster Move") {
+      const yfs = this.listSlavemasterYokeFiends(state, ruleset, pick.unitId);
+      const selectedYf =
+        yfs.find((y) => y.unitId === this.spellTargetUnitId) ?? yfs[0] ?? null;
+      if (pick.label === "Slavemaster Move" && selectedYf) {
+        const yfU = state.units[selectedYf.unitId];
+        const yfProf = this.store.findUnitProfile(selectedYf.unitId);
+        if (yfU && yfProf) {
+          const probe = cursorWorld ?? this.spellSlavemasterMoveTo;
+          const dist = probe ? Math.hypot(probe.x - yfU.x, probe.y - yfU.y) : 0;
+          const inMove = dist <= selectedYf.move + 1e-4;
+          return {
+            unitId: selectedYf.unitId,
+            originCenter: { x: yfU.x, y: yfU.y },
+            originZ: yfU.z,
+            rangeRadiusFromOriginCenterInches: selectedYf.move,
+            rangeLabel: `⛓ [${selectedYf.code}] Move ≤${selectedYf.move}"`,
+            highlightTerrainIds: [],
+            highlightUnitIds: [selectedYf.unitId],
+            ghost: probe
+              ? {
+                  center: { x: roundCoord(probe.x), y: roundCoord(probe.y) },
+                  z: yfU.z,
+                  rot: yfU.rot,
+                  base: yfProf.base,
+                  side: yfProf.side,
+                  code: yfProf.code,
+                  valid: inMove,
+                  badgeText: inMove
+                    ? `✓ [${yfProf.code}] Move ${dist.toFixed(1)}"`
+                    : `⛔ Exceeds ${selectedYf.move}" Move`,
+                }
+              : null,
+          };
+        }
+      }
+      const casterProf = this.store.findUnitProfile(pick.unitId);
+      const cRad = casterProf
+        ? Math.max(
+            getBaseRadiiInches(casterProf.base).rx,
+            getBaseRadiiInches(casterProf.base).ry
+          )
+        : 0.6;
+      return {
+        unitId: pick.unitId,
+        originCenter: { x: u.x, y: u.y },
+        originZ: u.z,
+        rangeRadiusFromOriginCenterInches: roundCoord(18.0 + cRad),
+        rangeLabel: '⛓ Slavemaster ≤18" Yoke Fiend',
+        highlightTerrainIds: [],
+        highlightUnitIds: yfs.map((y) => y.unitId),
+        ghost: null,
+      };
+    }
 
     const staged = this.store.getStagedMove();
     const stagedEval =
@@ -855,24 +1269,6 @@ export class ActivationBar {
         : avail.canUseMove
         ? "move"
         : "dash";
-    const u = state.units[pick.unitId];
-    if (!u) return null;
-    if (this.selectedSpellId === "up_goeticportal") {
-      return buildGoeticPortalOverlaySpec({
-        state,
-        ruleset,
-        warlockId: pick.unitId,
-        stage: "warlock",
-        cursorWorld: cursorWorld ?? this.lhpTourPreviewPoint,
-      });
-    }
-    if (this.selectedSpellId === "up_covetedposition") {
-      return buildCovetedPositionOverlaySpec({
-        state,
-        ruleset,
-        casterId: pick.unitId,
-      });
-    }
     const originPos =
       (useKind === "dash" ? avail.dashOriginPos : avail.moveOriginPos) ?? {
         x: u.x,
@@ -890,7 +1286,8 @@ export class ActivationBar {
   }
 
   /**
-   * Handles left-clicking a battlefield point while `Left-Hand Path` targeting is armed.
+   * Handles left-clicking a battlefield point while `Left-Hand Path` or a board-staged
+   * Goetic Spell targeting mode is armed.
    */
   handleCanvasRedeployPick(unitId: string, worldPoint: Point2D): boolean {
     const pick = this.store.getCanvasPickMode();
@@ -905,6 +1302,158 @@ export class ActivationBar {
     if (!profile || !u || !act || act.unitId !== unitId) {
       this.store.clearCanvasPickMode();
       return false;
+    }
+
+    // M8B.5: Wired Goetic Spell `<canvas>` picks
+    if (pick.label === "Goetic Portal") {
+      if (this.spellPortalStage === "warlock" || !this.spellPortalDestPos) {
+        const check = validateGoeticPortalWarlockDestination({
+          state,
+          ruleset,
+          warlockId: unitId,
+          candidatePos: worldPoint,
+        });
+        if (!check.valid) {
+          this.callbacks.onToast(
+            `⛔ ${check.reason ?? "Illegal Goetic Portal destination."}`,
+            "error"
+          );
+          return true;
+        }
+        this.spellPortalDestPos = { ...check.destPos };
+        this.spellPortalAbductDestPos = null;
+        this.spellPortalAbductDropInches = 0;
+        const abductables = listGoeticPortalAbductableEnemies(
+          state,
+          ruleset,
+          unitId
+        );
+        if (abductables.length > 0) {
+          this.spellPortalStage = "abduct";
+          if (
+            !this.spellPortalAbductUnitId ||
+            !abductables.some((a) => a.unitId === this.spellPortalAbductUnitId)
+          ) {
+            this.spellPortalAbductUnitId = abductables[0].unitId;
+          }
+        } else {
+          this.spellPortalStage = "warlock";
+          this.spellPortalAbductUnitId = "";
+        }
+        this.render();
+        return true;
+      }
+
+      // Stage 2: abduct placement within 1.0" of Warlock's staged destination
+      if (this.spellPortalAbductUnitId) {
+        const check = validateGoeticPortalAbducteeDestination({
+          state,
+          ruleset,
+          warlockId: unitId,
+          warlockNewPos: this.spellPortalDestPos,
+          abductUnitId: this.spellPortalAbductUnitId,
+          candidatePos: worldPoint,
+        });
+        if (!check.valid) {
+          this.callbacks.onToast(
+            `⛔ ${check.reason ?? 'Illegal ≤1.0" abduction drop spot.'}`,
+            "error"
+          );
+          return true;
+        }
+        this.spellPortalAbductDestPos = { ...check.placementPos };
+        this.spellPortalAbductDropInches = check.dropInches;
+        this.render();
+        return true;
+      }
+      return true;
+    }
+
+    if (pick.label === "Coveted Position") {
+      const targets = listCovetedPositionTargets(state, ruleset, unitId);
+      const hitId = this.findHitUnitNearPoint(
+        state,
+        worldPoint,
+        targets.map((t) => t.unitId)
+      );
+      if (!hitId) {
+        this.callbacks.onToast(
+          'Click a highlighted model (≤12" in LoS & >1" from other models) to swap.',
+          "info"
+        );
+        return true;
+      }
+      this.spellTargetUnitId = hitId;
+      this.render();
+      return true;
+    }
+
+    if (pick.label === "Exquisite Pain") {
+      const targets = this.listExquisitePainTargets(state, ruleset, unitId);
+      const hitId = this.findHitUnitNearPoint(
+        state,
+        worldPoint,
+        targets.map((t) => t.unitId)
+      );
+      if (!hitId) {
+        this.callbacks.onToast(
+          "Click any highlighted model in Line of Sight for Exquisite Pain.",
+          "info"
+        );
+        return true;
+      }
+      this.spellTargetUnitId = hitId;
+      this.render();
+      return true;
+    }
+
+    if (pick.label === "What is Yours is Mine") {
+      const targets = listWhatIsYoursIsMineTargets(state, ruleset, unitId);
+      const hitId = this.findHitUnitNearPoint(
+        state,
+        worldPoint,
+        targets.map((t) => t.unitId)
+      );
+      if (!hitId) {
+        this.callbacks.onToast(
+          "Click a highlighted model in LoS carrying Blood, Blessing, or Sin.",
+          "info"
+        );
+        return true;
+      }
+      this.spellTargetUnitId = hitId;
+      this.spellTransferSeedKey = "";
+      this.render();
+      return true;
+    }
+
+    if (pick.label === "Slavemaster" || pick.label === "Slavemaster Move") {
+      const yfs = this.listSlavemasterYokeFiends(state, ruleset, unitId);
+      const hitYf = this.findHitUnitNearPoint(
+        state,
+        worldPoint,
+        yfs.map((y) => y.unitId)
+      );
+      if (pick.label === "Slavemaster Move" && this.spellTargetUnitId) {
+        const yfU = state.units[this.spellTargetUnitId];
+        if (yfU) {
+          this.spellSlavemasterMoveTo = {
+            x: roundCoord(worldPoint.x),
+            y: roundCoord(worldPoint.y),
+            z: yfU.z,
+          };
+          this.render();
+          return true;
+        }
+      }
+      if (hitYf) {
+        this.spellTargetUnitId = hitYf;
+        this.spellSlavemasterTargetId = "";
+        this.spellSlavemasterMoveTo = null;
+        this.render();
+        return true;
+      }
+      return true;
     }
 
     const staged = this.store.getStagedMove();
@@ -1339,7 +1888,7 @@ export class ActivationBar {
     this.render();
   }
 
-  private openSpellPopover(unitId: string): void {
+  private openSpellPopover(unitId: string, preferredSpellId?: string): void {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const profile = this.store.findUnitProfile(unitId);
@@ -1350,9 +1899,23 @@ export class ActivationBar {
         this.store.getRefereeOverride() || state.activeActivation?.refereeOverride
       ),
     });
+    this.resetSpellSpecificState();
     if (econ && econ.knownSpells.length > 0) {
+      const prefCanon = preferredSpellId
+        ? resolveCanonicalSpellId(preferredSpellId, ruleset.catalog) ??
+          preferredSpellId
+        : null;
+      const prefMatch = prefCanon
+        ? econ.knownSpells.find(
+            (s) =>
+              s.id === prefCanon ||
+              resolveCanonicalSpellId(s.id, ruleset.catalog) === prefCanon
+          )
+        : undefined;
       const firstUnlocked =
-        econ.knownSpells.find((s) => !s.locked) ?? econ.knownSpells[0];
+        prefMatch ??
+        econ.knownSpells.find((s) => !s.locked) ??
+        econ.knownSpells[0];
       this.selectedSpellId = firstUnlocked.id;
       this.spellSinCost = firstUnlocked.costHint;
     } else if (allowCustomSpell) {
@@ -1364,7 +1927,17 @@ export class ActivationBar {
     }
     if (profile) {
       const donors = getEligibleSinDonors(state, ruleset, profile.side, unitId);
-      const seeded = seedFrontlineSinQueue(donors, this.spellSinCost);
+      const effCost =
+        this.selectedSpellId === "__custom__"
+          ? this.spellSinCost
+          : resolveEffectiveGoeticSpellCost({
+              state,
+              casterId: unitId,
+              spellId: this.selectedSpellId,
+              requestedTier: this.spellSinCost,
+              catalog: ruleset.catalog,
+            }).effectiveCost;
+      const seeded = seedFrontlineSinQueue(donors, effCost);
       this.spellSinAlloc = seeded.allocation;
       this.spellSinQueue = {
         donorOrder: seeded.donorOrder,
@@ -1372,6 +1945,7 @@ export class ActivationBar {
       };
     }
     this.openPopover = "spell";
+    this.syncSpellCanvasPickMode(unitId, this.selectedSpellId);
     this.render();
   }
 
@@ -1721,6 +2295,12 @@ export class ActivationBar {
       )
     ) {
       this.stagedFireteamPartnerId = "";
+    }
+    if (!this.stagedFireteamPartnerId && !isActivated && eligibleJointPartners.length > 0) {
+      const linkedPid = u.fireteamPartnerId ?? profile.fireteamPartnerId ?? null;
+      if (linkedPid && eligibleJointPartners.some((c) => c.partnerId === linkedPid)) {
+        this.stagedFireteamPartnerId = linkedPid;
+      }
     }
 
     const hasEligibleJointPartner =
@@ -2702,7 +3282,7 @@ export class ActivationBar {
       `;
     }
 
-    // 4. CAST SPELL POPOVER
+    // 4. CAST SPELL POPOVER (M8B.5 — Complete Browser Wiring, 0 Stub Fallthroughs)
     if (this.openPopover === "spell") {
       const allowCustomSpell = canUseCustomSpellOption({
         hasMatchConfig: Boolean(state.matchConfig),
@@ -2736,48 +3316,13 @@ export class ActivationBar {
       const selectedSpellMeta = presetSpells.find(
         (sp) => sp.id === this.selectedSpellId
       );
-
-      const sinDonors = getEligibleSinDonors(
-        state,
-        ruleset,
-        profile.side,
-        profile.id
-      );
-      const totalSinPool = sinDonors.reduce((s, d) => s + d.sinCount, 0);
-      const spellRec = reconcileSinDonorQueue(
-        sinDonors,
-        this.spellSinCost,
-        this.spellSinAlloc,
-        this.spellSinQueue.donorOrder,
-        this.spellSinQueue.autoFilledCount
-      );
-      this.spellSinAlloc = spellRec.allocation;
-      this.spellSinQueue = {
-        donorOrder: spellRec.donorOrder,
-        autoFilledCount: spellRec.autoFilledCount,
-      };
-      const spellSinReady = isSinAllocationComplete(
-        sinDonors,
-        this.spellSinCost,
-        this.spellSinAlloc
-      );
-
-      const activeSpellKey =
+      const canonSpellId =
         this.selectedSpellId === "__custom__"
-          ? this.customSpellName.trim() || "custom_spell"
-          : this.selectedSpellId;
-      const castCheck = canCastDistinctSpell(
-        act.spellsCastIds,
-        activeSpellKey,
-        econ.hasShroudOfBalak,
-        act.refereeOverride
-      );
-      const insufficientSin =
-        this.spellSinCost > 0 &&
-        (totalSinPool < this.spellSinCost || !spellSinReady);
-      const isLeftHandPathSpell =
-        this.selectedSpellId === LEFT_HAND_PATH_SPELL_ID;
+          ? "__custom__"
+          : resolveCanonicalSpellId(this.selectedSpellId, ruleset.catalog) ??
+            this.selectedSpellId;
 
+      const isLeftHandPathSpell = canonSpellId === LEFT_HAND_PATH_SPELL_ID;
       const isCombatPanelSpell =
         Boolean(this.callbacks.onOpenCombatPanel) &&
         [
@@ -2788,33 +3333,861 @@ export class ActivationBar {
           "up_goetic_pride_lightofsamael",
           "up_foolsreward",
           "up_necroticgaze",
-        ].includes(this.selectedSpellId);
+        ].includes(canonSpellId);
+
+      const WIRED_DIRECT_SPELLS = new Set([
+        "up_slavemaster",
+        "up_entropysarrow",
+        "up_exquisitepain",
+        "up_covetedposition",
+        "up_whatisyoursismine",
+        "up_greedyhearts",
+        "up_calloftheflesh",
+        "up_uncaringgluttony",
+        "up_goeticportal",
+      ]);
+      const isWiredDirectSpell = WIRED_DIRECT_SPELLS.has(canonSpellId);
+      const isVariableTierSpell =
+        canonSpellId === "up_exquisitepain" ||
+        canonSpellId === "up_whatisyoursismine";
+      const isParkedSpell = canonSpellId === "up_undocreation";
+      const isNonActionSpell =
+        canonSpellId !== "__custom__" &&
+        !isLeftHandPathSpell &&
+        !isCombatPanelSpell &&
+        !isWiredDirectSpell &&
+        !isParkedSpell &&
+        !spellUsesCastSpellAction(canonSpellId, ruleset.catalog);
+
+      const costEval =
+        canonSpellId !== "__custom__"
+          ? resolveEffectiveGoeticSpellCost({
+              state,
+              casterId: profile.id,
+              spellId: canonSpellId,
+              requestedTier: this.spellSinCost,
+              catalog: ruleset.catalog,
+            })
+          : {
+              effectiveCost: this.spellSinCost,
+              resolvedTier: this.spellSinCost,
+              freeByBrandOfMoloch: false,
+            };
+
+      const isFreeByBrandOfMoloch = costEval.freeByBrandOfMoloch;
+      const effectiveFuelCost =
+        canonSpellId === "__custom__"
+          ? this.spellSinCost
+          : costEval.effectiveCost;
+      const resolvedTier =
+        canonSpellId === "__custom__"
+          ? this.spellSinCost
+          : costEval.resolvedTier;
+
+      const sinDonors = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      );
+      const totalSinPool = sinDonors.reduce((s, d) => s + d.sinCount, 0);
+      const fuelWord = sinDonors.some((d) => d.markerId === "blood")
+        ? "Blood"
+        : "Sin";
+
+      if (!isFreeByBrandOfMoloch && effectiveFuelCost > 0) {
+        const spellRec = reconcileSinDonorQueue(
+          sinDonors,
+          effectiveFuelCost,
+          this.spellSinAlloc,
+          this.spellSinQueue.donorOrder,
+          this.spellSinQueue.autoFilledCount
+        );
+        this.spellSinAlloc = spellRec.allocation;
+        this.spellSinQueue = {
+          donorOrder: spellRec.donorOrder,
+          autoFilledCount: spellRec.autoFilledCount,
+        };
+      }
+      const spellSinReady =
+        isFreeByBrandOfMoloch ||
+        effectiveFuelCost <= 0 ||
+        isSinAllocationComplete(sinDonors, effectiveFuelCost, this.spellSinAlloc);
+
+      const activeSpellKey =
+        this.selectedSpellId === "__custom__"
+          ? this.customSpellName.trim() || "custom_spell"
+          : canonSpellId;
+      const castCheck = canCastDistinctSpell(
+        act.spellsCastIds,
+        activeSpellKey,
+        econ.hasShroudOfBalak,
+        act.refereeOverride
+      );
+      const goeticCastCheck =
+        isWiredDirectSpell && canonSpellId !== "up_entropysarrow"
+          ? canCastGoeticSpell(state, ruleset, profile.id, canonSpellId, {
+              requestedTier: resolvedTier,
+            })
+          : { canCast: true, reason: null };
+
+      const insufficientSin =
+        !isFreeByBrandOfMoloch &&
+        effectiveFuelCost > 0 &&
+        (totalSinPool < effectiveFuelCost || !spellSinReady);
 
       const spellSinBounds = resolveSpellSinCostBounds(
         this.selectedSpellId,
         presetSpells,
-        this.spellSinCost
+        effectiveFuelCost
       );
 
       const donorChipsHtml =
-        this.spellSinCost > 0
+        isFreeByBrandOfMoloch || effectiveFuelCost > 0
           ? renderSinDonorChipsHtml({
               groupKey: "act-spell-sin",
               donors: sinDonors,
-              cost: this.spellSinCost,
-              maxSinCost: spellSinBounds.maxSinCost,
+              cost: effectiveFuelCost,
+              maxSinCost: isFreeByBrandOfMoloch
+                ? 0
+                : isWiredDirectSpell && !isVariableTierSpell
+                ? effectiveFuelCost
+                : spellSinBounds.maxSinCost,
               sinCostStep: spellSinBounds.sinCostStep,
               allocation: this.spellSinAlloc,
               donorOrder: this.spellSinQueue.donorOrder,
               autoFilledCount: this.spellSinQueue.autoFilledCount,
+              freeByBrandOfMoloch: isFreeByBrandOfMoloch,
             })
           : "";
+
+      // Build spell-specific interactive controls & readiness checks for all 9 direct spells
+      let spellDetailHtml = "";
+      let directCommitReady = true;
+      let directCommitLabel = `✦ Cast ${selectedSpellMeta?.name ?? "Spell"}`;
+      let directBlockReason: string | null = null;
+
+      if (canonSpellId === "up_slavemaster") {
+        const yfs = this.listSlavemasterYokeFiends(state, ruleset, profile.id);
+        if (
+          yfs.length > 0 &&
+          !yfs.some((y) => y.unitId === this.spellTargetUnitId)
+        ) {
+          this.spellTargetUnitId = yfs[0].unitId;
+          this.spellSlavemasterTargetId = "";
+          this.spellSlavemasterMoveTo = null;
+        }
+        const activeYf = yfs.find((y) => y.unitId === this.spellTargetUnitId) ?? null;
+        const cmd = this.spellSlavemasterCommand;
+        const combatTargets =
+          activeYf && (cmd === "shoot" || cmd === "fight")
+            ? this.listSlavemasterCombatTargets(state, ruleset, activeYf.unitId, cmd)
+            : [];
+        if (
+          combatTargets.length > 0 &&
+          !combatTargets.some((t) => t.unitId === this.spellSlavemasterTargetId)
+        ) {
+          this.spellSlavemasterTargetId = combatTargets[0].unitId;
+        }
+        if (!activeYf) {
+          directCommitReady = false;
+          directBlockReason = 'No friendly Yoke Fiend within 18.0".';
+        } else if ((cmd === "shoot" || cmd === "fight") && combatTargets.length === 0) {
+          directCommitReady = false;
+          directBlockReason = `[${activeYf.code}] has no legal ${cmd === "shoot" ? "Shoot" : "Fight"} targets right now.`;
+        } else if (cmd === "move" && !this.spellSlavemasterMoveTo) {
+          directCommitReady = false;
+        }
+        directCommitLabel = activeYf
+          ? cmd === "sacrifice"
+            ? `⛓ Sacrifice [${activeYf.code}]`
+            : `⛓ Command [${activeYf.code}] (${cmd[0].toUpperCase()}${cmd.slice(1)})`
+          : "⛓ Cast Slavemaster";
+
+        const yfChipsHtml =
+          yfs.length > 0
+            ? yfs
+                .map(
+                  (y) => `
+                <button type="button" class="mini-btn${
+                  y.unitId === this.spellTargetUnitId ? " primary-mini" : ""
+                }" data-spell-tgt-chip="${escapeHtml(y.unitId)}" data-ft-partner-id="${escapeHtml(
+                    y.unitId
+                  )}" data-ft-anchor-id="${escapeHtml(profile.id)}">
+                  [${escapeHtml(y.code)}] ${escapeHtml(y.name)} (${y.gap3D.toFixed(1)}")
+                </button>`
+                )
+                .join("")
+            : `<span class="rs-micro-hint">No live friendly Yoke Fiends within 18.0".</span>`;
+
+        const cmdBtnsHtml = (["move", "shoot", "fight", "sacrifice"] as const)
+          .map((c) => {
+            const labels = {
+              move: "🏃 Move",
+              shoot: "🎯 Shoot",
+              fight: "🗡 Fight",
+              sacrifice: "☠ Sacrifice",
+            };
+            return `<button type="button" class="mini-btn${
+              cmd === c ? " primary-mini" : ""
+            }" data-slavemaster-cmd="${c}">${labels[c]}</button>`;
+          })
+          .join("");
+
+        let cmdTargetHtml = "";
+        if (activeYf && (cmd === "shoot" || cmd === "fight")) {
+          cmdTargetHtml =
+            combatTargets.length > 0
+              ? `<div>
+                  <label class="field-label" for="act-spell-sm-target">${
+                    cmd === "shoot" ? "Ranged Target" : "Melee Target"
+                  }</label>
+                  <select id="act-spell-sm-target" class="field-input compact-select">
+                    ${combatTargets
+                      .map(
+                        (t) =>
+                          `<option value="${escapeHtml(t.unitId)}" ${
+                            t.unitId === this.spellSlavemasterTargetId ? "selected" : ""
+                          }>[${escapeHtml(t.code)}] ${escapeHtml(t.name)} (${escapeHtml(
+                            t.weaponLabel
+                          )})</option>`
+                      )
+                      .join("")}
+                  </select>
+                </div>`
+              : `<div class="act-screen-warn">[${escapeHtml(
+                  activeYf.code
+                )}] has no legal ${cmd === "shoot" ? "Shoot" : "Fight"} targets.</div>`;
+        } else if (activeYf && cmd === "move") {
+          cmdTargetHtml = this.spellSlavemasterMoveTo
+            ? `<div class="rs-micro-hint">✓ Move destination staged: (${this.spellSlavemasterMoveTo.x.toFixed(
+                1
+              )}", ${this.spellSlavemasterMoveTo.y.toFixed(1)}") — click board to adjust.</div>`
+            : `<div class="rs-micro-hint">📍 Click a spot on the board within ${activeYf.move}" of [${escapeHtml(
+                activeYf.code
+              )}] to stage its Move.</div>`;
+        }
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_slavemaster">
+            <div class="field-label">1. Select Friendly Yoke Fiend (≤18.0")</div>
+            <div class="act-spell-chip-row">${yfChipsHtml}</div>
+            <div class="field-label">2. Command</div>
+            <div class="act-spell-chip-row">${cmdBtnsHtml}</div>
+            ${cmdTargetHtml}
+          </div>
+        `;
+      } else if (canonSpellId === "up_entropysarrow") {
+        const deferOk = econ.deferStatus.enabled || act.refereeOverride;
+        directCommitReady = deferOk;
+        directBlockReason = !deferOk
+          ? econ.deferStatus.reason ?? "Entropy's Arrow must be your first ACTION."
+          : null;
+        directCommitLabel = "⏳ Cast Entropy's Arrow (Defer)";
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_entropysarrow">
+            <div class="rs-micro-hint">
+              ${
+                isFreeByBrandOfMoloch
+                  ? "🔥 FREE via Brand of Moloch"
+                  : `Cost 2 ${fuelWord}`
+              } • Must be first ACTION: immediately ends [${escapeHtml(
+                profile.code
+              )}]'s Activation and moves it to ⏳ Deferred (activates at end of Turn).
+            </div>
+          </div>
+        `;
+      } else if (canonSpellId === "up_exquisitepain") {
+        const targets = this.listExquisitePainTargets(state, ruleset, profile.id);
+        if (
+          targets.length > 0 &&
+          !targets.some((t) => t.unitId === this.spellTargetUnitId)
+        ) {
+          this.spellTargetUnitId = targets[0].unitId;
+        }
+        const activeTgt =
+          targets.find((t) => t.unitId === this.spellTargetUnitId) ?? null;
+        if (!activeTgt) {
+          directCommitReady = false;
+          directBlockReason = "No live target in 2.5D Line of Sight.";
+        }
+        const effFid =
+          resolveUnitEffectiveFactionId(state, ruleset.catalog, profile) ?? "";
+        const isLustCaster =
+          /lust/i.test(effFid) ||
+          /lust/i.test(state.rosters[profile.side].faction ?? "");
+        const showVetiti = Boolean(
+          activeTgt &&
+            activeTgt.isFriendly &&
+            !activeTgt.isSelf &&
+            isLustCaster &&
+            resolvedTier >= 2
+        );
+        const tierPillsHtml = isFreeByBrandOfMoloch
+          ? `<span class="cbt-joint-rule-pill is-concentrated">🔥 FREE [Tier 3 — +3 Blood]</span>`
+          : ([1, 2, 3] as const)
+              .map(
+                (t) =>
+                  `<button type="button" class="mini-btn${
+                    resolvedTier === t ? " primary-mini" : ""
+                  }" data-spell-tier="${t}">Tier ${t} (+${t} 🩸)</button>`
+              )
+              .join("");
+
+        directCommitLabel = activeTgt
+          ? showVetiti && this.spellExquisiteUseVetiti
+            ? `✦ Cast on [${activeTgt.code}] (+1 🩸 / +1 Sin)`
+            : `✦ Cast on [${activeTgt.code}] (+${resolvedTier} 🩸)`
+          : "✦ Cast Exquisite Pain";
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_exquisitepain">
+            <div class="act-spell-chip-row">${tierPillsHtml}</div>
+            <label class="field-label" for="act-spell-target-select">Target in 2.5D LoS (or click on board)</label>
+            <select id="act-spell-target-select" class="field-input compact-select">
+              ${
+                targets.length > 0
+                  ? targets
+                      .map(
+                        (t) =>
+                          `<option value="${escapeHtml(t.unitId)}" ${
+                            t.unitId === this.spellTargetUnitId ? "selected" : ""
+                          }>[${escapeHtml(t.code)}] ${escapeHtml(t.name)}${
+                            t.isSelf ? " (Self)" : t.isFriendly ? " (Ally)" : " (Enemy)"
+                          }</option>`
+                      )
+                      .join("")
+                  : `<option value="">No targets in LoS</option>`
+              }
+            </select>
+            ${
+              showVetiti
+                ? `<label class="checkbox-row">
+                    <input type="checkbox" id="act-spell-vetiti-toggle" ${
+                      this.spellExquisiteUseVetiti ? "checked" : ""
+                    } />
+                    <span>Vetiti Voluptas (Lust): place 1 Blood on [${escapeHtml(
+                      activeTgt!.code
+                    )}] &amp; gain +1 Sin on [${escapeHtml(profile.code)}]</span>
+                  </label>`
+                : ""
+            }
+          </div>
+        `;
+      } else if (canonSpellId === "up_covetedposition") {
+        const targets = listCovetedPositionTargets(state, ruleset, profile.id);
+        if (
+          targets.length > 0 &&
+          !targets.some((t) => t.unitId === this.spellTargetUnitId)
+        ) {
+          this.spellTargetUnitId = targets[0].unitId;
+        }
+        const activeTgt =
+          targets.find((t) => t.unitId === this.spellTargetUnitId) ?? null;
+        if (!activeTgt) {
+          directCommitReady = false;
+          directBlockReason =
+            'No eligible model (≤12.0", 2.5D LoS, >1.0" from all other models).';
+        }
+        directCommitLabel = activeTgt
+          ? `🌀 Swap Places with [${activeTgt.code}]`
+          : "🌀 Cast Coveted Position";
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_covetedposition">
+            <div class="field-label">Target ≤12.0" in LoS &amp; Isolated &gt;1.0" (click chip or board)</div>
+            <div class="act-spell-chip-row">
+              ${
+                targets.length > 0
+                  ? targets
+                      .map(
+                        (t) => `
+                      <button type="button" class="mini-btn${
+                        t.unitId === this.spellTargetUnitId ? " primary-mini" : ""
+                      }" data-spell-tgt-chip="${escapeHtml(t.unitId)}" data-ft-partner-id="${escapeHtml(
+                          t.unitId
+                        )}" data-ft-anchor-id="${escapeHtml(profile.id)}">
+                        [${escapeHtml(t.code)}] ${escapeHtml(t.name)} (${t.gapInches.toFixed(1)}")
+                      </button>`
+                      )
+                      .join("")
+                  : `<span class="rs-micro-hint">No isolated targets within 12.0" in LoS.</span>`
+              }
+            </div>
+          </div>
+        `;
+      } else if (canonSpellId === "up_whatisyoursismine") {
+        const targets = listWhatIsYoursIsMineTargets(state, ruleset, profile.id);
+        if (
+          targets.length > 0 &&
+          !targets.some((t) => t.unitId === this.spellTargetUnitId)
+        ) {
+          this.spellTargetUnitId = targets[0].unitId;
+          this.spellTransferSeedKey = "";
+        }
+        const activeTgt =
+          targets.find((t) => t.unitId === this.spellTargetUnitId) ?? null;
+        const seedKey = activeTgt
+          ? `wyim:${activeTgt.unitId}:${resolvedTier}:${activeTgt.available.blood}:${activeTgt.available.blessing}:${activeTgt.available.sin}`
+          : "";
+        if (activeTgt && this.spellTransferSeedKey !== seedKey) {
+          this.spellTransferSeedKey = seedKey;
+          const counts: Record<"blood" | "blessing" | "sin" | "infection", number> = {
+            blood: 0,
+            blessing: 0,
+            sin: 0,
+            infection: 0,
+          };
+          let rem = resolvedTier;
+          const prio: Array<"blessing" | "sin" | "blood"> =
+            activeTgt.side === profile.side
+              ? ["blood", "sin", "blessing"]
+              : ["blessing", "sin", "blood"];
+          for (const mk of prio) {
+            if (rem <= 0) break;
+            const take = Math.min(rem, activeTgt.available[mk]);
+            counts[mk] = take;
+            rem -= take;
+          }
+          this.spellTransferCounts = { [activeTgt.unitId]: counts };
+        }
+        const curCounts = activeTgt
+          ? this.spellTransferCounts[activeTgt.unitId] ?? {
+              blood: 0,
+              blessing: 0,
+              sin: 0,
+              infection: 0,
+            }
+          : { blood: 0, blessing: 0, sin: 0, infection: 0 };
+        const totalSelected =
+          curCounts.blood + curCounts.blessing + curCounts.sin;
+        if (!activeTgt) {
+          directCommitReady = false;
+          directBlockReason =
+            "No model in 2.5D LoS carrying transferable Blood, Blessing, or Sin.";
+        } else if (totalSelected <= 0) {
+          directCommitReady = false;
+        }
+        const tierPillsHtml = isFreeByBrandOfMoloch
+          ? `<span class="cbt-joint-rule-pill is-concentrated">🔥 FREE [Tier 3 — up to 3 markers]</span>`
+          : ([1, 2, 3] as const)
+              .map(
+                (t) =>
+                  `<button type="button" class="mini-btn${
+                    resolvedTier === t ? " primary-mini" : ""
+                  }" data-spell-tier="${t}">Tier ${t} (≤${t})</button>`
+              )
+              .join("");
+        const steppersHtml = activeTgt
+          ? (
+              [
+                { k: "blood" as const, lbl: "🩸 Blood" },
+                { k: "blessing" as const, lbl: "✨ Blessing" },
+                { k: "sin" as const, lbl: "😈 Sin" },
+              ] as const
+            )
+              .map(({ k, lbl }) => {
+                const avail = activeTgt.available[k];
+                const val = curCounts[k];
+                const canInc = val < avail && totalSelected < resolvedTier;
+                return `
+                  <span class="act-spell-stepper-chip" title="${escapeHtml(
+                    k === "blood" && activeTgt.bloodBlockedReason
+                      ? activeTgt.bloodBlockedReason
+                      : `Available: ${avail}`
+                  )}">
+                    <span>${lbl}</span>
+                    <button type="button" class="step-btn" data-transfer-unit="${escapeHtml(
+                      activeTgt.unitId
+                    )}" data-transfer-mk="${k}" data-transfer-delta="-1" ${
+                  val <= 0 ? "disabled" : ""
+                }>−</button>
+                    <strong>${val}/${avail}</strong>
+                    <button type="button" class="step-btn" data-transfer-unit="${escapeHtml(
+                      activeTgt.unitId
+                    )}" data-transfer-mk="${k}" data-transfer-delta="1" ${
+                  !canInc ? "disabled" : ""
+                }>+</button>
+                  </span>
+                `;
+              })
+              .join("")
+          : "";
+        directCommitLabel = activeTgt
+          ? `✦ Transfer ${totalSelected} Marker${totalSelected === 1 ? "" : "s"} from [${activeTgt.code}]`
+          : "✦ Cast What is Yours is Mine";
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_whatisyoursismine">
+            <div class="act-spell-chip-row">${tierPillsHtml}</div>
+            <label class="field-label" for="act-spell-target-select">Target in 2.5D LoS (never Infection)</label>
+            <select id="act-spell-target-select" class="field-input compact-select">
+              ${
+                targets.length > 0
+                  ? targets
+                      .map(
+                        (t) =>
+                          `<option value="${escapeHtml(t.unitId)}" ${
+                            t.unitId === this.spellTargetUnitId ? "selected" : ""
+                          }>[${escapeHtml(t.code)}] ${escapeHtml(t.name)} (🩸${t.available.blood} ✨${t.available.blessing} 😈${t.available.sin})</option>`
+                      )
+                      .join("")
+                  : `<option value="">No eligible targets in LoS</option>`
+              }
+            </select>
+            ${
+              activeTgt
+                ? `<div class="act-spell-chip-row">${steppersHtml}</div>`
+                : ""
+            }
+            ${
+              activeTgt?.bloodBlockedReason
+                ? `<div class="rs-micro-hint">⚠ ${escapeHtml(
+                    activeTgt.bloodBlockedReason
+                  )}</div>`
+                : ""
+            }
+          </div>
+        `;
+      } else if (canonSpellId === "up_greedyhearts") {
+        const donors = collectGreedyHeartsEligibleDonors(
+          state,
+          ruleset,
+          profile.id
+        );
+        const seedKey = `gh:${donors
+          .map(
+            (d) =>
+              `${d.unitId}:${d.available.blood},${d.available.blessing},${d.available.infection},${d.available.sin}`
+          )
+          .join("|")}`;
+        if (this.spellTransferSeedKey !== seedKey) {
+          this.spellTransferSeedKey = seedKey;
+          const nextMap: Record<
+            string,
+            Record<"blood" | "blessing" | "sin" | "infection", number>
+          > = {};
+          for (const d of donors) {
+            nextMap[d.unitId] = { blood: 0, blessing: 0, sin: 0, infection: 0 };
+          }
+          let rem = 6;
+          for (const mk of ["blessing", "sin", "infection", "blood"] as const) {
+            for (const d of donors) {
+              if (rem <= 0) break;
+              const take = Math.min(rem, d.available[mk]);
+              nextMap[d.unitId][mk] = take;
+              rem -= take;
+            }
+          }
+          this.spellTransferCounts = nextMap;
+        }
+        let totalSelected = 0;
+        for (const d of donors) {
+          const c = this.spellTransferCounts[d.unitId];
+          if (c) totalSelected += c.blood + c.blessing + c.sin + c.infection;
+        }
+        if (donors.length === 0) {
+          directCommitReady = false;
+          directBlockReason =
+            'No model within 3.0" meets the Weregild Threshold with transferable markers.';
+        } else if (totalSelected <= 0) {
+          directCommitReady = false;
+        }
+        directCommitLabel = `✦ Seize ${totalSelected}/6 Markers`;
+        const rowsHtml =
+          donors.length > 0
+            ? donors
+                .map((d) => {
+                  const c = this.spellTransferCounts[d.unitId] ?? {
+                    blood: 0,
+                    blessing: 0,
+                    sin: 0,
+                    infection: 0,
+                  };
+                  const mkBtns = (
+                    [
+                      { k: "blessing" as const, lbl: "✨" },
+                      { k: "sin" as const, lbl: "😈" },
+                      { k: "infection" as const, lbl: "☣" },
+                      { k: "blood" as const, lbl: "🩸" },
+                    ] as const
+                  )
+                    .filter(({ k }) => d.available[k] > 0)
+                    .map(({ k, lbl }) => {
+                      const val = c[k];
+                      const canInc = val < d.available[k] && totalSelected < 6;
+                      return `
+                        <span class="act-spell-stepper-chip">
+                          <span>${lbl}</span>
+                          <button type="button" class="step-btn" data-transfer-unit="${escapeHtml(
+                            d.unitId
+                          )}" data-transfer-mk="${k}" data-transfer-delta="-1" ${
+                        val <= 0 ? "disabled" : ""
+                      }>−</button>
+                          <strong>${val}/${d.available[k]}</strong>
+                          <button type="button" class="step-btn" data-transfer-unit="${escapeHtml(
+                            d.unitId
+                          )}" data-transfer-mk="${k}" data-transfer-delta="1" ${
+                        !canInc ? "disabled" : ""
+                      }>+</button>
+                        </span>
+                      `;
+                    })
+                    .join("");
+                  return `
+                    <div class="act-spell-gh-row">
+                      <strong>[${escapeHtml(d.code)}] ${escapeHtml(d.name)}</strong>
+                      <div class="act-spell-chip-row">${mkBtns}</div>
+                    </div>
+                  `;
+                })
+                .join("")
+            : `<span class="rs-micro-hint">No Weregild-qualifying models within 3.0" with markers.</span>`;
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_greedyhearts">
+            <div class="field-label">Weregild-Qualifying Models ≤3.0" (Selected ${totalSelected}/6)</div>
+            ${rowsHtml}
+          </div>
+        `;
+      } else if (canonSpellId === "up_calloftheflesh") {
+        directCommitLabel = "✦ Cast Call of the Flesh (Ends Activation)";
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_calloftheflesh">
+            <div class="rs-micro-hint">
+              ${
+                isFreeByBrandOfMoloch
+                  ? "🔥 FREE via Brand of Moloch"
+                  : `Cost 2 ${fuelWord}`
+              } • Immediately ends [${escapeHtml(
+                profile.code
+              )}]'s Activation &amp; compels opponent's next Activation to Move/Charge/Retreat toward [${escapeHtml(
+                profile.code
+              )}] (cannot attack [${escapeHtml(profile.code)}] this Turn).
+            </div>
+          </div>
+        `;
+      } else if (canonSpellId === "up_uncaringgluttony") {
+        const targets = listUncaringGluttonyTargets(state, ruleset, profile.id);
+        if (
+          targets.length > 0 &&
+          !targets.some((t) => t.unitId === this.spellTargetUnitId)
+        ) {
+          this.spellTargetUnitId = targets[0].unitId;
+          this.spellGluttonyEquipmentId =
+            targets[0].eligibleEquipment[0]?.id ?? "";
+        }
+        const activeTgt =
+          targets.find((t) => t.unitId === this.spellTargetUnitId) ?? null;
+        if (
+          activeTgt &&
+          !activeTgt.eligibleEquipment.some(
+            (e) => e.id === this.spellGluttonyEquipmentId
+          )
+        ) {
+          this.spellGluttonyEquipmentId =
+            activeTgt.eligibleEquipment[0]?.id ?? "";
+        }
+        const activeEq = activeTgt?.eligibleEquipment.find(
+          (e) => e.id === this.spellGluttonyEquipmentId
+        );
+        if (!activeTgt || !activeEq) {
+          directCommitReady = false;
+          directBlockReason =
+            "No unactivated enemy model carries an eligible Equipment item.";
+        }
+        directCommitLabel =
+          activeTgt && activeEq
+            ? `✦ Chew ${activeEq.name} on [${activeTgt.code}]`
+            : "✦ Cast Uncaring Gluttony";
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_uncaringgluttony">
+            <label class="field-label" for="act-spell-target-select">Unactivated Enemy Model</label>
+            <select id="act-spell-target-select" class="field-input compact-select">
+              ${
+                targets.length > 0
+                  ? targets
+                      .map(
+                        (t) =>
+                          `<option value="${escapeHtml(t.unitId)}" ${
+                            t.unitId === this.spellTargetUnitId ? "selected" : ""
+                          }>[${escapeHtml(t.code)}] ${escapeHtml(t.name)} (${
+                            t.eligibleEquipment.length
+                          } Equipment)</option>`
+                      )
+                      .join("")
+                  : `<option value="">No eligible unactivated enemies</option>`
+              }
+            </select>
+            ${
+              activeTgt
+                ? `
+                  <label class="field-label" for="act-spell-gluttony-eq">Strict Equipment Item to Disable</label>
+                  <select id="act-spell-gluttony-eq" class="field-input compact-select">
+                    ${activeTgt.eligibleEquipment
+                      .map(
+                        (eq) =>
+                          `<option value="${escapeHtml(eq.id)}" ${
+                            eq.id === this.spellGluttonyEquipmentId ? "selected" : ""
+                          }>${escapeHtml(eq.name)}</option>`
+                      )
+                      .join("")}
+                  </select>
+                `
+                : ""
+            }
+          </div>
+        `;
+      } else if (canonSpellId === "up_goeticportal") {
+        const abductables = listGoeticPortalAbductableEnemies(
+          state,
+          ruleset,
+          profile.id
+        );
+        const hasAbductables = abductables.length > 0;
+        const needsAbductSpot =
+          Boolean(this.spellPortalDestPos) &&
+          hasAbductables &&
+          Boolean(this.spellPortalAbductUnitId);
+        if (!this.spellPortalDestPos) {
+          directCommitReady = false;
+        } else if (needsAbductSpot && !this.spellPortalAbductDestPos) {
+          directCommitReady = false;
+        }
+        const fallMin = ruleset.movement.fallMinDropInches ?? 3.0;
+        const fallCueHtml =
+          this.spellPortalAbductDestPos &&
+          this.spellPortalAbductDropInches >= fallMin - 1e-4
+            ? `<span class="act-risky-pill">⚠ Fall ${this.spellPortalAbductDropInches.toFixed(
+                1
+              )}"!</span>`
+            : this.spellPortalAbductDestPos &&
+              this.spellPortalAbductDropInches > 0.05
+            ? `<span class="rs-micro-hint">↓ Drop ${this.spellPortalAbductDropInches.toFixed(
+                1
+              )}"</span>`
+            : "";
+        directCommitLabel = "✦ Commit Goetic Portal";
+
+        const stage1Summary = this.spellPortalDestPos
+          ? `<div class="rs-micro-hint">✓ Stage 1 Warlock Spot: (${this.spellPortalDestPos.x.toFixed(
+              1
+            )}", ${this.spellPortalDestPos.y.toFixed(1)}", Z ${this.spellPortalDestPos.z.toFixed(
+              1
+            )}") <button type="button" id="act-portal-repick-warlock" class="mini-btn">↺ Re-pick</button></div>`
+          : `<div class="rs-micro-hint">📍 Stage 1: Click a standable spot inside the 6.0" ring on the board.</div>`;
+
+        const stage2Html =
+          this.spellPortalDestPos && hasAbductables
+            ? `
+              <label class="field-label" for="act-portal-abduct-select">Stage 2: Optional ≤32mm Enemy Abduction (started ≤1.0")</label>
+              <select id="act-portal-abduct-select" class="field-input compact-select">
+                ${abductables
+                  .map(
+                    (a) =>
+                      `<option value="${escapeHtml(a.unitId)}" ${
+                        a.unitId === this.spellPortalAbductUnitId ? "selected" : ""
+                      }>Abduct [${escapeHtml(a.code)}] ${escapeHtml(a.name)} (${
+                        a.baseMm
+                      }mm)</option>`
+                  )
+                  .join("")}
+                <option value="" ${
+                  this.spellPortalAbductUnitId === "" ? "selected" : ""
+                }>None — Teleport Solo</option>
+              </select>
+              ${
+                this.spellPortalAbductUnitId
+                  ? this.spellPortalAbductDestPos
+                    ? `<div class="rs-micro-hint">✓ Drop spot staged (${this.spellPortalAbductDestPos.x.toFixed(
+                        1
+                      )}", ${this.spellPortalAbductDestPos.y.toFixed(1)}") ${fallCueHtml}</div>`
+                    : `<div class="rs-micro-hint">📍 Click within 1.0" of Warlock's staged spot (over a ledge triggers ⚠ Fall!).</div>`
+                  : `<div class="rs-micro-hint">Teleporting solo — ready to commit.</div>`
+              }
+            `
+            : this.spellPortalDestPos
+            ? `<div class="rs-micro-hint">No ≤32mm enemy within 1.0" — ready to teleport solo.</div>`
+            : "";
+
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_goeticportal">
+            ${stage1Summary}
+            ${stage2Html}
+          </div>
+        `;
+      } else if (isParkedSpell) {
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="up_undocreation">
+            <div class="act-screen-warn">⚠ v0.1 — Undo Creation mutates battlefield terrain (queued for M8C.1).</div>
+          </div>
+        `;
+      } else if (isNonActionSpell) {
+        spellDetailHtml = `
+          <div class="act-spell-detail-box" data-spell-ui="non_action">
+            <div class="rs-micro-hint">${escapeHtml(
+              selectedSpellMeta?.usageHint ??
+                "Triggered inline inside Combat, Dash, Retreat, or as a Reaction."
+            )}</div>
+          </div>
+        `;
+      }
 
       const customOptionHtml = allowCustomSpell
         ? `<option value="__custom__" ${
             this.selectedSpellId === "__custom__" ? "selected" : ""
           }>Custom Spell...</option>`
         : "";
+
+      const showGenericCostStepper =
+        canonSpellId === "__custom__" ||
+        isCombatPanelSpell ||
+        (!isWiredDirectSpell &&
+          !isLeftHandPathSpell &&
+          !isParkedSpell &&
+          !isNonActionSpell);
+
+      const finalActionBtnHtml = isLeftHandPathSpell
+        ? `<button type="button" id="act-spell-arm-lhp" class="action-btn primary-btn compact-btn" ${
+            insufficientSin ? "disabled" : ""
+          }>🌀 Arm 24" Teleport Ring →</button>`
+        : isCombatPanelSpell
+        ? `<button type="button" id="act-spell-open-combat" class="action-btn primary-btn compact-btn" ${
+            !castCheck.allowed || insufficientSin ? "disabled" : ""
+          } title="Arms targeting in Tactical Combat with selected Sin donors">🎯 Aim &amp; Cast in Combat →</button>`
+        : isWiredDirectSpell
+        ? `<button
+            type="button"
+            id="act-spell-direct-commit"
+            class="action-btn primary-btn compact-btn"
+            ${
+              !castCheck.allowed ||
+              !goeticCastCheck.canCast ||
+              insufficientSin ||
+              !directCommitReady
+                ? "disabled"
+                : ""
+            }
+          >${escapeHtml(directCommitLabel)}</button>`
+        : canonSpellId === "__custom__"
+        ? `<button
+            type="button"
+            id="act-spell-commit"
+            class="action-btn primary-btn compact-btn"
+            ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
+          >
+            ✦ Cast (${castCheck.currentCount}/${
+            castCheck.maxAllowed >= 99 ? "∞" : castCheck.maxAllowed
+          })
+          </button>`
+        : "";
+
+      const warnText = !castCheck.allowed
+        ? castCheck.lockReason ??
+          `Already cast ${castCheck.currentCount}/${castCheck.maxAllowed} times this activation.`
+        : !goeticCastCheck.canCast
+        ? goeticCastCheck.reason
+        : directBlockReason;
 
       return `
         <div class="act-sub-popover">
@@ -2840,8 +4213,8 @@ export class ActivationBar {
                 .map((sp) => {
                   const costLabel =
                     sp.maxCostHint && sp.maxCostHint > sp.costHint
-                      ? `${sp.costHint}-${sp.maxCostHint} Sin`
-                      : `${sp.costHint} Sin`;
+                      ? `${sp.costHint}-${sp.maxCostHint} ${fuelWord}`
+                      : `${sp.costHint} ${fuelWord}`;
                   const hintSuffix = sp.usageHint
                     ? ` • ${sp.usageHint}`
                     : "";
@@ -2875,46 +4248,36 @@ export class ActivationBar {
               : ""
           }
 
+          ${spellDetailHtml}
+
           ${donorChipsHtml}
 
           <div class="assist-mod-row">
-            <span class="assist-mod-lbl">Sin Cost</span>
-            <div class="stepper-inline">
-              <button type="button" id="act-spell-cost-dec" class="step-btn" ${
-                this.spellSinCost <= 0 ? "disabled" : ""
-              }>−</button>
-              <strong>${this.spellSinCost} Sin</strong>
-              <button type="button" id="act-spell-cost-inc" class="step-btn" ${
-                this.spellSinCost >= 6 ? "disabled" : ""
-              }>+</button>
-            </div>
             ${
-              isLeftHandPathSpell
-                ? `<button type="button" id="act-spell-arm-lhp" class="action-btn primary-btn compact-btn" ${
-                    insufficientSin ? "disabled" : ""
-                  }>🌀 Arm 24" Teleport Ring →</button>`
-                : isCombatPanelSpell
-                ? `<button type="button" id="act-spell-open-combat" class="action-btn primary-btn compact-btn" ${
-                    !castCheck.allowed || insufficientSin ? "disabled" : ""
-                  } title="Arms targeting in Tactical Combat with selected Sin donors">🎯 Aim &amp; Cast in Combat →</button>`
-                : `<button
-                    type="button"
-                    id="act-spell-commit"
-                    class="action-btn primary-btn compact-btn"
-                    ${!castCheck.allowed || insufficientSin ? "disabled" : ""}
-                  >
-                    ✦ Cast (${castCheck.currentCount}/${
-                    castCheck.maxAllowed >= 99 ? "∞" : castCheck.maxAllowed
-                  })
-                  </button>`
+              showGenericCostStepper
+                ? `
+                  <span class="assist-mod-lbl">${escapeHtml(fuelWord)} Cost</span>
+                  <div class="stepper-inline">
+                    <button type="button" id="act-spell-cost-dec" class="step-btn" ${
+                      this.spellSinCost <= 0 ? "disabled" : ""
+                    }>−</button>
+                    <strong>${this.spellSinCost} ${escapeHtml(fuelWord)}</strong>
+                    <button type="button" id="act-spell-cost-inc" class="step-btn" ${
+                      this.spellSinCost >= 6 ? "disabled" : ""
+                    }>+</button>
+                  </div>
+                `
+                : `<span class="assist-mod-lbl">${
+                    isFreeByBrandOfMoloch
+                      ? "🔥 FREE [MAX]"
+                      : `${effectiveFuelCost} ${escapeHtml(fuelWord)}`
+                  }</span>`
             }
+            ${finalActionBtnHtml}
           </div>
           ${
-            !castCheck.allowed
-              ? `<div class="act-screen-warn">${escapeHtml(
-                  castCheck.lockReason ??
-                    `Already cast ${castCheck.currentCount}/${castCheck.maxAllowed} times this activation.`
-                )}</div>`
+            warnText
+              ? `<div class="act-screen-warn">${escapeHtml(warnText)}</div>`
               : ""
           }
         </div>
@@ -3475,6 +4838,7 @@ export class ActivationBar {
       );
     }
 
+    const hasInterruptPending = hasPendingInterrupt(state);
     if (act.fireteamPartnerId) {
       const partner = this.store.findUnitProfile(act.fireteamPartnerId);
       const jointRuleTag = state.jointActivation?.nonRiskyJointRolls
@@ -3487,7 +4851,7 @@ export class ActivationBar {
           `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" data-ft-partner-id="${escapeHtml(
             partner.id
           )}" data-ft-anchor-id="${escapeHtml(profile.id)}" ${
-            state.pendingReaction ? "disabled" : ""
+            state.pendingReaction || hasInterruptPending ? "disabled" : ""
           } title="Switch active joint control to [${escapeHtml(
             partner.code
           )}] ${escapeHtml(
@@ -3509,6 +4873,7 @@ export class ActivationBar {
     } else if (
       !state.jointActivation &&
       !state.pendingReaction &&
+      !hasInterruptPending &&
       act.movementSlot === null &&
       act.moveUsedInches < 1e-4 &&
       !act.dashAttempted &&
@@ -3698,10 +5063,14 @@ export class ActivationBar {
     const subPopoverHtml = this.renderSubPopoverHtml(profile);
     const pendingSpecial = getPendingSpecialChoice(state);
     const pendingRetreatFs = getPendingRetreatFreeStrike(state);
-    const pendingSpecialGateReason = pendingSpecial
+    const pendingSpecialGateReason = hasInterruptPending
+      ? "Resolve the pending reaction first."
+      : pendingSpecial
       ? "Resolve post-roll ★ Actions choice first."
       : pendingRetreatFs
       ? "Resolve or cancel pending Retreat Free Strikes first."
+      : state.pendingReaction
+      ? "Resolve the pending combat reaction first."
       : null;
 
     const chargeDisabledAfterMove = Boolean(
@@ -3732,7 +5101,7 @@ export class ActivationBar {
                     "Left-Hand Path unavailable right now.")
           )}"
         >
-          🌀 Left-Hand Path (2 Sin • 24")${
+          🌀 Left-Hand Path<span class="act-opt-txt"> (2 Sin • 24")</span>${
             lhpAvail.castsSoFarThisActivation > 0
               ? ` ×${lhpAvail.castsSoFarThisActivation}`
               : ""
@@ -3900,7 +5269,7 @@ export class ActivationBar {
               `Taedium Operandi (Silk Bed of Sloth): +0 DICE, gain +${econ.taediumSinGain} Sin and convert next normal Success Roll into a RISKY Roll (cannot be used on Dash/Climb)`
           )}"
         >
-          ⚡ Taedium (+${econ.taediumSinGain} Sin, RISKY)
+          ⚡ Taedium<span class="act-opt-txt"> (+${econ.taediumSinGain} Sin, RISKY)</span>
         </button>
       `
         : "";
@@ -4095,7 +5464,7 @@ export class ActivationBar {
               ${overrideBadge(econ.deferStatus)}⏳ Defer
             </button>
 
-            <div class="act-sep"></div>
+            <div class="act-sep act-sep-pinned"></div>
 
             <div class="act-row-pinned">
               <button
@@ -4134,7 +5503,7 @@ export class ActivationBar {
                         profile.code
                       )}] without altering markers or Down/OoA (Ctrl+Z undoable)"
                     >
-                      ↺ Reset Activation
+                      ↺<span class="act-opt-txt"> Reset Activation</span>
                     </button>
                   `
                   : ""
@@ -4369,6 +5738,7 @@ export class ActivationBar {
           .joinPartnerId;
         if (!partnerId) return;
         const stNow = this.store.getState();
+        if (stNow.pendingReaction || hasPendingInterrupt(stNow)) return;
         const rNow = this.store.getRuleset();
         if (stNow.matchConfig && stNow.scenarioState) {
           const res = applyMatchAction(
@@ -4398,7 +5768,7 @@ export class ActivationBar {
         this.clearPartnerHighlightIfOwned();
         const nextPartnerId = act.fireteamPartnerId;
         const stNow = this.store.getState();
-        if (!nextPartnerId || stNow.pendingReaction) return;
+        if (!nextPartnerId || stNow.pendingReaction || hasPendingInterrupt(stNow)) return;
         if (stNow.matchConfig && stNow.scenarioState) {
           const res = applyMatchAction(
             stNow,
@@ -5574,43 +6944,65 @@ export class ActivationBar {
 
     // CAST SPELL POPOVER EVENTS
     if (this.openPopover === "spell") {
+      const canonSpellId =
+        this.selectedSpellId === "__custom__"
+          ? "__custom__"
+          : resolveCanonicalSpellId(this.selectedSpellId, ruleset.catalog) ??
+            this.selectedSpellId;
       const spellSinDonors = getEligibleSinDonors(
         state,
         ruleset,
         profile.side,
         profile.id
       );
+      const costEval =
+        canonSpellId !== "__custom__"
+          ? resolveEffectiveGoeticSpellCost({
+              state,
+              casterId: profile.id,
+              spellId: canonSpellId,
+              requestedTier: this.spellSinCost,
+              catalog: ruleset.catalog,
+            })
+          : {
+              effectiveCost: this.spellSinCost,
+              resolvedTier: this.spellSinCost,
+              freeByBrandOfMoloch: false,
+            };
 
       const spellSinBounds = resolveSpellSinCostBounds(
         this.selectedSpellId,
         econ.knownSpells,
-        this.spellSinCost
+        costEval.effectiveCost
       );
 
-      bindSinDonorChipEvents(this.rootEl, {
-        groupKey: "act-spell-sin",
-        donors: spellSinDonors,
-        cost: this.spellSinCost,
-        maxSinCost: spellSinBounds.maxSinCost,
-        sinCostStep: spellSinBounds.sinCostStep,
-        currentAllocation: this.spellSinAlloc,
-        donorOrder: this.spellSinQueue.donorOrder,
-        autoFilledCount: this.spellSinQueue.autoFilledCount,
-        onAutoBumpRequiredCost: (newCost, _alloc, nextQueue) => {
-          this.spellSinCost = Math.min(6, Math.max(0, newCost));
-          if (nextQueue) this.spellSinQueue = nextQueue;
-        },
-        onChange: (next, _newCost, nextQueue) => {
-          this.spellSinAlloc = next;
-          if (nextQueue) this.spellSinQueue = nextQueue;
-          this.render();
-        },
-      });
+      if (!costEval.freeByBrandOfMoloch && costEval.effectiveCost > 0) {
+        bindSinDonorChipEvents(this.rootEl, {
+          groupKey: "act-spell-sin",
+          donors: spellSinDonors,
+          cost: costEval.effectiveCost,
+          maxSinCost: spellSinBounds.maxSinCost,
+          sinCostStep: spellSinBounds.sinCostStep,
+          currentAllocation: this.spellSinAlloc,
+          donorOrder: this.spellSinQueue.donorOrder,
+          autoFilledCount: this.spellSinQueue.autoFilledCount,
+          onAutoBumpRequiredCost: (newCost, _alloc, nextQueue) => {
+            this.spellSinCost = Math.min(6, Math.max(0, newCost));
+            if (nextQueue) this.spellSinQueue = nextQueue;
+          },
+          onChange: (next, _newCost, nextQueue) => {
+            this.spellSinAlloc = next;
+            if (nextQueue) this.spellSinQueue = nextQueue;
+            this.render();
+          },
+        });
+      }
 
       this.rootEl
         .querySelector<HTMLSelectElement>("#act-spell-select")
         ?.addEventListener("change", (e) => {
           this.selectedSpellId = (e.target as HTMLSelectElement).value;
+          this.resetSpellSpecificState();
           const match = econ.knownSpells.find(
             (s) => s.id === this.selectedSpellId
           );
@@ -5627,16 +7019,330 @@ export class ActivationBar {
           ) {
             this.spellSinCost = 1;
           }
-          const seeded = seedFrontlineSinQueue(
-            spellSinDonors,
-            this.spellSinCost
-          );
+          const nextEffCost =
+            this.selectedSpellId === "__custom__"
+              ? this.spellSinCost
+              : resolveEffectiveGoeticSpellCost({
+                  state,
+                  casterId: profile.id,
+                  spellId: this.selectedSpellId,
+                  requestedTier: this.spellSinCost,
+                  catalog: ruleset.catalog,
+                }).effectiveCost;
+          const seeded = seedFrontlineSinQueue(spellSinDonors, nextEffCost);
           this.spellSinAlloc = seeded.allocation;
           this.spellSinQueue = {
             donorOrder: seeded.donorOrder,
             autoFilledCount: seeded.autoFilledCount,
           };
+          this.syncSpellCanvasPickMode(profile.id, this.selectedSpellId);
           this.render();
+        });
+
+      this.rootEl
+        .querySelectorAll<HTMLButtonElement>("[data-spell-tier]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const tier = Number.parseInt(btn.dataset.spellTier ?? "1", 10);
+            if (!Number.isFinite(tier)) return;
+            this.spellSinCost = Math.max(1, Math.min(3, tier));
+            this.spellTransferSeedKey = "";
+            const seeded = seedFrontlineSinQueue(
+              spellSinDonors,
+              this.spellSinCost
+            );
+            this.spellSinAlloc = seeded.allocation;
+            this.spellSinQueue = {
+              donorOrder: seeded.donorOrder,
+              autoFilledCount: seeded.autoFilledCount,
+            };
+            this.render();
+          });
+        });
+
+      this.rootEl
+        .querySelectorAll<HTMLButtonElement>("[data-spell-tgt-chip]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const tid = btn.dataset.spellTgtChip ?? "";
+            if (!tid) return;
+            this.spellTargetUnitId = tid;
+            this.spellSlavemasterTargetId = "";
+            this.spellSlavemasterMoveTo = null;
+            this.spellTransferSeedKey = "";
+            this.render();
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-spell-target-select")
+        ?.addEventListener("change", (e) => {
+          this.spellTargetUnitId = (e.target as HTMLSelectElement).value;
+          this.spellTransferSeedKey = "";
+          this.spellGluttonyEquipmentId = "";
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLInputElement>("#act-spell-vetiti-toggle")
+        ?.addEventListener("change", (e) => {
+          this.spellExquisiteUseVetiti = (e.target as HTMLInputElement).checked;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-spell-gluttony-eq")
+        ?.addEventListener("change", (e) => {
+          this.spellGluttonyEquipmentId = (e.target as HTMLSelectElement).value;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelectorAll<HTMLButtonElement>("[data-slavemaster-cmd]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const c = btn.dataset.slavemasterCmd as
+              | "move"
+              | "shoot"
+              | "fight"
+              | "sacrifice";
+            if (!c) return;
+            this.spellSlavemasterCommand = c;
+            this.spellSlavemasterTargetId = "";
+            this.spellSlavemasterMoveTo = null;
+            this.syncSpellCanvasPickMode(profile.id, "up_slavemaster");
+            this.render();
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-spell-sm-target")
+        ?.addEventListener("change", (e) => {
+          this.spellSlavemasterTargetId = (e.target as HTMLSelectElement).value;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelectorAll<HTMLButtonElement>("[data-transfer-unit]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const uid = btn.dataset.transferUnit ?? "";
+            const mk = btn.dataset.transferMk as
+              | "blood"
+              | "blessing"
+              | "sin"
+              | "infection";
+            const delta = Number.parseInt(btn.dataset.transferDelta ?? "0", 10);
+            if (!uid || !mk || !delta) return;
+            const cur = this.spellTransferCounts[uid] ?? {
+              blood: 0,
+              blessing: 0,
+              sin: 0,
+              infection: 0,
+            };
+            cur[mk] = Math.max(0, (cur[mk] ?? 0) + delta);
+            this.spellTransferCounts[uid] = cur;
+            this.render();
+          });
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-portal-repick-warlock")
+        ?.addEventListener("click", () => {
+          this.spellPortalStage = "warlock";
+          this.spellPortalDestPos = null;
+          this.spellPortalAbductDestPos = null;
+          this.spellPortalAbductDropInches = 0;
+          this.syncSpellCanvasPickMode(profile.id, "up_goeticportal");
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLSelectElement>("#act-portal-abduct-select")
+        ?.addEventListener("change", (e) => {
+          this.spellPortalAbductUnitId = (e.target as HTMLSelectElement).value;
+          this.spellPortalAbductDestPos = null;
+          this.spellPortalAbductDropInches = 0;
+          this.spellPortalStage = this.spellPortalAbductUnitId
+            ? "abduct"
+            : "warlock";
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-spell-direct-commit")
+        ?.addEventListener("click", () => {
+          const stNow = this.store.getState();
+          const rsNow = this.store.getRuleset();
+          const deds =
+            !costEval.freeByBrandOfMoloch && costEval.effectiveCost > 0
+              ? sinAllocationMapToDeductions(
+                  spellSinDonors,
+                  reconcileSinDonorAllocation(
+                    spellSinDonors,
+                    costEval.effectiveCost,
+                    this.spellSinAlloc
+                  )
+                )
+              : undefined;
+
+          let packet: MatchActionPacket | null = null;
+          if (canonSpellId === "up_slavemaster") {
+            packet = {
+              type: "cast_slavemaster",
+              side: profile.side,
+              unitId: profile.id,
+              yokeFiendId: this.spellTargetUnitId,
+              command: this.spellSlavemasterCommand,
+              ...(this.spellSlavemasterCommand === "shoot" ||
+              this.spellSlavemasterCommand === "fight"
+                ? { targetUnitId: this.spellSlavemasterTargetId }
+                : {}),
+              ...(this.spellSlavemasterCommand === "move" &&
+              this.spellSlavemasterMoveTo
+                ? { moveTo: { ...this.spellSlavemasterMoveTo } }
+                : {}),
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_entropysarrow") {
+            packet = {
+              type: "defer_activation",
+              side: profile.side,
+              unitId: profile.id,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_exquisitepain") {
+            const tier = Math.max(1, Math.min(3, costEval.resolvedTier || 1)) as
+              | 1
+              | 2
+              | 3;
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_exquisitepain",
+              tier,
+              targetUnitId: this.spellTargetUnitId,
+              useVetitiVoluptas: this.spellExquisiteUseVetiti,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_covetedposition") {
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_covetedposition",
+              targetUnitId: this.spellTargetUnitId,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_whatisyoursismine") {
+            const tier = Math.max(1, Math.min(3, costEval.resolvedTier || 1)) as
+              | 1
+              | 2
+              | 3;
+            const cur = this.spellTransferCounts[this.spellTargetUnitId];
+            const removals: Array<{
+              unitId: string;
+              markerId: "blood" | "blessing" | "sin" | "infection";
+              amount: number;
+            }> = [];
+            if (cur) {
+              for (const mk of ["blessing", "sin", "blood"] as const) {
+                if (cur[mk] > 0) {
+                  removals.push({
+                    unitId: this.spellTargetUnitId,
+                    markerId: mk,
+                    amount: cur[mk],
+                  });
+                }
+              }
+            }
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_whatisyoursismine",
+              tier,
+              targetUnitId: this.spellTargetUnitId,
+              markerRemovals: removals,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_greedyhearts") {
+            const removals: Array<{
+              unitId: string;
+              markerId: "blood" | "blessing" | "sin" | "infection";
+              amount: number;
+            }> = [];
+            for (const [uid, cur] of Object.entries(this.spellTransferCounts)) {
+              for (const mk of [
+                "blessing",
+                "sin",
+                "infection",
+                "blood",
+              ] as const) {
+                if (cur[mk] > 0) {
+                  removals.push({ unitId: uid, markerId: mk, amount: cur[mk] });
+                }
+              }
+            }
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_greedyhearts",
+              markerRemovals: removals,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_calloftheflesh") {
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_calloftheflesh",
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_uncaringgluttony") {
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_uncaringgluttony",
+              targetUnitId: this.spellTargetUnitId,
+              targetEquipmentId: this.spellGluttonyEquipmentId,
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          } else if (canonSpellId === "up_goeticportal") {
+            if (!this.spellPortalDestPos) return;
+            packet = {
+              type: "cast_goetic_spell",
+              side: profile.side,
+              unitId: profile.id,
+              spellId: "up_goeticportal",
+              destPos: { ...this.spellPortalDestPos },
+              ...(this.spellPortalAbductUnitId
+                ? {
+                    abductUnitId: this.spellPortalAbductUnitId,
+                    ...(this.spellPortalAbductDestPos
+                      ? { abductDestPos: { ...this.spellPortalAbductDestPos } }
+                      : {}),
+                  }
+                : {}),
+              ...(deds && deds.length > 0 ? { sinDeductions: deds } : {}),
+            };
+          }
+
+          if (!packet) return;
+          const res = applyMatchAction(stNow, packet, rsNow);
+          if (!res.ok) {
+            this.callbacks.onToast(`⛔ ${res.reason}`, "error");
+            return;
+          }
+          this.openPopover = null;
+          this.resetSpellSpecificState();
+          this.store.clearCanvasPickMode();
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(res.summary, "success");
+          this.callbacks.onLeftHandPathResolved?.();
         });
 
       this.rootEl

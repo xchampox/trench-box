@@ -76,6 +76,11 @@ export type ProvingGroundTourStepKind =
       enableMoveLos?: boolean;
     }
   | {
+      type: "declare_charge";
+      targetId: string;
+      manualBonusDice?: number[];
+    }
+  | {
       type: "inspect";
       openTab?: "inspector";
     };
@@ -107,6 +112,10 @@ export interface ProvingGroundTourStep {
   title: string;
   expect: string;
   actorId: string;
+  /** Optional explicit joint activation partner unitId to pre-start alongside `actorId` (e.g. `Faithful Followers`). */
+  jointPartnerId?: string | null;
+  /** When true, forces solo pre-start even if `actorId` has a linked `fireteamPartnerId`. */
+  startSolo?: boolean;
   focusTargetId?: string;
   focusPoint?: { x: number; y: number };
   chainFromPrevious?: boolean;

@@ -3125,6 +3125,9 @@ export function applyMatchAction(
     (cleanPacket.type === "unit_special_action" ||
       cleanPacket.type === "resolve_special_choice" ||
       cleanPacket.type === "break_vessel" ||
+      cleanPacket.type === "cast_goetic_spell" ||
+      cleanPacket.type === "cast_slavemaster" ||
+      cleanPacket.type === "defer_activation" ||
       cleanPacket.type === "resolve_interrupt" ||
       cleanPacket.type === "resolve_retreat_free_strike" ||
       cleanPacket.type === "cancel_retreat_free_strike" ||

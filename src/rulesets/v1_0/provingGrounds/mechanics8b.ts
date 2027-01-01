@@ -26,24 +26,26 @@ import {
 
 /* ============================================================================
  * Bench #10: v0.2 Tactical Mechanics (`mechanics_v0_2`)
- * 12 deterministic per-step micro-diorama stations across 5 groups covering
+ * 14 deterministic per-step micro-diorama stations across 5 groups covering
  * M8A (FIRETEAM + Forced Knockback / 3D Ramps) & M8B (Interrupts, Hijacks,
  * Goetic Grimoire, Sin Eater & Assassins of Alamut Timeline Suite).
  * ========================================================================== */
 
 export const MECHANICS_8B_CHECKLIST: readonly string[] = [
-  "1. New Antioch Fireteam & Concentrated Attack — Pre-linked Lieutenant + Shocktrooper pair with #cbt-joint-partner-bar / B switch, partner locator, and 3-Blood standing Bloodbath at the 2-Marker floor.",
-  "2. Faithful Followers & Cross-Partner Movement Closure — Trench Pilgrim + adjacent Mendelist Ammo Monk (<=1.0\") joint activation, Ammunition Sacrament, and independent_carry_on closure.",
+  "1. New Antioch Fireteam & Concentrated Attack — Pre-linked Lieutenant + Shocktrooper pair with persistent #cbt-joint-partner-bar / B switch, partner locator, and 3-Blood standing Bloodbath at the 2-Marker floor.",
+  "2. Faithful Followers & Cross-Partner Movement Closure — Trench Pilgrim + adjacent Mendelist Ammo Monk (<=1.0\") joint pre-start, Ammunition Sacrament, and independent_carry_on closure.",
   "3. Linear Knockback, Low-Toe open_slope Wedge & 3.0\" Ledge Drop — Brazen Bull Mobile Sultanate Grand Cannon pushing a target up an open_slope ramp and off a +3.0\" ledge alongside a Witchburner immunity model.",
   "4. Radial Splash Knockback into Scenario VIII Ichor Pit — Sea Hag Infernal Bomb radial push shoving a target into an ichor_pit for Volatile Reaction.",
-  "5. SKIRMISHER D3\" Evade -> Mandatory Interposing Enemy Redirect — Charge on an unengaged SKIRMISHER Azeb evading behind a Janissary ally to trigger Rulebook p. 27 redirect.",
+  "5. SKIRMISHER D3\" Evade -> Mandatory Interposing Enemy Redirect — Declare Charge on an unengaged SKIRMISHER Azeb evading behind a Janissary ally to trigger Rulebook p. 27 redirect.",
   "6. Hit-Swaps (Bodyguard & BLAST Hag-First Cadre of Flesh) + Sacrificial Lamb — War Prophet (Sacrificial Lamb) + Communicant Bodyguard vs Matagot Hag (<=3.0\" Ravenous) BLAST Hag-first Cadre of Flesh.",
-  "7. Black Grail Shield, Piece of Silver, Observer Eye of God & Brazen Bull Othismos — Pre-shot shield contest, [Silver 6] toggle, Eye of God re-roll, and Othismos >0.5\" wall-slam Injury.",
-  "8. Hold Your Fire!, Voice of God & Iscariot's Rope Unsummon — Turn-order lock, Observer friendly back-to-back chain, and between-action [Unsummon] chip.",
-  "9. Out-of-Activation Commands (Slavemaster / Ruinous Gospel) & Puppet Master Ray — 18\" Yoke Fiend command, 0 -DICE forced self-attack, and D6\" directional ray triggering Free Strikes.",
-  "10. Whip of God Morale Banking & Writ of Absolution Martyrdom Detonation — Castigator friendly melee kill banking +1D Morale + 8.0\" Words of Absolution 3.0\" SHRAPNEL blast.",
-  "11. Koraktor Grimoire, Brand of Moloch, Goetic Portal & Sin Eater Stomach — Infanticide FREE [MAX], Goetic Portal <=32mm ledge abduction, Sin Eater Devour -> stowed SIN donor -> Purge ledge drop.",
-  "12. Assassins of Alamut Timeline Suite — Master Assassin Bow of Alamut 40\" Temporal Slipstream blink + Sultanate Assassin Temporal Assassin dual-target time-split charge & Time Slip 6.0\" dodge blink.",
+  "7. Black Grail Shield Contest, Piece of Silver [6] & Observer Eye of God — Silahdar Jezzail vs Plague Knight Black Grail Shield pre-shot contest with Piece of Silver (3/3) and Observer Eye of God.",
+  "8. Brazen Bull Iron Wall Kalkan & Othismos Wall-Slam — Brazen Bull Othismos ACTION shoving a Grail Thrall into a >0.5\" Masonry Wall for immediate wall-slam Injury.",
+  "9. Hold Your Fire!, Voice of God & Iscariot's Rope Unsummon — Turn-order lock, Observer friendly back-to-back chain, and between-action [Unsummon] chip.",
+  "10. Out-of-Activation Commands (Slavemaster / Ruinous Gospel) & Puppet Master Ray — 18\" Yoke Fiend Slavemaster command via ✦ Spell drawer and Heretic Priest Puppet Master D6\" directional ray.",
+  "11. Whip of God Morale Banking & Writ of Absolution Martyrdom Detonation — Castigator friendly melee kill banking +1D Morale + 8.0\" Words of Absolution 3.0\" SHRAPNEL blast.",
+  "12. Unified Goetic Grimoire, Brand of Moloch & Goetic Portal — Sorcerer Infanticide FREE [MAX], Koraktor ✦ Spell drawer (Coveted Position / Exquisite Pain), and Goetic Warlock 6\" Portal <=32mm ledge abduction.",
+  "13. Sin Eater Stomach Lifecycle — Devour the Guilty -> off-board stowed SIN donor -> Purge ACTION ledge-drop Fall.",
+  "14. Assassins of Alamut Timeline Suite — Pre-linked Killing Squad (MA1+SA1), Master Assassin Bow of Alamut 40\" Temporal Slipstream blink, Sultanate Assassin Temporal Assassin split & Time Slip 6.0\" dodge blink.",
 ];
 
 export const MECHANICS_8B_STATION_SEEDS = {
@@ -53,12 +55,14 @@ export const MECHANICS_8B_STATION_SEEDS = {
   s4IchorPitRadialPush: 8404,
   s5SkirmisherRedirect: 8405,
   s6HitSwapsBlastHag: 8406,
-  s7ShieldSilverEyeOthismos: 8407,
-  s8HijacksAndRope: 8408,
-  s9OutOfActCommands: 8409,
-  s10WhipAndMartyrdom: 8410,
-  s11GrimoirePortalSinEater: 8411,
-  s12AlamutTimelineSuite: 8412,
+  s7ShieldSilverEye: 8407,
+  s8OthismosWallSlam: 8408,
+  s9HijacksAndRope: 8409,
+  s10OutOfActCommands: 8410,
+  s11WhipAndMartyrdom: 8411,
+  s12GrimoireBrandPortal: 8412,
+  s13SinEaterStomach: 8413,
+  s14AlamutTimelineSuite: 8414,
 } as const;
 
 interface BuildMechanicsStationInput {
@@ -568,18 +572,7 @@ function buildStep6HitSwapsState(seed: number = MECHANICS_8B_STATION_SEEDS.s6Hit
   });
 }
 
-function buildStep7ShieldSilverEyeOthismosState(seed: number = MECHANICS_8B_STATION_SEEDS.s7ShieldSilverEyeOthismos): MatchState {
-  const terrain: TerrainPiece[] = [
-    makeProvingGroundCustomPiece({
-      id: "m8b_s7_wall",
-      label: "Masonry Wall",
-      presetId: "low_wall",
-      floorZ: 0,
-      blockingZ: 1.5,
-      tags: ["impassable", "blocking", "cover"],
-      points: makeProvingGroundRectPoints(21.0, 22.0, 25.0, 23.0),
-    }),
-  ];
+function buildStep7ShieldSilverEyeState(seed: number = MECHANICS_8B_STATION_SEEDS.s7ShieldSilverEye): MatchState {
   return buildMechanicsStationState({
     stepKey: "m8b_s7",
     seed,
@@ -594,7 +587,7 @@ function buildStep7ShieldSilverEyeOthismosState(seed: number = MECHANICS_8B_STAT
         modelId: "md_silahdar",
         factionId: "fc_ironsultanate_fv_defendersoftheironwall",
         equipmentIds: ["eq_jezzail", "eq_pieceofsilver"],
-        x: 11.5,
+        x: 14.0,
         y: 13.0,
       },
       {
@@ -603,17 +596,8 @@ function buildStep7ShieldSilverEyeOthismosState(seed: number = MECHANICS_8B_STAT
         modelId: "md_observer",
         factionId: "fc_ironsultanate_fv_defendersoftheironwall",
         equipmentIds: [],
-        x: 14.5,
+        x: 17.5,
         y: 13.0,
-      },
-      {
-        code: "BB1",
-        name: "Brazen Bull",
-        modelId: "md_brazenbull",
-        factionId: "fc_ironsultanate_fv_defendersoftheironwall",
-        equipmentIds: ["eq_ironwallkalkan"],
-        x: 23.0,
-        y: 18.0,
       },
     ],
     northUnits: [
@@ -626,24 +610,61 @@ function buildStep7ShieldSilverEyeOthismosState(seed: number = MECHANICS_8B_STAT
         x: 14.0,
         y: 22.0,
       },
+    ],
+    terrain: [],
+    sidePools: { south: { silverDice: 3 } },
+    note: "Station 7: Black Grail Shield pre-shot contest, Piece of Silver [6] (3/3) & Observer Eye of God.",
+  });
+}
+
+function buildStep8OthismosWallSlamState(seed: number = MECHANICS_8B_STATION_SEEDS.s8OthismosWallSlam): MatchState {
+  const terrain: TerrainPiece[] = [
+    makeProvingGroundCustomPiece({
+      id: "m8b_s8_wall",
+      label: "Masonry Wall",
+      presetId: "low_wall",
+      floorZ: 0,
+      blockingZ: 1.5,
+      tags: ["impassable", "blocking", "cover"],
+      points: makeProvingGroundRectPoints(16.0, 22.0, 20.0, 23.0),
+    }),
+  ];
+  return buildMechanicsStationState({
+    stepKey: "m8b_s8_othismos",
+    seed,
+    southFactionId: "fc_ironsultanate_fv_defendersoftheironwall",
+    southRosterName: "Iron Wall Vanguard",
+    northFactionId: "fc_cultoftheblackgrail",
+    northRosterName: "Black Grail Cohort",
+    southUnits: [
+      {
+        code: "BB1",
+        name: "Brazen Bull",
+        modelId: "md_brazenbull",
+        factionId: "fc_ironsultanate_fv_defendersoftheironwall",
+        equipmentIds: ["eq_ironwallkalkan"],
+        x: 18.0,
+        y: 18.0,
+      },
+    ],
+    northUnits: [
       {
         code: "GT1",
         name: "Grail Thrall",
         modelId: "md_grailthrall",
         factionId: "fc_cultoftheblackgrail",
         equipmentIds: [],
-        x: 23.0,
+        x: 18.0,
         y: 19.7,
       },
     ],
     terrain,
-    sidePools: { south: { silverDice: 3 } },
     allowlistedArmouryIds: new Set(["eq_ironwallkalkan"]),
-    note: 'Station 7: Black Grail Shield contest, Piece of Silver [6], Eye of God & Brazen Bull Othismos wall slam.',
+    note: 'Station 8: Brazen Bull Iron Wall Kalkan & Othismos ACTION wall-slam Injury (>0.5" Masonry Wall).',
   });
 }
 
-function buildStep8HijacksAndRopeState(seed: number = MECHANICS_8B_STATION_SEEDS.s8HijacksAndRope): MatchState {
+function buildStep9HijacksAndRopeState(seed: number = MECHANICS_8B_STATION_SEEDS.s9HijacksAndRope): MatchState {
   return buildMechanicsStationState({
     stepKey: "m8b_s8",
     seed,
@@ -706,7 +727,7 @@ function buildStep8HijacksAndRopeState(seed: number = MECHANICS_8B_STATION_SEEDS
   });
 }
 
-function buildStep9OutOfActCommandsState(seed: number = MECHANICS_8B_STATION_SEEDS.s9OutOfActCommands): MatchState {
+function buildStep10OutOfActCommandsState(seed: number = MECHANICS_8B_STATION_SEEDS.s10OutOfActCommands): MatchState {
   return buildMechanicsStationState({
     stepKey: "m8b_s9",
     seed,
@@ -761,7 +782,7 @@ function buildStep9OutOfActCommandsState(seed: number = MECHANICS_8B_STATION_SEE
   });
 }
 
-function buildStep10WhipAndMartyrdomState(seed: number = MECHANICS_8B_STATION_SEEDS.s10WhipAndMartyrdom): MatchState {
+function buildStep11WhipAndMartyrdomState(seed: number = MECHANICS_8B_STATION_SEEDS.s11WhipAndMartyrdom): MatchState {
   return buildMechanicsStationState({
     stepKey: "m8b_s10",
     seed,
@@ -824,10 +845,10 @@ function buildStep10WhipAndMartyrdomState(seed: number = MECHANICS_8B_STATION_SE
   });
 }
 
-function buildStep11GrimoirePortalSinEaterState(seed: number = MECHANICS_8B_STATION_SEEDS.s11GrimoirePortalSinEater): MatchState {
+function buildStep12GrimoireBrandPortalState(seed: number = MECHANICS_8B_STATION_SEEDS.s12GrimoireBrandPortal): MatchState {
   const terrain: TerrainPiece[] = [
     makeProvingGroundCustomPiece({
-      id: "m8b_s11_ledge",
+      id: "m8b_s12_ledge",
       label: '+3.0" Ruin Balcony',
       presetId: "raised_platform",
       floorZ: 3.0,
@@ -864,16 +885,6 @@ function buildStep11GrimoirePortalSinEaterState(seed: number = MECHANICS_8B_STAT
         x: 15.5,
         y: 13.0,
       },
-      {
-        code: "SE1",
-        name: "Sin Eater",
-        modelId: "md_sineater",
-        factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
-        equipmentIds: [],
-        x: 20.0,
-        y: 18.5,
-        markers: { sin: 1 },
-      },
     ],
     northUnits: [
       {
@@ -882,9 +893,10 @@ function buildStep11GrimoirePortalSinEaterState(seed: number = MECHANICS_8B_STAT
         modelId: "md_goeticwarlock",
         factionId: "fc_hereticlegion",
         equipmentIds: [],
-        x: 24.0,
-        y: 20.0,
+        x: 22.2,
+        y: 19.5,
         z: 3.0,
+        markers: { blood: 2 },
       },
       {
         code: "HT1",
@@ -892,18 +904,68 @@ function buildStep11GrimoirePortalSinEaterState(seed: number = MECHANICS_8B_STAT
         modelId: "md_heretictrooper",
         factionId: "fc_hereticlegion",
         equipmentIds: ["eq_boltactionrifle"],
-        x: 21.8,
+        x: 19.5,
         y: 18.5,
         markers: { blood: 2 },
       },
     ],
     terrain,
     allowlistedArmouryIds: new Set(["eq_brandofmoloch"]),
-    note: 'Station 11: Koraktor Grimoire, Brand of Moloch Infanticide FREE [MAX], Goetic Portal & Sin Eater Devour/Purge.',
+    note: 'Station 12: Koraktor Grimoire, Brand of Moloch Infanticide FREE [MAX], ✦ Spell drawer & Goetic Portal.',
   });
 }
 
-function buildStep12AlamutTimelineState(seed: number = MECHANICS_8B_STATION_SEEDS.s12AlamutTimelineSuite): MatchState {
+function buildStep13SinEaterStomachState(seed: number = MECHANICS_8B_STATION_SEEDS.s13SinEaterStomach): MatchState {
+  const terrain: TerrainPiece[] = [
+    makeProvingGroundCustomPiece({
+      id: "m8b_s13_ledge",
+      label: '+3.0" Ruin Balcony',
+      presetId: "raised_platform",
+      floorZ: 3.0,
+      blockingZ: 3.0,
+      tags: ["elevated"],
+      points: makeProvingGroundRectPoints(15.0, 17.0, 21.0, 23.0),
+    }),
+  ];
+  return buildMechanicsStationState({
+    stepKey: "m8b_s13_sineater",
+    seed,
+    southFactionId: "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony",
+    southRosterName: "Hungering Throne of Gluttony",
+    northFactionId: "fc_hereticlegion",
+    northRosterName: "Heretic Patrol",
+    southUnits: [
+      {
+        code: "SE1",
+        name: "Sin Eater",
+        modelId: "md_sineater",
+        factionId: "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony",
+        equipmentIds: [],
+        x: 18.0,
+        y: 18.4,
+        z: 3.0,
+        markers: { sin: 1 },
+      },
+    ],
+    northUnits: [
+      {
+        code: "HT1",
+        name: "Heretic Trooper",
+        modelId: "md_heretictrooper",
+        factionId: "fc_hereticlegion",
+        equipmentIds: ["eq_boltactionrifle"],
+        x: 19.7,
+        y: 18.4,
+        z: 3.0,
+        markers: { blood: 2 },
+      },
+    ],
+    terrain,
+    note: 'Station 13: Sin Eater Devour the Guilty -> off-board stowed SIN donor -> Purge ACTION +3.0" ledge drop.',
+  });
+}
+
+function buildStep14AlamutTimelineState(seed: number = MECHANICS_8B_STATION_SEEDS.s14AlamutTimelineSuite): MatchState {
   return buildMechanicsStationState({
     stepKey: "m8b_s12",
     seed,
@@ -992,10 +1054,11 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 1 • New Antioch Fireteam & Concentrated Attack",
     title: "New Antioch Fireteam & Concentrated Attack",
     expect:
-      "Pre-linked [LT1]+[ST1] Fireteam: fire with [LT1], switch partner via B or #cbt-joint-partner-bar, and unlock 3-Blood standing Bloodbath (2-Marker floor).",
+      "Pre-linked [LT1]+[ST1] Fireteam starts jointly: fire with [LT1], switch partner via B or persistent #cbt-joint-partner-bar, and unlock 3-Blood standing Bloodbath (2-Marker floor).",
     actorId: unitIdFor("m8b_s1", "south", 1),
     focusTargetId: unitIdFor("m8b_s1", "north", 1),
     buildStepState: buildStep1FireteamState,
+    interactiveMultiStep: true,
     kind: {
       type: "shoot",
       weaponId: "eq_submachinegun",
@@ -1008,10 +1071,12 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 2 • Faithful Followers & Cross-Partner Closure",
     title: "Faithful Followers & Cross-Partner Movement Closure",
     expect:
-      "Trench Pilgrim [TP1] + adjacent Mendelist Ammo Monk [AM1] (<=1.0\") join via Faithful Followers (independent_carry_on) and apply Ammunition Sacrament.",
+      'Trench Pilgrim [TP1] + adjacent Mendelist Ammo Monk [AM1] (<=1.0") pre-start jointly via Faithful Followers (independent_carry_on) and apply Ammunition Sacrament.',
     actorId: unitIdFor("m8b_s2", "south", 2),
+    jointPartnerId: unitIdFor("m8b_s2", "south", 1),
     focusTargetId: unitIdFor("m8b_s2", "south", 1),
     buildStepState: buildStep2FaithfulFollowersState,
+    interactiveMultiStep: true,
     kind: {
       type: "special_action",
       actionId: "ammunition_sacrament",
@@ -1030,6 +1095,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     actorId: unitIdFor("m8b_s3", "south", 1),
     focusTargetId: unitIdFor("m8b_s3", "north", 1),
     buildStepState: buildStep3RampKnockbackState,
+    interactiveMultiStep: true,
     kind: {
       type: "shoot",
       weaponId: "eq_mobilesultanategrandcannon",
@@ -1046,6 +1112,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     actorId: unitIdFor("m8b_s4", "south", 1),
     focusTargetId: unitIdFor("m8b_s4", "north", 1),
     buildStepState: buildStep4IchorPitKnockbackState,
+    interactiveMultiStep: true,
     kind: {
       type: "shoot",
       weaponId: "eq_infernalbomb",
@@ -1060,15 +1127,14 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: 'Step 5 • SKIRMISHER D3" Evade -> Interposing Redirect',
     title: 'SKIRMISHER D3" Evade -> Mandatory Interposing Enemy Redirect',
     expect:
-      'Heretic Priest [HP1] declares Charge on unengaged SKIRMISHER [AZ1], who evades D3" behind [JN1] to force a Rulebook p. 27 Interposing Enemy redirect.',
+      'Heretic Priest [HP1] declares Charge on unengaged SKIRMISHER [AZ1], immediately pausing on [AZ1]\'s D3" Evade interrupt to slip behind [JN1] and force a Rulebook p. 27 redirect.',
     actorId: unitIdFor("m8b_s5", "south", 1),
     focusTargetId: unitIdFor("m8b_s5", "north", 1),
     buildStepState: buildStep5SkirmisherRedirectState,
+    interactiveMultiStep: true,
     kind: {
-      type: "stage_move",
-      mode: "charge",
-      chargeTargetId: unitIdFor("m8b_s5", "north", 1),
-      destination: { x: 18.0, y: 18.3, z: 0 },
+      type: "declare_charge",
+      targetId: unitIdFor("m8b_s5", "north", 1),
     },
   },
   {
@@ -1077,10 +1143,11 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 6 • Bodyguard, BLAST Cadre of Flesh & Sacrificial Lamb",
     title: "Hit-Swaps (Bodyguard & BLAST Hag-First Cadre of Flesh) + Sacrificial Lamb",
     expect:
-      'War Prophet [WP1] throws BLAST Holy Grenade hitting [MH1] Matagot Hag first (Cadre of Flesh <=3.0" redirect to [RV1]); [CM1] guards [WP1] with Bodyguard + Sacrificial Lamb.',
+      'War Prophet [WP1] throws BLAST Holy Grenade hitting [MH1] Matagot Hag first, pausing on Cadre of Flesh (<=3.0" redirect to [RV1]); [CM1] guards [WP1] with Bodyguard + Sacrificial Lamb.',
     actorId: unitIdFor("m8b_s6", "south", 1),
     focusTargetId: unitIdFor("m8b_s6", "north", 1),
     buildStepState: buildStep6HitSwapsState,
+    interactiveMultiStep: true,
     kind: {
       type: "shoot",
       weaponId: "eq_holygrenade",
@@ -1088,33 +1155,51 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
-    id: "m8b_step_07_shield_silver_othismos",
+    id: "m8b_step_07_shield_silver_eye",
     subfactionGroup: "Core Charge, Hit-Swap & Shield Interrupts (M8B.1)",
-    stationLabel: "Step 7 • Black Grail Shield, Piece of Silver, Eye of God & Othismos",
-    title: "Black Grail Shield, Piece of Silver, Observer Eye of God & Brazen Bull Othismos",
+    stationLabel: "Step 7 • Black Grail Shield, Piece of Silver & Eye of God",
+    title: "Black Grail Shield Contest, Piece of Silver [6] & Observer Eye of God",
     expect:
-      'Brazen Bull [BB1] executes Othismos ACTION pushing [GT1] into the >0.5" Masonry Wall for wall-slam Injury; [OB1] carries Piece of Silver (3/3) + Eye of God vs [PK1] Black Grail Shield.',
-    actorId: unitIdFor("m8b_s7", "south", 3),
-    focusTargetId: unitIdFor("m8b_s7", "north", 2),
-    buildStepState: buildStep7ShieldSilverEyeOthismosState,
+      "Silahdar [SL1] (with 🪙 Silver 6 pool 3/3) fires Jezzail at Plague Knight [PK1], pausing on Black Grail Shield pre-shot contest alongside Observer [OB1] Eye of God.",
+    actorId: unitIdFor("m8b_s7", "south", 1),
+    focusTargetId: unitIdFor("m8b_s7", "north", 1),
+    buildStepState: buildStep7ShieldSilverEyeState,
+    interactiveMultiStep: true,
+    kind: {
+      type: "shoot",
+      weaponId: "eq_jezzail",
+      targetId: unitIdFor("m8b_s7", "north", 1),
+    },
+  },
+  {
+    id: "m8b_step_08_othismos_wall_slam",
+    subfactionGroup: "Core Charge, Hit-Swap & Shield Interrupts (M8B.1)",
+    stationLabel: "Step 8 • Brazen Bull Iron Wall Kalkan & Othismos Wall-Slam",
+    title: 'Brazen Bull Iron Wall Kalkan & Othismos >0.5" Wall-Slam',
+    expect:
+      'Brazen Bull [BB1] executes Othismos ACTION pushing Grail Thrall [GT1] into the >0.5" Masonry Wall to trigger immediate wall-slam Injury.',
+    actorId: unitIdFor("m8b_s8_othismos", "south", 1),
+    focusTargetId: unitIdFor("m8b_s8_othismos", "north", 1),
+    buildStepState: buildStep8OthismosWallSlamState,
+    interactiveMultiStep: true,
     kind: {
       type: "special_action",
       actionId: "othismos",
-      targetId: unitIdFor("m8b_s7", "north", 2),
+      targetId: unitIdFor("m8b_s8_othismos", "north", 1),
     },
   },
 
   // Group 4 — Turn Hijacks, Out-of-Activation Commands & Pilgrim Martyrdom (M8B.2)
   {
-    id: "m8b_step_08_hijacks_rope",
+    id: "m8b_step_09_hijacks_rope",
     subfactionGroup: "Turn Hijacks, Commands & Martyrdom (M8B.2)",
-    stationLabel: "Step 8 • Hold Your Fire!, Voice of God & Iscariot's Rope",
+    stationLabel: "Step 9 • Hold Your Fire!, Voice of God & Iscariot's Rope",
     title: "Hold Your Fire!, Voice of God & Iscariot's Rope Unsummon",
     expect:
-      "Lieutenant [LT1] triggers roll-free Hold Your Fire! to lock North's next Activation; [OB1] has Voice of God friendly chaining & [HP1] carries between-action Iscariot's Rope.",
+      "Lieutenant [LT1] triggers roll-free Hold Your Fire! to lock North's next Activation; [OB1] has Voice of God friendly chaining & [PR1] carries between-action Iscariot's Rope.",
     actorId: unitIdFor("m8b_s8", "south", 1),
     focusTargetId: unitIdFor("m8b_s8", "north", 1),
-    buildStepState: buildStep8HijacksAndRopeState,
+    buildStepState: buildStep9HijacksAndRopeState,
     kind: {
       type: "special_action",
       actionId: "hold_your_fire",
@@ -1122,29 +1207,33 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     },
   },
   {
-    id: "m8b_step_09_out_of_act_commands",
+    id: "m8b_step_10_out_of_act_commands",
     subfactionGroup: "Turn Hijacks, Commands & Martyrdom (M8B.2)",
-    stationLabel: "Step 9 • Slavemaster / Ruinous Gospel & Puppet Master Ray",
-    title: "Out-of-Activation Commands (Slavemaster / Ruinous Gospel) & Puppet Master Ray",
+    stationLabel: "Step 10 • Slavemaster & Puppet Master Directional Ray",
+    title: "Out-of-Activation Commands (Slavemaster) & Puppet Master D6\" Ray",
     expect:
-      'Praetor [PR1] casts Slavemaster commanding [YF1] Yoke Fiend within 18" without spending [YF1]\'s Activation; North [HP1] demonstrates Puppet Master D6" ray.',
-    actorId: unitIdFor("m8b_s9", "south", 1),
+      'Heretic Priest [HP1] casts Puppet Master on [YF1] to stage a D6" directional forced-move ray on <canvas>; South Praetor [PR1] carries Slavemaster in the ✦ Spell drawer for [YF1] (<=18").',
+    actorId: unitIdFor("m8b_s9", "north", 1),
     focusTargetId: unitIdFor("m8b_s9", "south", 2),
-    buildStepState: buildStep9OutOfActCommandsState,
+    buildStepState: buildStep10OutOfActCommandsState,
+    interactiveMultiStep: true,
     kind: {
-      type: "inspect",
+      type: "special_action",
+      actionId: "puppet_master",
+      targetId: unitIdFor("m8b_s9", "south", 2),
     },
   },
   {
-    id: "m8b_step_10_whip_martyrdom",
+    id: "m8b_step_11_whip_martyrdom",
     subfactionGroup: "Turn Hijacks, Commands & Martyrdom (M8B.2)",
-    stationLabel: "Step 10 • Whip of God Morale Banking & Writ of Absolution",
+    stationLabel: "Step 11 • Whip of God Morale Banking & Writ of Absolution",
     title: "Whip of God Morale Banking & Writ of Absolution Martyrdom Detonation",
     expect:
       'Castigator [CS1] strikes friendly [EP1] via Whip of God to bank +1D Morale; War Prophet [WP1] carries Writ of Absolution (8" Words of Absolution SHRAPNEL blast).',
     actorId: unitIdFor("m8b_s10", "south", 1),
     focusTargetId: unitIdFor("m8b_s10", "south", 3),
-    buildStepState: buildStep10WhipAndMartyrdomState,
+    buildStepState: buildStep11WhipAndMartyrdomState,
+    interactiveMultiStep: true,
     kind: {
       type: "melee",
       weaponId: "eq_greatsword",
@@ -1154,31 +1243,48 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
 
   // Group 5 — Unified Goetic Grimoire, Sin Eater & Assassins of Alamut (M8B.3–M8B.4)
   {
-    id: "m8b_step_11_grimoire_sineater",
+    id: "m8b_step_12_grimoire_brand_portal",
     subfactionGroup: "Goetic Grimoire, Sin Eater & Alamut (M8B.3–M8B.4)",
-    stationLabel: "Step 11 • Koraktor, Brand of Moloch, Goetic Portal & Sin Eater",
-    title: "Koraktor Grimoire, Brand of Moloch, Goetic Portal & Sin Eater Stomach",
+    stationLabel: "Step 12 • Koraktor Grimoire, Brand of Moloch & Goetic Portal",
+    title: "Unified Goetic Grimoire, Brand of Moloch FREE [MAX] & Goetic Portal",
     expect:
-      "Sin Eater [SE1] activates Devour the Guilty to swallow [HT1] off-board (serving as SIN donor before Purge ledge-drop); [SR1] wields Koraktor + Brand of Moloch FREE [MAX] & [GW1] stands on +3\" ledge.",
-    actorId: unitIdFor("m8b_s11", "south", 3),
-    focusTargetId: unitIdFor("m8b_s11", "north", 2),
-    buildStepState: buildStep11GrimoirePortalSinEaterState,
+      'Sorcerer [SR1] sacrifices [WR1] via Infanticide to arm Brand of Moloch FREE [MAX] for the ✦ Spell drawer (Coveted Position / Exquisite Pain); North [GW1] stands on +3" ledge for Goetic Portal.',
+    actorId: unitIdFor("m8b_s11", "south", 1),
+    focusTargetId: unitIdFor("m8b_s11", "south", 2),
+    buildStepState: buildStep12GrimoireBrandPortalState,
     kind: {
       type: "special_action",
-      actionId: "devour_the_guilty",
-      targetId: unitIdFor("m8b_s11", "north", 2),
+      actionId: "infanticide",
+      targetId: unitIdFor("m8b_s11", "south", 2),
     },
   },
   {
-    id: "m8b_step_12_alamut_timeline",
+    id: "m8b_step_13_sineater_stomach",
     subfactionGroup: "Goetic Grimoire, Sin Eater & Alamut (M8B.3–M8B.4)",
-    stationLabel: "Step 12 • Assassins of Alamut Timeline Suite",
+    stationLabel: "Step 13 • Sin Eater Devour, Stowed Donor & Purge Ledge Drop",
+    title: 'Sin Eater Stomach Lifecycle — Devour, Stowed Donor & +3.0" Purge Drop',
+    expect:
+      'Sin Eater [SE1] activates Devour the Guilty to swallow [HT1] off-board (funding SIN donor casts before staging a +3.0" ledge-drop via Purge ACTION).',
+    actorId: unitIdFor("m8b_s13_sineater", "south", 1),
+    focusTargetId: unitIdFor("m8b_s13_sineater", "north", 1),
+    buildStepState: buildStep13SinEaterStomachState,
+    kind: {
+      type: "special_action",
+      actionId: "devour_the_guilty",
+      targetId: unitIdFor("m8b_s13_sineater", "north", 1),
+    },
+  },
+  {
+    id: "m8b_step_14_alamut_timeline",
+    subfactionGroup: "Goetic Grimoire, Sin Eater & Alamut (M8B.3–M8B.4)",
+    stationLabel: "Step 14 • Assassins of Alamut Timeline Suite (Killing Squad)",
     title: "Assassins of Alamut Timeline Suite (Slipstream, Temporal Assassin & Time Slip)",
     expect:
-      'Master Assassin [MA1] fires 40" Bow of Alamut triggering Temporal Slipstream (<=1" blink on Blood); [SA1] pairs in Killing Squad FT1 with Golden Khanjar + Assassin\'s Dagger for Temporal Assassin dual-target Charge & Time Slip.',
+      'Pre-linked Killing Squad [MA1]+[SA1] starts jointly: Master Assassin [MA1] fires 40" Bow of Alamut triggering Temporal Slipstream (<=1" blink on Blood); switch to [SA1] via B for Temporal Assassin split & Time Slip.',
     actorId: unitIdFor("m8b_s12", "south", 1),
     focusTargetId: unitIdFor("m8b_s12", "north", 3),
-    buildStepState: buildStep12AlamutTimelineState,
+    buildStepState: buildStep14AlamutTimelineState,
+    interactiveMultiStep: true,
     kind: {
       type: "shoot",
       weaponId: "eq_bowofalamut",

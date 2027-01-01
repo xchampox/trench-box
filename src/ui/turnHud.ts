@@ -1514,7 +1514,7 @@ export class TurnHud {
                 <span class="pgs-ft-tag">${escapeHtml(formatFireteamShortTag(pr.fireteamId) || "🔗 FT")}</span>
                 <span class="pgs-ft-members">[${escapeHtml(pr.unitA.code)}] + [${escapeHtml(pr.unitB.code)}]</span>
                 <span class="pgs-ft-kind">${escapeHtml(formatFireteamPairKindLabel(pr.kind as import("../rulesets/v1_0").FireteamPairKind, deploySideFaction))}</span>
-                <button type="button" class="mini-btn" data-thud-ft-unpair="${escapeHtml(pr.fireteamId)}" title="Unpair">✕</button>
+                <button type="button" class="mini-btn" data-thud-ft-unpair="${escapeHtml(pr.fireteamId)}" data-thud-ft-side="${deploySide}" title="Unpair">✕</button>
               </span>
             `
             )
@@ -1527,7 +1527,7 @@ export class TurnHud {
                   ? `<div class="pgs-ft-add-row">
                       <select class="field-input compact-select" id="thud-ft-a"><option value="">Model A…</option>${optsHtml}</select>
                       <select class="field-input compact-select" id="thud-ft-b"><option value="">Model B…</option>${optsHtml}</select>
-                      <button type="button" class="mini-btn primary-mini" id="thud-ft-pair-btn">+ Pair</button>
+                      <button type="button" class="mini-btn primary-mini" id="thud-ft-pair-btn" data-thud-ft-side="${deploySide}">+ Pair</button>
                     </div>`
                   : ""
               }
@@ -1838,6 +1838,156 @@ export class TurnHud {
             </div>
           </div>
           ${tasksHtml}
+        </div>
+      `;
+    }
+
+    // 4.5. ACTIVATION-PHASE FIRETEAM INSPECTOR / LINKER (M8B.5)
+    if (sc.phase === "activation" && this.deployFtExpandedSide) {
+      const ftSide = this.deployFtExpandedSide;
+      const sideProfiles = state.rosters[ftSide].profiles;
+      const sideFaction = state.rosters[ftSide].faction ?? null;
+      const ftBudget = computeSideFireteamSlotBudget(
+        sideProfiles,
+        ruleset.catalog,
+        sideFaction,
+        state
+      );
+      const canEdit = Boolean(
+        cfg.provingGround || this.store.getRefereeOverride()
+      );
+      const pairMap = new Map<string, UnitProfile[]>();
+      for (const p of sideProfiles) {
+        if (!p.fireteamId) continue;
+        const arr = pairMap.get(p.fireteamId) ?? [];
+        arr.push(p);
+        pairMap.set(p.fireteamId, arr);
+      }
+      const pairs = [...pairMap.entries()]
+        .filter(([, m]) => m.length === 2)
+        .map(([ftId, m]) => ({
+          fireteamId: ftId,
+          unitA: m[0],
+          unitB: m[1],
+          kind: m[0].fireteamKind ?? m[1].fireteamKind ?? "warband",
+        }));
+
+      const isUnitEditableForFt = (p: UnitProfile): boolean => {
+        const u = state.units[p.id];
+        if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) return false;
+        if (u.flags.includes("activated")) return false;
+        if (
+          state.activeActivation?.unitId === p.id ||
+          state.activeActivation?.fireteamPartnerId === p.id ||
+          state.jointActivation?.unitIds.includes(p.id)
+        ) {
+          return false;
+        }
+        return true;
+      };
+
+      const pairedIds = new Set(pairs.flatMap((pr) => [pr.unitA.id, pr.unitB.id]));
+      const unpairedEditable = sideProfiles.filter(
+        (p) => !pairedIds.has(p.id) && isUnitEditableForFt(p)
+      );
+      const optsHtml = unpairedEditable
+        .map(
+          (p) =>
+            `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.code)}] ${escapeHtml(
+              p.name
+            )}</option>`
+        )
+        .join("");
+
+      const pairChips = pairs
+        .map((pr) => {
+          const canUnpairThis =
+            canEdit &&
+            isUnitEditableForFt(pr.unitA) &&
+            isUnitEditableForFt(pr.unitB);
+          return `
+            <span class="pgs-ft-pair-row" data-ft-unit-a="${escapeHtml(
+              pr.unitA.id
+            )}" data-ft-unit-b="${escapeHtml(pr.unitB.id)}" tabindex="0">
+              <span class="pgs-ft-tag">${escapeHtml(
+                formatFireteamShortTag(pr.fireteamId) || "🔗 FT"
+              )}</span>
+              <span class="pgs-ft-members">[${escapeHtml(
+                pr.unitA.code
+              )}] + [${escapeHtml(pr.unitB.code)}]</span>
+              <span class="pgs-ft-kind">${escapeHtml(
+                formatFireteamPairKindLabel(
+                  pr.kind as import("../rulesets/v1_0").FireteamPairKind,
+                  sideFaction
+                )
+              )}</span>
+              ${
+                canUnpairThis
+                  ? `<button type="button" class="mini-btn" data-thud-ft-unpair="${escapeHtml(
+                      pr.fireteamId
+                    )}" data-thud-ft-side="${ftSide}" title="Unpair">✕</button>`
+                  : ""
+              }
+            </span>
+          `;
+        })
+        .join("");
+
+      const otherSide: Side = ftSide === "south" ? "north" : "south";
+      const otherBudget = computeSideFireteamSlotBudget(
+        state.rosters[otherSide].profiles,
+        ruleset.catalog,
+        state.rosters[otherSide].faction ?? null,
+        state
+      );
+      const otherHasPairs = state.rosters[otherSide].profiles.some((p) =>
+        Boolean(p.fireteamId)
+      );
+      const sideSwitchHtml =
+        otherBudget.totalMaxPairs > 0 || otherHasPairs
+          ? `<button type="button" class="mini-btn" data-thud-ft-switch-side="${otherSide}" title="View ${otherSide.toUpperCase()} Fireteams">⇄ ${
+              otherSide === "south" ? "South" : "North"
+            }</button>`
+          : "";
+
+      return `
+        <div class="thud-phase-drawer">
+          <div class="thud-drawer-row">
+            <span>
+              🔗 <strong>${escapeHtml(
+                state.rosters[ftSide].name
+              )} Fireteams (${pairs.length}/${ftBudget.totalMaxPairs})</strong>
+              ${
+                canEdit
+                  ? `<span class="rs-micro-hint">(${
+                      cfg.provingGround ? "Proving Ground" : "Referee Override"
+                    } — edit unactivated pairs)</span>`
+                  : `<span class="rs-micro-hint">(🔒 Read-only during Turn 1+)</span>`
+              }
+            </span>
+            <div class="thud-actions-inline">
+              ${sideSwitchHtml}
+              <button type="button" class="mini-btn" data-thud-ft-close>✕ Close</button>
+            </div>
+          </div>
+          <div class="pgs-ft-linker" data-thud-ft-linker="${ftSide}" data-thud-ft-readonly="${
+        canEdit ? "false" : "true"
+      }">
+            <div class="pgs-ft-list">${
+              pairChips || `<span class="rs-micro-hint">No Fireteams linked yet.</span>`
+            }</div>
+            ${
+              canEdit &&
+              unpairedEditable.length >= 2 &&
+              pairs.length < ftBudget.totalMaxPairs
+                ? `<div class="pgs-ft-add-row">
+                    <select class="field-input compact-select" id="thud-ft-a"><option value="">Model A…</option>${optsHtml}</select>
+                    <select class="field-input compact-select" id="thud-ft-b"><option value="">Model B…</option>${optsHtml}</select>
+                    <button type="button" class="mini-btn primary-mini" id="thud-ft-pair-btn" data-thud-ft-side="${ftSide}">+ Pair</button>
+                  </div>`
+                : ""
+            }
+          </div>
         </div>
       `;
     }
@@ -2351,6 +2501,49 @@ export class TurnHud {
             .join("")
         : "";
 
+    const activationFtToggleHtml =
+      sc.phase === "activation"
+        ? (() => {
+            const preferredSides: Side[] = [
+              state.activeSide ?? "south",
+              (state.activeSide ?? "south") === "south" ? "north" : "south",
+            ];
+            let chosenSide: Side | null = null;
+            let chosenPairsCount = 0;
+            let chosenMaxPairs = 0;
+            for (const s of preferredSides) {
+              const profs = state.rosters[s].profiles;
+              const budget = computeSideFireteamSlotBudget(
+                profs,
+                ruleset.catalog,
+                state.rosters[s].faction ?? null,
+                state
+              );
+              const pairIds = new Set(
+                profs.map((p) => p.fireteamId).filter(Boolean)
+              );
+              if (budget.totalMaxPairs > 0 || pairIds.size > 0) {
+                chosenSide = s;
+                chosenPairsCount = pairIds.size;
+                chosenMaxPairs = budget.totalMaxPairs;
+                break;
+              }
+            }
+            if (!chosenSide) return "";
+            const canEdit = Boolean(
+              cfg.provingGround || this.store.getRefereeOverride()
+            );
+            const activeExpanded = this.deployFtExpandedSide === chosenSide || Boolean(this.deployFtExpandedSide);
+            return `<button type="button" id="thud-toggle-ft-linker" class="tb-btn tb-toggle-pill ${
+              activeExpanded ? "active" : ""
+            }" data-thud-ft-toggle="${chosenSide}" title="${
+              canEdit
+                ? "Inspect or edit unactivated Fireteam pairs"
+                : "Inspect linked Fireteam pairs (read-only during Turn 1+)"
+            }">🔗 Fireteams (${chosenPairsCount}/${chosenMaxPairs})</button>`;
+          })()
+        : "";
+
     const endTurnBtnHtml =
       sc.phase === "activation"
         ? `
@@ -2420,6 +2613,7 @@ export class TurnHud {
           ${forcedNextChipHtml}
           ${secretPathsArriveChipsHtml}
           ${iscariotsRopeChipsHtml}
+          ${activationFtToggleHtml}
           ${endTurnBtnHtml}
           ${
             activeDeeds.length > 0
@@ -3025,14 +3219,32 @@ export class TurnHud {
         );
       });
 
-    // Deployment-phase Fireteam Linker (locked automatically once Turn 1 activations start)
+    // Deployment & Activation-phase Fireteam Linker
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-toggle-ft-linker")
       ?.addEventListener("click", (e) => {
         this.clearPartnerHighlightIfOwned();
         const s = (e.currentTarget as HTMLButtonElement).dataset.thudFtToggle as Side | undefined;
         if (!s) return;
-        this.deployFtExpandedSide = this.deployFtExpandedSide === s ? null : s;
+        this.deployFtExpandedSide = this.deployFtExpandedSide ? null : s;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("[data-thud-ft-switch-side]")
+      ?.addEventListener("click", (e) => {
+        this.clearPartnerHighlightIfOwned();
+        const s = (e.currentTarget as HTMLButtonElement).dataset.thudFtSwitchSide as Side | undefined;
+        if (!s) return;
+        this.deployFtExpandedSide = s;
+        this.render();
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("[data-thud-ft-close]")
+      ?.addEventListener("click", () => {
+        this.clearPartnerHighlightIfOwned();
+        this.deployFtExpandedSide = null;
         this.render();
       });
 
@@ -3069,7 +3281,10 @@ export class TurnHud {
         btn.addEventListener("click", () => {
           this.clearPartnerHighlightIfOwned();
           const ftId = btn.dataset.thudFtUnpair;
-          const depSide = this.store.getState().scenarioState?.deployment?.nextSide;
+          const depSide =
+            (btn.dataset.thudFtSide as Side | undefined) ??
+            this.deployFtExpandedSide ??
+            this.store.getState().scenarioState?.deployment?.nextSide;
           if (!ftId || !depSide) return;
           const st = this.store.getState();
           const remaining = new Map<string, { unitAId: string; unitBId: string; kind: string }>();
@@ -3095,8 +3310,12 @@ export class TurnHud {
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-ft-pair-btn")
-      ?.addEventListener("click", () => {
-        const depSide = this.store.getState().scenarioState?.deployment?.nextSide;
+      ?.addEventListener("click", (e) => {
+        const btn = e.currentTarget as HTMLButtonElement;
+        const depSide =
+          (btn.dataset.thudFtSide as Side | undefined) ??
+          this.deployFtExpandedSide ??
+          this.store.getState().scenarioState?.deployment?.nextSide;
         if (!depSide) return;
         const selA = this.rootEl.querySelector<HTMLSelectElement>("#thud-ft-a");
         const selB = this.rootEl.querySelector<HTMLSelectElement>("#thud-ft-b");

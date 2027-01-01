@@ -1,3 +1,4 @@
+import { hasPendingInterrupt } from "../../engine/interruptStack";
 import type { EngineStore } from "../../engine/state";
 import type { MatchState } from "../../engine/types";
 import { applyMatchAction } from "../../rulesets/v1_0";
@@ -38,7 +39,7 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
   if (!pA || !pB) return "";
 
   const endedSet = new Set<string>(joint?.endedUnitIds ?? []);
-  const pendingLocked = Boolean(state.pendingReaction);
+  const pendingLocked = Boolean(state.pendingReaction || hasPendingInterrupt(state));
   const otherId = act.unitId === pA.id ? pB.id : pA.id;
   const otherProf = act.unitId === pA.id ? pB : pA;
   const otherU = state.units[otherId];
@@ -206,7 +207,7 @@ export function mountJointPartnerBarInPanel(
     const curState = ctx.store.getState();
     const act = curState.activeActivation;
     const targetId = switchBtn.dataset.cbtSwitchTo;
-    if (!act || !targetId || curState.pendingReaction) return;
+    if (!act || !targetId || curState.pendingReaction || hasPendingInterrupt(curState)) return;
     if (curState.matchConfig && curState.scenarioState) {
       const side = curState.activeSide ?? "south";
       const res = applyMatchAction(

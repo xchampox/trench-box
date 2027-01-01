@@ -1,7 +1,13 @@
+import {
+  clampReinforcementCursorToLegalRail,
+  validateDeploymentPlacement,
+} from "../../engine/matchLoop";
 import type { EngineStore } from "../../engine/state";
 import type {
   EngineInterruptFrame,
   MatchState,
+  Point2D,
+  RulesetConstants,
 } from "../../engine/types";
 import {
   applyMatchAction,
@@ -89,6 +95,279 @@ export function resetInterruptChoiceBarState(
   st.sinAlloc = {};
   st.sinOrder = [];
   st.sinAutoFilledCount = 0;
+}
+
+export function validateRapidRedeployDestinationForUI(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  targetUnitId: string,
+  dest: Point2D
+): { ok: boolean; x: number; y: number; z: number; rot: number; reason: string | null } {
+  const targetU = state.units[targetUnitId];
+  const targetProf =
+    state.rosters.south.profiles.find((p) => p.id === targetUnitId) ??
+    state.rosters.north.profiles.find((p) => p.id === targetUnitId);
+  if (!targetProf || !targetU) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: 0,
+      rot: 0,
+      reason: "Rapid Redeployment target unit missing.",
+    };
+  }
+  const unitsWithoutTarget = { ...state.units };
+  delete unitsWithoutTarget[targetUnitId];
+  const trialState: MatchState = {
+    ...state,
+    units: unitsWithoutTarget,
+    scenarioState: state.scenarioState
+      ? {
+          ...state.scenarioState,
+          phase: "deployment",
+          deployment: state.scenarioState.deployment
+            ? {
+                ...state.scenarioState.deployment,
+                wave: "standard",
+              }
+            : undefined,
+        }
+      : state.scenarioState,
+  };
+  const desc = getScenarioDescriptor(
+    state.matchConfig?.scenarioId ?? "claim_no_mans_land"
+  );
+  const check = validateDeploymentPlacement(trialState, ruleset, desc, {
+    unitId: targetUnitId,
+    x: dest.x,
+    y: dest.y,
+    rot: targetU.rot,
+    ignoreTurnOrder: true,
+    useNormalFallback: true,
+  });
+  if (!check.ok) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: targetU.z,
+      rot: targetU.rot,
+      reason: check.reason,
+    };
+  }
+  return {
+    ok: true,
+    x: Math.round(dest.x * 100) / 100,
+    y: Math.round(dest.y * 100) / 100,
+    z: check.z,
+    rot: check.rot,
+    reason: null,
+  };
+}
+
+export function validateInterruptEvadePickForUI(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  frame: EngineInterruptFrame;
+  worldPoint: Point2D;
+}): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  reason: string | null;
+  badgeText: string;
+} {
+  const { state, ruleset, frame, worldPoint } = input;
+  const spec = frame.evadeSpec;
+  if (!spec || spec.rolledAllowanceInches == null) {
+    return {
+      ok: false,
+      x: worldPoint.x,
+      y: worldPoint.y,
+      z: 0,
+      rot: 0,
+      reason: "Interrupt reposition spec missing.",
+      badgeText: "⛔ Invalid reposition",
+    };
+  }
+  const mode = spec.mode ?? "skirmisher_evade";
+  const payload = (frame.payload ?? {}) as Record<string, unknown>;
+  const evadeUnitId = spec.evadeUnitId;
+
+  if (mode === "harrowing_assault") {
+    const check = validateHarrowingAssaultDestination(
+      state,
+      ruleset,
+      evadeUnitId,
+      String(payload.victimId ?? ""),
+      worldPoint
+    );
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `✓ Assault ${check.spentInches.toFixed(1)}"`
+        : `⛔ ${check.reason ?? "Illegal Harrowing Assault spot"}`,
+    };
+  }
+
+  if (mode === "loudspeakers") {
+    const check = validateLoudspeakersMoveDestination(
+      state,
+      ruleset,
+      evadeUnitId,
+      (payload.nearestVisibleEnemyId as string | null) ?? null,
+      worldPoint
+    );
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `✓ Advance ${check.spentInches.toFixed(1)}"`
+        : `⛔ ${check.reason ?? "Illegal Loudspeakers spot"}`,
+    };
+  }
+
+  if (
+    mode === "temporal_assassin_redeploy" ||
+    mode === "temporal_slipstream"
+  ) {
+    const anchorId = String(
+      spec.anchorUnitId ?? payload.target2Id ?? payload.targetId ?? ""
+    );
+    const check = validateTargetRingRedeployDestination(
+      state,
+      ruleset,
+      evadeUnitId,
+      anchorId,
+      worldPoint,
+      1.0
+    );
+    const icon = mode === "temporal_slipstream" ? "🏹" : "⏳";
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `${icon} Blink (${check.gapInches.toFixed(2)}")`
+        : `⛔ ${check.reason ?? 'Must blink within 1.0" of target'}`,
+    };
+  }
+
+  if (mode === "time_slip") {
+    const check = validateTimeSlipDestination(
+      state,
+      ruleset,
+      evadeUnitId,
+      worldPoint
+    );
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `⏳ Time Slip ${check.centerDistInches.toFixed(1)}"`
+        : `⛔ ${check.reason ?? 'Must blink ≤6.0" & >1.0" from enemies'}`,
+    };
+  }
+
+  if (mode === "secret_paths_arrival") {
+    const desc = getScenarioDescriptor(
+      state.matchConfig?.scenarioId ?? "claim_no_mans_land"
+    );
+    const assassinProf =
+      state.rosters.south.profiles.find((p) => p.id === evadeUnitId) ??
+      state.rosters.north.profiles.find((p) => p.id === evadeUnitId) ??
+      null;
+    const clamped = assassinProf
+      ? clampReinforcementCursorToLegalRail(
+          state,
+          ruleset,
+          desc,
+          assassinProf,
+          worldPoint,
+          { allFourEdges: true }
+        )
+      : null;
+    const candPt =
+      clamped && clamped.valid
+        ? { x: clamped.x, y: clamped.y, z: clamped.z }
+        : worldPoint;
+    const check = validateSecretPathsArrivalDestination(
+      state,
+      ruleset,
+      desc,
+      evadeUnitId,
+      candPt
+    );
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `🌑 Edge Arrival (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")`
+        : `⛔ ${check.reason ?? 'Must arrive on edge >8" from enemies'}`,
+    };
+  }
+
+  if (mode === "rapid_redeploy") {
+    const check = validateRapidRedeployDestinationForUI(
+      state,
+      ruleset,
+      evadeUnitId,
+      worldPoint
+    );
+    return {
+      ok: check.ok,
+      x: check.x,
+      y: check.y,
+      z: check.z,
+      rot: check.rot,
+      reason: check.reason,
+      badgeText: check.ok
+        ? `🔁 DZ Redeploy (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")`
+        : `⛔ ${check.reason ?? "Must deploy inside your Deployment Zone"}`,
+    };
+  }
+
+  const check = validateSkirmisherEvadeDestination(
+    state,
+    ruleset,
+    evadeUnitId,
+    spec.rolledAllowanceInches,
+    worldPoint
+  );
+  return {
+    ok: check.ok,
+    x: check.x,
+    y: check.y,
+    z: check.z,
+    rot: check.rot,
+    reason: check.reason,
+    badgeText: check.ok
+      ? `✓ Evade ${check.spentInches.toFixed(1)}"`
+      : `⛔ ${check.reason ?? "Illegal evade destination"}`,
+  };
 }
 
 export interface RenderPendingInterruptBarContext {
@@ -299,10 +578,20 @@ export function renderPendingInterruptBar(
             check.reason ?? 'Must arrive on a battlefield edge >8" from enemies'
           )}</span>`;
     } else if (evadeMode === "rapid_redeploy") {
-      evadeDestValid = true;
-      evadeStatusHtml = `<span class="cbt-int-evade-pill is-valid">🔁 Staged Redeploy → (${intState.stagedEvadeDest.x.toFixed(
-        1
-      )}", ${intState.stagedEvadeDest.y.toFixed(1)}")</span>`;
+      const check = validateRapidRedeployDestinationForUI(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">🔁 Staged Redeploy → (${check.x.toFixed(
+            1
+          )}", ${check.y.toFixed(1)}")</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? "Must deploy inside your Deployment Zone"
+          )}</span>`;
     } else {
       const check = validateSkirmisherEvadeDestination(
         state,

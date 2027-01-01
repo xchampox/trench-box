@@ -156,7 +156,7 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     id: "mechanics_v0_2",
     title: "⚙ v0.2 Tactical Mechanics",
     subtitle:
-      '12 Per-Step Micro-Dioramas • FIRETEAM, 3D Ramp Knockback, SKIRMISHER Evade, Hit-Swaps, Black Grail Shield & Othismos, Turn Hijacks, Out-of-Activation Commands, Martyrdom, Goetic Grimoire, Sin Eater & Assassins of Alamut',
+      '14 Per-Step Micro-Dioramas • FIRETEAM, 3D Ramp Knockback, SKIRMISHER Evade, Hit-Swaps, Black Grail Shield & Othismos, Turn Hijacks, Out-of-Activation Commands, Martyrdom, Goetic Grimoire, Sin Eater & Assassins of Alamut',
     benchCategory: "mechanics",
     checklist: [...MECHANICS_8B_CHECKLIST],
     tourSteps: MECHANICS_8B_TOUR_STEPS,

@@ -1461,7 +1461,7 @@ export function bootstrap(): BootstrappedApp {
     },
     onClickCoActivePartner: (partnerUnitId) => {
       const st = store.getState();
-      if (st.pendingReaction || !st.activeActivation) return false;
+      if (st.pendingReaction || getActiveInterruptFrame(st) || !st.activeActivation) return false;
       if (st.activeActivation.fireteamPartnerId !== partnerUnitId) return false;
       if (getHumanDispatchLock().locked) return false;
       activationReplay.stopReplay();
@@ -2042,6 +2042,43 @@ export function bootstrap(): BootstrappedApp {
       return false;
     },
     executeCombatStep: (opts) => combatPanel?.executeArmedAction(opts) ?? false,
+    armChargeStep: (step) => {
+      if (step.kind.type !== "declare_charge") return false;
+      return (
+        activationBar?.armChargeForTourStep(
+          step.actorId,
+          step.kind.targetId,
+          step.kind.manualBonusDice
+        ) ?? false
+      );
+    },
+    executeChargeStep: (step) => {
+      if (step.kind.type !== "declare_charge") return false;
+      if (activationBar?.triggerOpenChargeRoll()) return true;
+      const curSt = store.getState();
+      const actorProf = store.findUnitProfile(step.actorId);
+      if (!actorProf) return false;
+      const res = applyMatchAction(
+        curSt,
+        {
+          type: "declare_charge",
+          side: actorProf.side,
+          unitId: step.actorId,
+          targetUnitId: step.kind.targetId,
+          ...(step.kind.manualBonusDice
+            ? { manualBonusDice: step.kind.manualBonusDice }
+            : {}),
+        },
+        store.getRuleset()
+      );
+      if (!res.ok) {
+        showToast(res.reason, "error");
+        return false;
+      }
+      store.replaceMatchState(res.state);
+      showToast(res.summary, "info");
+      return true;
+    },
     closeCombatPanel: () => {
       combatPanel?.close();
       xcomHoverCard.resetAndHide();
@@ -2867,7 +2904,12 @@ export function bootstrap(): BootstrappedApp {
     ) {
       const stNow = store.getState();
       const partnerId = stNow.activeActivation?.fireteamPartnerId ?? null;
-      if (partnerId && !stNow.pendingReaction && !getHumanDispatchLock().locked) {
+      if (
+        partnerId &&
+        !stNow.pendingReaction &&
+        !getActiveInterruptFrame(stNow) &&
+        !getHumanDispatchLock().locked
+      ) {
         e.preventDefault();
         assistToast.dismissIfResolved();
         canvas.setHighlightedPartnerUnitId(null);

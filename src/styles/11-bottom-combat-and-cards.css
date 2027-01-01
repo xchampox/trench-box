@@ -1104,6 +1104,18 @@
 /* ============================================================================
  * Milestone M8A.2 — Joint Activation Partner Switcher Bar & Pre-Game Fireteam Linker
  * ========================================================================== */
+.combat-panel.is-joint-bar-only {
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.combat-panel.is-joint-bar-only .cbt-joint-partner-bar {
+  margin-bottom: 0;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
 .cbt-joint-partner-bar {
   display: flex;
   align-items: center;

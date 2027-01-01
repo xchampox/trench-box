@@ -36,9 +36,6 @@ import {
   filterCombatActionsForMenuGroup,
   findStowedUnitInCarrier,
   getActiveInterruptFrame,
-  validateHarrowingAssaultDestination,
-  validateLoudspeakersMoveDestination,
-  validateSkirmisherEvadeDestination,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
@@ -90,6 +87,7 @@ import {
   createInterruptChoiceBarState,
   renderPendingInterruptBar,
   resetInterruptChoiceBarState,
+  validateInterruptEvadePickForUI,
 } from "./combatPanel/interruptChoiceBar";
 import {
   renderCombatActionPanel,
@@ -563,6 +561,7 @@ export class CombatPanel {
     return Boolean(
       this.store.getCombatTargeting() ||
         this.sp.attackerId ||
+        getActiveInterruptFrame(st) ||
         getPendingRetreatFreeStrike(st) ||
         isPendingMultiStepCombatReaction(st)
     );
@@ -1528,6 +1527,84 @@ export class CombatPanel {
         };
       }
     }
+    if (
+      topInt &&
+      topInt.kind === "evade_reposition" &&
+      topInt.evadeSpec &&
+      topInt.evadeSpec.rolledAllowanceInches != null &&
+      resolveSideController(liveState, topInt.controllerSide) === "human"
+    ) {
+      const mode = topInt.evadeSpec.mode ?? "skirmisher_evade";
+      const payload = (topInt.payload ?? {}) as Record<string, unknown>;
+      const evadeUnitId = topInt.evadeSpec.evadeUnitId;
+      const evadeU = liveState.units[evadeUnitId];
+      const anchorId = String(
+        topInt.evadeSpec.anchorUnitId ??
+          payload.target2Id ??
+          payload.targetId ??
+          ""
+      );
+      const anchorU = anchorId ? liveState.units[anchorId] : undefined;
+      const probePt = this.interruptState.stagedEvadeDest ?? cursorWorld;
+
+      const defaultFrom: Point2D =
+        (mode === "temporal_assassin_redeploy" ||
+          mode === "temporal_slipstream") &&
+        anchorU
+          ? { x: anchorU.x, y: anchorU.y }
+          : evadeU
+          ? { x: evadeU.x, y: evadeU.y }
+          : probePt ?? {
+              x: liveState.board.width * 0.5,
+              y: liveState.board.height * 0.5,
+            };
+
+      if (probePt) {
+        const evCheck = validateInterruptEvadePickForUI({
+          state: liveState,
+          ruleset: this.store.getRuleset(),
+          frame: topInt,
+          worldPoint: probePt,
+        });
+        const fromWorld =
+          mode === "secret_paths_arrival" && !evadeU
+            ? { x: evCheck.x, y: evCheck.y }
+            : defaultFrom;
+        return {
+          attackerId: evadeUnitId,
+          fromWorld,
+          toWorld: { x: evCheck.x, y: evCheck.y },
+          legal: evCheck.ok,
+          lineTone: evCheck.ok ? "clear" : "blocked",
+          maxRangeInches:
+            mode === "secret_paths_arrival" || mode === "rapid_redeploy"
+              ? null
+              : topInt.evadeSpec.rolledAllowanceInches,
+          badges: [
+            {
+              text: evCheck.badgeText,
+              tone: evCheck.ok ? "good" : "bad",
+            },
+          ],
+          blastCircle: null,
+          affectedSpokes: null,
+        };
+      }
+      return {
+        attackerId: evadeUnitId,
+        fromWorld: defaultFrom,
+        toWorld: defaultFrom,
+        legal: true,
+        lineTone: "clear",
+        maxRangeInches:
+          mode === "secret_paths_arrival" || mode === "rapid_redeploy"
+            ? null
+            : topInt.evadeSpec.rolledAllowanceInches,
+        badges: [],
+        blastCircle: null,
+        affectedSpokes: null,
+      };
+    }
     const pendingScatter = getPendingCombatScatter(liveState);
     if (pendingScatter) {
       const ruleset = this.store.getRuleset();
@@ -2105,32 +2182,12 @@ export class CombatPanel {
       topInt.evadeSpec.rolledAllowanceInches != null &&
       resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
     ) {
-      const mode = topInt.evadeSpec.mode ?? "skirmisher_evade";
-      const payload = (topInt.payload ?? {}) as Record<string, unknown>;
-      const evCheck =
-        mode === "harrowing_assault"
-          ? validateHarrowingAssaultDestination(
-              this.store.getState(),
-              this.store.getRuleset(),
-              topInt.evadeSpec.evadeUnitId,
-              String(payload.victimId ?? ""),
-              picked.worldPoint
-            )
-          : mode === "loudspeakers"
-          ? validateLoudspeakersMoveDestination(
-              this.store.getState(),
-              this.store.getRuleset(),
-              topInt.evadeSpec.evadeUnitId,
-              (payload.nearestVisibleEnemyId as string | null) ?? null,
-              picked.worldPoint
-            )
-          : validateSkirmisherEvadeDestination(
-              this.store.getState(),
-              this.store.getRuleset(),
-              topInt.evadeSpec.evadeUnitId,
-              topInt.evadeSpec.rolledAllowanceInches,
-              picked.worldPoint
-            );
+      const evCheck = validateInterruptEvadePickForUI({
+        state: this.store.getState(),
+        ruleset: this.store.getRuleset(),
+        frame: topInt,
+        worldPoint: picked.worldPoint,
+      });
       if (!evCheck.ok) {
         this.callbacks.onToast(`⛔ ${evCheck.reason ?? "Illegal reposition destination"}`, "error");
         return true;
@@ -3013,6 +3070,7 @@ export class CombatPanel {
     const ruleset = this.store.getRuleset();
 
     // Priority 0 (M8B.1): Controller-scoped Interrupt Stack bar renders before all other bars
+    this.panelEl.classList.remove("is-joint-bar-only");
     const activeInterrupt = getActiveInterruptFrame(state);
     if (activeInterrupt) {
       this.showingTaediumUnitId = null;
@@ -3228,7 +3286,6 @@ export class CombatPanel {
       }
       this.callbacks.onHoverPartnerUnit?.(null);
       this.showingTaediumUnitId = null;
-      this.panelEl.classList.add("hidden");
       this.lastAttackSignature = "";
       this.lastActionScopeKey = "";
       this.ui.swingingAttackedTargetIds = [];
@@ -3240,6 +3297,31 @@ export class CombatPanel {
       this.ui.defenderSerpentSinQueue = { donorOrder: [], autoFilledCount: 0 };
       this.ui.defenderOracleSinSeeded = false;
       this.ui.defenderOracleSinQueue = { donorOrder: [], autoFilledCount: 0 };
+
+      // M8B.5: Keep `#cbt-joint-partner-bar` persistently visible throughout active
+      // simultaneous joint activations even before a Shoot / Fight / ★ Actions drawer opens.
+      const activeJoint =
+        state.activeActivation &&
+        (state.jointActivation || state.activeActivation.fireteamPartnerId);
+      const activeSideAiLocked = Boolean(
+        state.matchConfig &&
+          state.activeSide &&
+          isSideAiControlled(state, state.activeSide) &&
+          !this.store.getRefereeOverride()
+      );
+      if (activeJoint && !activeSideAiLocked) {
+        this.panelEl.classList.remove("hidden");
+        this.panelEl.classList.add("is-joint-bar-only");
+        this.panelEl.innerHTML = "";
+        mountJointPartnerBarInPanel(this.panelEl, {
+          store: this.store,
+          onToast: this.callbacks.onToast,
+          onHoverPartnerUnit: this.callbacks.onHoverPartnerUnit,
+        });
+        return;
+      }
+
+      this.panelEl.classList.add("hidden");
       return;
     }
 

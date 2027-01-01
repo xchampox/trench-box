@@ -1110,7 +1110,7 @@ describe("Milestone M8B.4 — Assassins of Alamut, Sultanate FIRETEAM/Passives &
     assert.equal(goodWall.ok, true, `Sapper touching >=0.5" wall within +6" of DZ must be legal: ${goodWall.reason}`);
   });
 
-  it("7. 10th Proving Ground Bench (?bench=mechanics_v0_2: 12 Per-Step Dioramas / 5 Groups, 147 Total Steps, 7 Isolated Faction Benches) & 12-Warband Honesty Delta", () => {
+  it("7. 10th Proving Ground Bench (?bench=mechanics_v0_2: 14 Per-Step Dioramas / 5 Groups, 149 Total Steps, 7 Isolated Faction Benches) & 12-Warband Honesty Delta", () => {
     const allBenches = listProvingGroundBenches();
     const factionBenches = listFactionProvingGroundBenches();
     assert.equal(allBenches.length, 10);
@@ -1118,22 +1118,22 @@ describe("Milestone M8B.4 — Assassins of Alamut, Sultanate FIRETEAM/Passives &
     assert.equal(factionBenches.length, 7);
 
     const totalSteps = allBenches.reduce((sum, b) => sum + b.tourSteps.length, 0);
-    assert.equal(totalSteps, 147, "Total CI-validated tourSteps must be 113 + 14 + 8 + 12 = 147");
+    assert.equal(totalSteps, 149, "Total CI-validated tourSteps must be 113 + 14 + 8 + 14 = 149");
 
     const summary = formatProvingGroundBenchSummary(allBenches);
     assert.equal(summary.benchCount, 7);
     assert.equal(summary.groupCount, 38);
     assert.equal(summary.stepCount, 113);
     assert.equal(summary.mechanicsBenchCount, 1);
-    assert.equal(summary.mechanicsStepCount, 12);
+    assert.equal(summary.mechanicsStepCount, 14);
 
     const mechBench = getProvingGroundBench("mechanics_v0_2");
     assert.ok(mechBench, "mechanics_v0_2 must be registered");
     assert.equal(mechBench.benchCategory, "mechanics");
-    assert.equal(mechBench.tourSteps.length, 12);
+    assert.equal(mechBench.tourSteps.length, 14);
     assert.equal(countProvingGroundSubfactionGroups(mechBench.tourSteps), 5);
 
-    // Build and validate EVERY ONE of the 12 per-step micro-dioramas
+    // Build and validate EVERY ONE of the 14 per-step micro-dioramas
     for (const step of mechBench.tourSteps) {
       assert.equal(typeof step.buildStepState, "function", `${step.id} must provide buildStepState`);
       const snap = step.buildStepState!();
