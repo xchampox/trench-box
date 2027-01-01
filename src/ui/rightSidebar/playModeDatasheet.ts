@@ -2319,6 +2319,7 @@ export function updateUnitInspectorValues(
     markers: Record<string, number>;
     flags: string[];
     notes?: string;
+    stowedInUnitId?: string | null;
   } | null
 ): void {
   const { inspectorBodyEl, store } = ctx;
@@ -2371,7 +2372,37 @@ export function updateUnitInspectorValues(
       scenarioCounter.count > 0
         ? `<span class="ds-bounty-pill" data-ichor-samples="${scenarioCounter.count}" title="Carried Ichor Sample Markers (1 VP each when secured at North/South DZ rear long edge; dropped on Out of Action)">🧪 Ichor Samples: ${scenarioCounter.count}</span>`
         : "";
-    badgesEl.innerHTML = `${sideBadge}${greatWarBountyBadge}${ichorSamplesBadge}${campaignBadge}${benchBadge}`;
+    let stowedBadge = "";
+    if (u?.stowedInUnitId) {
+      const carrierProf = store.findUnitProfile(u.stowedInUnitId);
+      stowedBadge = `<span class="ds-bounty-pill" data-stowed-in="${escapeHtml(
+        u.stowedInUnitId
+      )}" title="Devoured & stowed off-board (counts as Down for Initiative/Morale; dies at 6 Blood or End of Game)">🦷 Inside [${escapeHtml(
+        carrierProf?.code ?? u.stowedInUnitId
+      )}]</span>`;
+    } else {
+      for (const s of ["south", "north"] as const) {
+        for (const vp of state.rosters[s].profiles) {
+          const vu = state.units[vp.id];
+          if (vu && vu.stowedInUnitId === profile.id && !vu.flags.includes("ooa")) {
+            const vBlood = vu.markers.blood ?? 0;
+            const vSin = vu.markers.sin ?? 0;
+            stowedBadge = `<span class="ds-bounty-pill" data-stowed-victim="${escapeHtml(
+              vp.id
+            )}" title="Devoured model held inside [${escapeHtml(profile.code)}]: [${escapeHtml(
+              vp.code
+            )}] ${escapeHtml(vp.name)} (${vBlood}/6 Blood${
+              vSin > 0 ? `, ${vSin} Sin` : ""
+            }). Grants REGENERATE 1 and Goetic fuel.">🦷 [${escapeHtml(
+              vp.code
+            )}] 🩸${vBlood}/6${vSin > 0 ? ` 😈${vSin}` : ""}</span>`;
+            break;
+          }
+        }
+        if (stowedBadge) break;
+      }
+    }
+    badgesEl.innerHTML = `${sideBadge}${greatWarBountyBadge}${ichorSamplesBadge}${stowedBadge}${campaignBadge}${benchBadge}`;
   }
 
   const submetaEl = inspectorBodyEl.querySelector<HTMLDivElement>(

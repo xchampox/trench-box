@@ -327,8 +327,21 @@ export function formatBotPacketHeadline(
       return `Left-Hand Path (${packet.actionKind}) ${unitTag(state, packet.unitId)}`;
     case "cast_goetic_spell":
       return `Cast ${packet.spellId.replace(/^up_/, "").replace(/_/g, " ")} (${unitTag(state, packet.unitId)})`;
-    case "unit_special_action":
-      return `${packet.actionId} (${unitTag(state, packet.unitId)})`;
+    case "unit_special_action": {
+      const spName =
+        packet.actionId === "devour_the_guilty"
+          ? "Devour the Guilty"
+          : packet.actionId === "purge"
+          ? "Purge"
+          : packet.actionId === "tempt_fate"
+          ? "Tempt Fate (Astrágaloi)"
+          : packet.actionId === "rend_the_world"
+          ? "Rend the World (Spear of Apollyon)"
+          : packet.actionId
+              .replace(/_/g, " ")
+              .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      return `${spName} (${unitTag(state, packet.unitId)})`;
+    }
     case "declare_attack": {
       const act = extractUnitCombatActions(state, ruleset, packet.unitId).find(
         (a) => a.actionKey === packet.actionKey

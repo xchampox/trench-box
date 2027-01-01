@@ -1612,6 +1612,20 @@ export function resolveEffectiveUnitKeywords(
     out.add("FLYING");
   }
 
+  // Sin Eater (Mercenaries p. 14): gains REGENERATE 1 while holding a devoured model
+  if (
+    resolveBaseArchetypeModelId(catalog, profile) === "md_sineater" &&
+    state &&
+    Object.values(state.units).some(
+      (other) =>
+        other &&
+        other.stowedInUnitId === profile.id &&
+        !other.flags.includes("ooa")
+    )
+  ) {
+    out.add("REGENERATE 1");
+  }
+
   // Non-weapon equipment keywords (Rulebook p. 33: Other Battlekit Keywords apply to the model profile)
   const liveUnitState = state?.units[profile.id];
   const ARMOUR_PROFILE_PASSIVE_KWS = new Set([
@@ -5682,6 +5696,12 @@ export function validateWarbandRoster(input: {
     if (factionId === "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed") {
       if (mid === "md_goeticwarlock") return "0-2";
     }
+    if (
+      factionId ===
+      "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony"
+    ) {
+      if (mid === "md_sineater") return "0-3";
+    }
     return undefined;
   };
   for (const m of rosterPool.inFactionModels) {
@@ -5710,11 +5730,30 @@ export function validateWarbandRoster(input: {
       factionId === "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
       m.id.toLowerCase() === "md_goeticwarlock"
         ? "0-2"
+        : factionId ===
+            "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony" &&
+          m.id.toLowerCase() === "md_sineater"
+        ? "0-3"
         : m.limit ?? "0-1";
     const range = parseModelLimitRange(effMercLimit);
     if (range && count > range.max) {
       rosterViolations.push(
         `Mercenary "${m.name}" exceeds limit ${effMercLimit} (has ${count}).`
+      );
+    }
+  }
+
+  // Hungering Throne of Gluttony (Court p. 33): 0-3 combined Hell Knights + Sin Eaters
+  if (
+    factionId ===
+    "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony"
+  ) {
+    const combinedHkSe =
+      (modelCounts.get("md_hellknight") ?? 0) +
+      (modelCounts.get("md_sineater") ?? 0);
+    if (combinedHkSe > 3) {
+      rosterViolations.push(
+        `Hungering Throne of Gluttony allows at most 3 combined Hell Knights / Sin Eaters (has ${combinedHkSe}).`
       );
     }
   }

@@ -966,6 +966,12 @@ export function validateAndNormalizeMatchState(
         unitState.boundAmmunition = bound;
       }
     }
+    if (typeof u.stowedInUnitId === "string" && u.stowedInUnitId.trim()) {
+      const carrierId = u.stowedInUnitId.trim();
+      if (carrierId !== unitId && !flags.includes("ooa")) {
+        unitState.stowedInUnitId = carrierId;
+      }
+    }
     if (typeof u.fireteamId === "string" && u.fireteamId.trim()) {
       unitState.fireteamId = u.fireteamId.trim();
     }
@@ -976,6 +982,16 @@ export function validateAndNormalizeMatchState(
       unitState.fireteamKind = u.fireteamKind.trim();
     }
     units[unitId] = unitState;
+  }
+
+  // Ensure stowedInUnitId references point to an existing carrier unit
+  for (const [uid, u] of Object.entries(units)) {
+    if (u.stowedInUnitId) {
+      const carrier = units[u.stowedInUnitId];
+      if (!carrier || u.stowedInUnitId === uid || u.flags.includes("ooa")) {
+        delete u.stowedInUnitId;
+      }
+    }
   }
 
   // Ensure carriedByUnitId references exist in units
@@ -3839,6 +3855,11 @@ export class EngineStore {
         (p) => p.id !== unitId
       );
       delete draft.units[unitId];
+      for (const other of Object.values(draft.units)) {
+        if (other && other.stowedInUnitId === unitId) {
+          delete other.stowedInUnitId;
+        }
+      }
       for (const marker of draft.scenarioMarkers) {
         if (marker.carriedByUnitId === unitId) {
           marker.carriedByUnitId = null;

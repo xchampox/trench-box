@@ -684,7 +684,7 @@ export function renderSinDonorChipsHtml(
             data-sin-chip-uid="${escapeHtml(d.unitId)}"
             title="${escapeHtml(title)}"
           >
-            <strong>${escapeHtml(d.code)}</strong>
+            <strong>${d.donorSource === "stowed_offboard" ? "🦷 " : ""}${escapeHtml(d.code)}</strong>
             <span class="sin-donor-spend">${spend}/${avail}</span>
           </button>
           <button type="button" class="sin-donor-nudge${

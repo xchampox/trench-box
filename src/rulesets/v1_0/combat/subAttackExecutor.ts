@@ -75,6 +75,7 @@ import {
   evaluateTargetWeregildStatus,
   evaluateWoundedPrideBloodReflection,
   findOpposingDisturbingPresenceWarlock,
+  findOpposingLanxCiborumBearer,
   is40BoreRingGunWeapon,
   isAvaritianAuditActiveForAttacker,
   isJawsOfIronWeapon,
@@ -136,6 +137,7 @@ import {
 import {
   type PerTargetInjuryModifiers,
   type CombatAttackToggles,
+  applyLyingKnifeMercurialBlade,
   buildTargetDefenseProfile,
   resolveEffectiveTenderiserMaulMode,
   evaluateAttack,
@@ -350,10 +352,22 @@ function makeCombatId(prefix: string): string {
 export function executeCombatSubAttack(
   input: ExecuteCombatSubAttackInput
 ): ExecutedCombatSubAttackPlan {
-  const { state, ruleset, attackerId, action } = input;
+  const { state, ruleset, attackerId } = input;
   const rawToggles = input.toggles ?? {};
   const rng = input.rng ?? Math.random;
   const subIdx = input.subAttackIndex ?? 1;
+  const targetProfForKnife = input.targetUnitId
+    ? findUnitProfile(state, input.targetUnitId)
+    : undefined;
+  const lyingKnifeResolved = input.action.isLyingKnife
+    ? applyLyingKnifeMercurialBlade(
+        input.action,
+        ruleset.catalog,
+        targetProfForKnife,
+        rawToggles.lyingKnifeCopiedKeyword
+      )
+    : null;
+  const action = lyingKnifeResolved ? lyingKnifeResolved.action : input.action;
   const effectiveMaul = action.isTenderiserMaul
     ? resolveEffectiveTenderiserMaulMode({
         state,
@@ -1018,6 +1032,13 @@ export function executeCombatSubAttack(
   }
 
   // Weapon self-triggers on hit / completion:
+  // - Usurper's Saw-Wire (`De-Coronate`): once/game flag spent upon taking the attack (even if missed)
+  if (action.isUsurpersSawWire) {
+    const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+    if (!atkDelta.addFlags.includes("usurpers_sawwire_spent")) {
+      atkDelta.addFlags.push("usurpers_sawwire_spent");
+    }
+  }
   // - Anti-Tank Hammer (`Dangerous`): +1 Blood on attacker on Success/Crit
   // - Punt Gun (`Overcharge`): +1 Blood on attacker after resolving Overcharged attack
   // - Iron Maiden Flail (`Crushed Inside`): +1 Sin on attacker on Success/Crit
@@ -2543,6 +2564,19 @@ export function executeCombatSubAttack(
       );
     }
 
+    // M8B.3b: Envy `Usurper's Saw-Wire` (`Bitterly Unsatisfying`, Court p. 31):
+    // Taking an enemy Out of Action with De-Coronate places +2 SIN MARKERS on attacker.
+    if (
+      action.isUsurpersSawWire &&
+      injury.appliesOoaFlag &&
+      slot.profile.side !== attackerProfile.side
+    ) {
+      addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 2);
+      injury.notes.push(
+        `Bitterly Unsatisfying (Usurper's Saw-Wire): +2 SIN on [${attackerProfile.code}]`
+      );
+    }
+
     // The Leviathan Shoal `Chosen Sons` (HNR p. 38): first Melee OoA grants TOUGH to Anointed Heretic Raider for rest of game
     if (
       injury.appliesOoaFlag &&
@@ -3870,7 +3904,8 @@ export function executeDirectAttackAgainstScenarioMarker(input: {
     action.parsed.hasRisky ||
       taediumTriggered ||
       state.sideState?.[attackerProfile.side]?.shaken ||
-      unitHasSevereNerveDamage(attackerProfile, ruleset.catalog)
+      unitHasSevereNerveDamage(attackerProfile, ruleset.catalog) ||
+      findOpposingLanxCiborumBearer(state, ruleset, attackerId)
   );
 
   const critThreshold = getSideCritThreshold(

@@ -24,6 +24,7 @@ import {
   isNonStandableBarrierPiece,
   isSlopedRampPiece,
   isUnitNonBlocking,
+  isUnitOutOfAction,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   mmToInches,
@@ -648,7 +649,7 @@ export function countOnTableAliveUnitModels(
   for (const p of state.rosters[side].profiles) {
     const u = state.units[p.id];
     if (!u) continue;
-    if (isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+    if (isUnitOutOfAction(u, ruleset.statusFlags)) continue;
     count += 1;
   }
   return count;
@@ -706,6 +707,24 @@ export function getRemainingInitialDeploymentCapacity(
   return Math.max(0, cap - used);
 }
 
+/**
+ * Rules-agnostic end-of-match cleanup: any unit still stowed off-board inside a carrier
+ * when the match terminates is converted to `Out of Action` (`"ooa"`) and detached
+ * BEFORE End-of-Game Scenario VPs, Marks, Kill Bounties, or Glorious Deeds evaluate.
+ */
+export function convertStowedUnitsToOoAOnMatchEnd(draft: MatchState): string[] {
+  const converted: string[] = [];
+  for (const [uid, u] of Object.entries(draft.units)) {
+    if (!u || !u.stowedInUnitId) continue;
+    delete u.stowedInUnitId;
+    if (!u.flags.includes("ooa")) {
+      u.flags.push("ooa");
+    }
+    converted.push(uid);
+  }
+  return converted;
+}
+
 export function checkImmediateTableWipe(
   draft: MatchState,
   ruleset: RulesetConstants,
@@ -752,6 +771,7 @@ export function checkImmediateTableWipe(
     northAlive === 0 && !isSideShieldedByReinforcements("north");
   if (!southWiped && !northWiped) return false;
 
+  convertStowedUnitsToOoAOnMatchEnd(draft);
   descriptor?.onEarlyGameOver?.(draft, ruleset);
   syncDeedsVp(draft, ruleset, descriptor);
 
@@ -5995,6 +6015,7 @@ export function resolveSideMoraleCheck(
     sideSt.fled = true;
     sideSt.moraleCheckedTurn = draft.turn;
     mp.checkedSides[side] = true;
+    convertStowedUnitsToOoAOnMatchEnd(draft);
     descriptor.onEarlyGameOver?.(draft, ruleset);
     syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
@@ -6032,6 +6053,7 @@ export function resolveSideMoraleCheck(
     sideSt.fled = true;
     sideSt.moraleCheckedTurn = draft.turn;
     mp.checkedSides[side] = true;
+    convertStowedUnitsToOoAOnMatchEnd(draft);
     descriptor.onEarlyGameOver?.(draft, ruleset);
     syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
@@ -6139,6 +6161,7 @@ export function resolveSideMoraleCheck(
   // Failed Morale Check
   if (wasShaken) {
     sideSt.fled = true;
+    convertStowedUnitsToOoAOnMatchEnd(draft);
     descriptor.onEarlyGameOver?.(draft, ruleset);
     syncDeedsVp(draft, ruleset, descriptor);
     sc.phase = "game_over";
@@ -6284,6 +6307,8 @@ export function scoreTurnObjectivesAndAdvance(
   }
 
   if (draft.turn >= draft.maxTurns) {
+    // Convert any still-stowed off-board units to Out of Action BEFORE End-of-Game scoring
+    convertStowedUnitsToOoAOnMatchEnd(draft);
     // Score final-turn VPs FIRST (already added above), then End-of-Game VPs (Rulebook p. 78)
     const endBonus = descriptor.evaluateEndOfGameBonusVp?.(draft, ruleset);
     if (endBonus) {

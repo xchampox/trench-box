@@ -11,6 +11,8 @@ import {
   getStackedWalkableFloorsAtPoint,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
+  isUnitOutOfAction,
+  isUnitStowed,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
@@ -1273,6 +1275,83 @@ export function registerExtraGoeticDonorHook(
     }
   };
 }
+
+/**
+ * Built-in M8B.3b off-board Goetic donor hook for stowed models (e.g. inside a Sin Eater,
+ * Mercenaries p. 14): `BLOOD MARKERS` and `SIN MARKERS` on a devoured model can be removed
+ * to pay the cost of Goetic Spells, obeying Court `SIN` vs. Heretic Warlock `BLOOD` fuel rules.
+ */
+registerExtraGoeticDonorHook(({ state, ruleset, side, casterId, fuelKind }) => {
+  const out: SinDonorCandidate[] = [];
+  const casterProfile = casterId ? findProfileById(state, casterId) : undefined;
+  const casterFid = casterProfile
+    ? resolveUnitEffectiveFactionId(state, ruleset.catalog, casterProfile)
+    : null;
+  const deadlySin = casterFid
+    ? detectFactionDeadlySin(casterFid)
+    : detectSideDeadlySinLocal(state, ruleset.catalog, side);
+  const isPride = deadlySin === "pride";
+
+  for (const unitSide of ["south", "north"] as const) {
+    for (const p of state.rosters[unitSide].profiles) {
+      const u = state.units[p.id];
+      if (!u || !isUnitStowed(u) || isUnitOutOfAction(u, ruleset.statusFlags)) {
+        continue;
+      }
+      const carrierId = u.stowedInUnitId!;
+      const carrierProf = findProfileById(state, carrierId);
+      const carrierU = state.units[carrierId];
+      if (!carrierProf || !carrierU || isUnitOutOfAction(carrierU, ruleset.statusFlags)) {
+        continue;
+      }
+
+      if (fuelKind === "sin") {
+        const sinCount = Math.max(0, Math.round(u.markers.sin ?? 0));
+        if (sinCount <= 0) continue;
+        // Court casters can draw SIN from any model stowed inside a friendly carrier,
+        // or from their own friendly DEMONIC/Lust model stowed inside an enemy carrier.
+        const carrierIsFriendly = carrierProf.side === side;
+        const stowedIsFriendly = p.side === side;
+        if (!carrierIsFriendly && !stowedIsFriendly) continue;
+        const hasGoetic = unitHasAnyGoeticPower(p, ruleset.catalog);
+        if (isPride && stowedIsFriendly && casterId && p.id !== casterId && hasGoetic) {
+          continue;
+        }
+        out.push({
+          unitId: p.id,
+          code: p.code,
+          name: `${p.name} (in [${carrierProf.code}])`,
+          sinCount,
+          isSelf: false,
+          markerId: "sin",
+          donorSource: "stowed_offboard",
+          nearestEnemyDist: 0,
+          hasGoeticPowers: hasGoetic,
+        });
+      } else {
+        // Heretic Goetic Warlock (`fuelKind: "blood"`): stowed enemy models OR stowed friendly Wretched
+        const bloodCount = Math.max(0, Math.round(u.markers.blood ?? 0));
+        if (bloodCount <= 0) continue;
+        const isEnemyStowed = p.side !== side;
+        const isFriendlyWretchedStowed =
+          p.side === side && isHereticWretchedDonor(ruleset.catalog, p);
+        if (!isEnemyStowed && !isFriendlyWretchedStowed) continue;
+        out.push({
+          unitId: p.id,
+          code: p.code,
+          name: `${p.name} (in [${carrierProf.code}])`,
+          sinCount: bloodCount,
+          isSelf: false,
+          markerId: "blood",
+          donorSource: "stowed_offboard",
+          nearestEnemyDist: 0,
+          hasGoeticPowers: false,
+        });
+      }
+    }
+  }
+  return out;
+});
 
 function detectSideDeadlySinLocal(
   state: MatchState,

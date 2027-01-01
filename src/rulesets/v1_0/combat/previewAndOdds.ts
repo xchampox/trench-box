@@ -85,10 +85,14 @@ import {
   evaluateCourtMeleeAttackModifiers,
   evaluateCourtOtherSinsAttackActionModifiers,
   evaluateCourtOtherSinsMeleeInjuryModifiers,
+  evaluateHerodicHammerBeneathMeBonus,
   evaluateTargetWeregildStatus,
+  findOpposingLanxCiborumBearer,
   findOpposingPenetratingGazeSaint,
   is40BoreRingGunWeapon,
   isAvaritianAuditActiveForAttacker,
+  isUsurpersSawWireBonusEligible,
+  listLyingKnifeCopyableKeywords,
   sideHasOverindulgence,
   unitHasExterminansOmnium,
   unitHasGloriousLight,
@@ -154,6 +158,7 @@ import {
 import {
   findUnitProfile,
   listAllBoardUnits,
+  parseWeaponKeywords,
   type DefenderArmourSplit,
   canUnitBeForcedMoved,
   resolveDefenderArmourSplit,
@@ -227,6 +232,8 @@ export interface CombatAttackToggles {
   serpentMoonAlreadyPaid?: boolean;
   oracleBeastCloakPreview?: boolean;
   naamahriteOpponentIgnoreArmour?: boolean;
+  /** M8B.3b (`Lying Knife` — *Mercurial Blade*): explicit Keyword copied from a target's Melee Weapon. */
+  lyingKnifeCopiedKeyword?: string;
   /** sequential multi-attack tracking */
   previousTargetId?: string | null;
   lockedSameTargetId?: string | null;
@@ -704,6 +711,38 @@ export function buildTargetDefenseProfile(input: {
   });
   for (const term of mercInjury.injuryDiceTerms) {
     injuryModifiers.push(term);
+  }
+
+  // M8B.3b: Herodic Hammer `Beneath Me` (Greed p. 23): +1 INJURY DICE vs enemies worth fewer Ducats
+  if (action.isHerodicHammer) {
+    const bm = evaluateHerodicHammerBeneathMeBonus(
+      state,
+      ruleset,
+      attackerProfile,
+      targetProfile
+    );
+    if (bm.applies) {
+      injuryModifiers.push({
+        label: `Beneath Me (${bm.targetDucats}D < ${bm.attackerDucats}D)`,
+        value: 1,
+      });
+    }
+  }
+
+  // M8B.3b: Usurper's Saw-Wire `De-Coronate` (Envy p. 31): +2 INJURY DICE vs ELITE or base >= attacker
+  if (
+    action.isUsurpersSawWire &&
+    isUsurpersSawWireBonusEligible(
+      state,
+      ruleset.catalog,
+      attackerProfile,
+      targetProfile
+    )
+  ) {
+    injuryModifiers.push({
+      label: "De-Coronate (ELITE / ≥Base)",
+      value: 2,
+    });
   }
 
   if (
@@ -1699,6 +1738,41 @@ export interface AttackEvaluationResult extends CombatPreviewContext {
  * - All internal multi-swing checks (`Iron Fists`, `sk_champion`, `Off-Hand`, `Ruinous Pernach`,
  *   `40-Bore Ring Gun`, `Tenderiser Maul`) are 100% `0`-based (`0` = swing 1, `>= 1` = swing 2+).
  */
+/**
+ * `Lying Knife` (`Mercurial Blade`, Envy p. 31):
+ * Resolves the copied Keyword from one of `targetProfile`'s equipped Melee Weapons
+ * and returns a shallow copy of `action` with that Keyword cumulatively merged.
+ */
+export function applyLyingKnifeMercurialBlade(
+  action: UnitCombatActionOption,
+  catalog: RulesetConstants["catalog"],
+  targetProfile: UnitProfile | undefined,
+  requestedKeyword?: string
+): { action: UnitCombatActionOption; copiedKeyword: string | null; sourceWeaponName: string | null } {
+  if (!action.isLyingKnife || !targetProfile) {
+    return { action, copiedKeyword: null, sourceWeaponName: null };
+  }
+  const options = listLyingKnifeCopyableKeywords(catalog, targetProfile);
+  if (options.length === 0) {
+    return { action, copiedKeyword: null, sourceWeaponName: null };
+  }
+  const req = (requestedKeyword ?? "").trim().toUpperCase();
+  const chosen = req
+    ? options.find((o) => o.keyword.toUpperCase() === req) ?? options[0]!
+    : options[0]!;
+  const mergedKws = [...action.keywords, chosen.keyword];
+  const mergedParsed = parseWeaponKeywords(mergedKws);
+  return {
+    action: {
+      ...action,
+      keywords: mergedKws,
+      parsed: mergedParsed,
+    },
+    copiedKeyword: chosen.keyword,
+    sourceWeaponName: chosen.weaponName,
+  };
+}
+
 export function evaluateAttack(
   input: EvaluateAttackInput
 ): AttackEvaluationResult | null {
@@ -1797,10 +1871,10 @@ export function evaluateAttack(
     }
   }
   if (!resolvedAction) return null;
-  const action = resolvedAction;
+  const rawAction = resolvedAction;
 
   const rawToggles = input.toggles ?? {};
-  const effectiveMaul = action.isTenderiserMaul
+  const effectiveMaul = rawAction.isTenderiserMaul
     ? resolveEffectiveTenderiserMaulModeZeroBased({
         state,
         attackerId,
@@ -1816,6 +1890,18 @@ export function evaluateAttack(
   if (!attackerProfile || !attackerState) return null;
 
   const { catalog } = ruleset;
+  const targetProfilePre = input.targetUnitId
+    ? findUnitProfile(state, input.targetUnitId)
+    : undefined;
+  const lyingKnifeResolved = rawAction.isLyingKnife
+    ? applyLyingKnifeMercurialBlade(
+        rawAction,
+        catalog,
+        targetProfilePre,
+        toggles.lyingKnifeCopiedKeyword
+      )
+    : null;
+  const action = lyingKnifeResolved ? lyingKnifeResolved.action : rawAction;
   const attackerFactionId = resolveUnitEffectiveFactionId(
     state,
     catalog,
@@ -3034,6 +3120,9 @@ export function evaluateAttack(
   const inDreadHarmony = Boolean(
     findOpposingDreadHarmonyBearer(state, ruleset, attackerId)
   );
+  const inLanxIrresistibleDelights = Boolean(
+    findOpposingLanxCiborumBearer(state, ruleset, attackerId)
+  );
   const inBlessedFlockGuidance = isUnitSufferingBlessedFlockGuidanceRisky(
     state,
     ruleset,
@@ -3060,6 +3149,7 @@ export function evaluateAttack(
     !hasSevereNerveDamage &&
     !inMaddeningBuzzing &&
     !inDreadHarmony &&
+    !inLanxIrresistibleDelights &&
     !inBlessedFlockGuidance &&
     !charmActive &&
     Boolean(activeActForAttacker) &&
@@ -3086,6 +3176,7 @@ export function evaluateAttack(
       hasSevereNerveDamage ||
       inMaddeningBuzzing ||
       inDreadHarmony ||
+      inLanxIrresistibleDelights ||
       inBlessedFlockGuidance ||
       targetHasAnqaBird ||
       taediumIsOn);

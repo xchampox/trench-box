@@ -30,7 +30,11 @@ import {
   extractUnitCombatActions,
   extractUnitSpecialActions,
   evaluateDirectionalForcedMovePath,
+  evaluatePetalsBlastShiftPoint,
+  evaluateRendTheWorldLine,
+  evaluateSinEaterReleasePoint,
   filterCombatActionsForMenuGroup,
+  findStowedUnitInCarrier,
   getActiveInterruptFrame,
   validateHarrowingAssaultDestination,
   validateLoudspeakersMoveDestination,
@@ -1413,6 +1417,71 @@ export class CombatPanel {
     const topInt = getActiveInterruptFrame(liveState);
     if (
       topInt &&
+      topInt.payload?.rule === "petals_of_blood_roses" &&
+      topInt.payload?.phase === "place" &&
+      resolveSideController(liveState, topInt.controllerSide) === "human"
+    ) {
+      const payload = topInt.payload as Record<string, unknown>;
+      const curCenter = payload.currentBlastCenter as
+        | { x: number; y: number; z: number }
+        | undefined;
+      const shiftDist = Math.max(1, Math.min(6, Number(payload.rolledShiftInches ?? 1)));
+      const blastRad = Math.max(0, Number(payload.blastRadiusInches ?? 0));
+      const origTgtId = (payload.originalTargetUnitId as string | null) ?? null;
+      const origTgtPt =
+        (payload.originalTargetPoint as { x: number; y: number; z: number } | null) ??
+        null;
+      const rawProbe = this.interruptState.stagedEvadeDest ?? cursorWorld;
+      if (curCenter && rawProbe) {
+        const dx = rawProbe.x - curCenter.x;
+        const dy = rawProbe.y - curCenter.y;
+        const len = Math.hypot(dx, dy);
+        const ux = len > 1e-4 ? dx / len : 1;
+        const uy = len > 1e-4 ? dy / len : 0;
+        const ringPt = {
+          x: curCenter.x + ux * shiftDist,
+          y: curCenter.y + uy * shiftDist,
+        };
+        const ev = evaluatePetalsBlastShiftPoint({
+          state: liveState,
+          ruleset: this.store.getRuleset(),
+          currentBlastCenter: curCenter,
+          shiftDistInches: shiftDist,
+          candidate: ringPt,
+          originalTargetUnitId: origTgtId,
+          originalTargetPoint: origTgtPt,
+        });
+        return {
+          attackerId: topInt.sourceUnitId,
+          fromWorld: { x: curCenter.x, y: curCenter.y },
+          toWorld: { x: ev.point.x, y: ev.point.y },
+          legal: ev.ok,
+          lineTone: ev.ok ? "clear" : "blocked",
+          maxRangeInches: shiftDist,
+          badges: [
+            {
+              text: ev.ok
+                ? `🌹 Shift ${shiftDist}" (✓ LoS)`
+                : `🌹 Shift ${shiftDist}" (⛔ No LoS)`,
+              tone: ev.ok ? "good" : "bad",
+            },
+          ],
+          blastCircle:
+            blastRad > 0
+              ? {
+                  center: { x: ev.point.x, y: ev.point.y },
+                  radiusInches: blastRad,
+                  enemyUnitIds: [],
+                  friendlySplashUnitIds: [],
+                  meleeChainFriendlyUnitIds: [],
+                }
+              : null,
+          affectedSpokes: null,
+        };
+      }
+    }
+    if (
+      topInt &&
       topInt.kind === "directional_forced_move" &&
       topInt.forcedMoveSpec &&
       resolveSideController(liveState, topInt.controllerSide) === "human"
@@ -1598,7 +1667,106 @@ export class CombatPanel {
     }
 
     const ct = this.store.getCombatTargeting();
-    if (!ct) return null;
+    if (!ct) {
+      // M8B.3b: Special ACTION `<canvas>` staging (`Purge ACTION` 1.0" drop ring & `Spear of Apollyon` 12.0" ray)
+      if (this.sp.attackerId && (this.sp.selectedId === "purge" || this.sp.selectedId === "rend_the_world")) {
+        const ruleset = this.store.getRuleset();
+        const actorU = liveState.units[this.sp.attackerId];
+        const probe = this.sp.stagedPoint ?? cursorWorld;
+        if (actorU && probe) {
+          if (this.sp.selectedId === "purge") {
+            const stowed = findStowedUnitInCarrier(liveState, this.sp.attackerId);
+            if (stowed) {
+              const ev = evaluateSinEaterReleasePoint({
+                state: liveState,
+                ruleset,
+                carrierId: this.sp.attackerId,
+                victimId: stowed.unitId,
+                candidate: probe,
+                allowLedgeFall: true,
+              });
+              const badges: CombatCanvasBadge[] = [
+                {
+                  text: ev.ok
+                    ? `🤮 Purge [${stowed.profile.code}] (${ev.gapToCarrierInches.toFixed(1)}")`
+                    : `⛔ ${ev.reason ?? "Illegal Purge point"}`,
+                  tone: ev.ok ? "good" : "bad",
+                },
+              ];
+              if (ev.ok && ev.dropInches >= ruleset.movement.fallMinDropInches - 1e-4) {
+                badges.push({
+                  text: `⚠ Fall ${ev.dropInches.toFixed(1)}"`,
+                  tone: "warn",
+                });
+              }
+              return {
+                attackerId: this.sp.attackerId,
+                fromWorld: { x: actorU.x, y: actorU.y },
+                toWorld: { x: ev.x, y: ev.y },
+                legal: ev.ok,
+                lineTone: ev.ok ? "clear" : "blocked",
+                maxRangeInches: 1.0,
+                badges,
+                blastCircle: null,
+                affectedSpokes: null,
+              };
+            }
+          } else if (this.sp.selectedId === "rend_the_world") {
+            const ray = evaluateRendTheWorldLine({
+              state: liveState,
+              ruleset,
+              actorId: this.sp.attackerId,
+              targetPoint: probe,
+            });
+            const spokeTargets = ray.ok
+              ? ray.touchedModels
+                  .filter((t) => !t.isSelf)
+                  .map((t) => {
+                    const tu = liveState.units[t.unitId];
+                    const tp = this.store.findUnitProfile(t.unitId);
+                    if (!tu || !tp) return null;
+                    const rad = Math.max(
+                      getBaseRadiiInches(tp.base).rx,
+                      getBaseRadiiInches(tp.base).ry
+                    );
+                    return {
+                      unitId: t.unitId,
+                      centerWorld: { x: tu.x, y: tu.y },
+                      baseRadiusInches: rad,
+                      tone: t.isFriendly ? ("friendly" as const) : ("enemy" as const),
+                    };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => x !== null)
+              : [];
+            return {
+              attackerId: this.sp.attackerId,
+              fromWorld: { x: actorU.x, y: actorU.y },
+              toWorld: { x: ray.endPoint.x, y: ray.endPoint.y },
+              legal: ray.ok,
+              lineTone: ray.ok ? "clear" : "blocked",
+              maxRangeInches: 12.0,
+              badges: [
+                {
+                  text: ray.ok
+                    ? `🔱 Rend the World (${ray.touchedModels.length} model${ray.touchedModels.length === 1 ? "" : "s"})`
+                    : `⛔ ${ray.reason ?? "Invalid Rend ray"}`,
+                  tone: ray.ok ? "good" : "bad",
+                },
+              ],
+              blastCircle: null,
+              affectedSpokes:
+                spokeTargets.length > 0
+                  ? {
+                      originWorld: { x: actorU.x, y: actorU.y },
+                      targets: spokeTargets,
+                    }
+                  : null,
+            };
+          }
+        }
+      }
+      return null;
+    }
     const action = this.getActiveActionOption(ct);
     if (!action) return null;
 
@@ -1858,6 +2026,54 @@ export class CombatPanel {
     const topInt = getActiveInterruptFrame(this.store.getState());
     if (
       topInt &&
+      topInt.payload?.rule === "petals_of_blood_roses" &&
+      topInt.payload?.phase === "place" &&
+      resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
+    ) {
+      const payload = topInt.payload as Record<string, unknown>;
+      const curCenter = payload.currentBlastCenter as
+        | { x: number; y: number; z: number }
+        | undefined;
+      const shiftDist = Math.max(1, Math.min(6, Number(payload.rolledShiftInches ?? 1)));
+      const origTgtId = (payload.originalTargetUnitId as string | null) ?? null;
+      const origTgtPt =
+        (payload.originalTargetPoint as { x: number; y: number; z: number } | null) ??
+        null;
+      if (curCenter) {
+        const dx = picked.worldPoint.x - curCenter.x;
+        const dy = picked.worldPoint.y - curCenter.y;
+        const len = Math.hypot(dx, dy);
+        const ux = len > 1e-4 ? dx / len : 1;
+        const uy = len > 1e-4 ? dy / len : 0;
+        const ringPt = {
+          x: curCenter.x + ux * shiftDist,
+          y: curCenter.y + uy * shiftDist,
+        };
+        const ev = evaluatePetalsBlastShiftPoint({
+          state: this.store.getState(),
+          ruleset: this.store.getRuleset(),
+          currentBlastCenter: curCenter,
+          shiftDistInches: shiftDist,
+          candidate: ringPt,
+          originalTargetUnitId: origTgtId,
+          originalTargetPoint: origTgtPt,
+        });
+        if (!ev.ok) {
+          this.callbacks.onToast(`⛔ ${ev.reason ?? "No LoS at that point on the ring"}`, "error");
+          return true;
+        }
+        this.setStagedInterruptEvadeDestination({
+          x: ev.point.x,
+          y: ev.point.y,
+          z: ev.point.z,
+          rot: 0,
+        });
+        this.callbacks.onFocusRequested?.();
+        return true;
+      }
+    }
+    if (
+      topInt &&
       topInt.kind === "directional_forced_move" &&
       topInt.forcedMoveSpec &&
       resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
@@ -1939,7 +2155,49 @@ export class CombatPanel {
     }
 
     const ct = this.store.getCombatTargeting();
-    if (!ct) return false;
+    if (!ct) {
+      if (this.sp.attackerId && (this.sp.selectedId === "purge" || this.sp.selectedId === "rend_the_world")) {
+        const st = this.store.getState();
+        const ruleset = this.store.getRuleset();
+        if (this.sp.selectedId === "purge") {
+          const stowed = findStowedUnitInCarrier(st, this.sp.attackerId);
+          if (!stowed) return false;
+          const ev = evaluateSinEaterReleasePoint({
+            state: st,
+            ruleset,
+            carrierId: this.sp.attackerId,
+            victimId: stowed.unitId,
+            candidate: picked.worldPoint,
+            allowLedgeFall: true,
+          });
+          if (!ev.ok) {
+            this.callbacks.onToast(`⛔ ${ev.reason ?? "Illegal Purge point"}`, "error");
+            return true;
+          }
+          this.sp.stagedPoint = { x: ev.x, y: ev.y, z: ev.z };
+          this.render();
+          this.callbacks.onFocusRequested?.();
+          return true;
+        }
+        if (this.sp.selectedId === "rend_the_world") {
+          const ray = evaluateRendTheWorldLine({
+            state: st,
+            ruleset,
+            actorId: this.sp.attackerId,
+            targetPoint: picked.worldPoint,
+          });
+          if (!ray.ok) {
+            this.callbacks.onToast(`⛔ ${ray.reason ?? "Illegal Rend the World point"}`, "error");
+            return true;
+          }
+          this.sp.stagedPoint = { ...ray.endPoint };
+          this.render();
+          this.callbacks.onFocusRequested?.();
+          return true;
+        }
+      }
+      return false;
+    }
     const action = this.getActiveActionOption(ct);
     if (!action) return false;
 

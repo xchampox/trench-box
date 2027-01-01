@@ -11,6 +11,7 @@ import {
   baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
+  detectLedgeDropOffProximity,
   evaluateMovePath3D,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
@@ -55,6 +56,7 @@ import {
   resolveSafeLedgeOrDisplacementLanding,
   resolveSideMoraleCheck,
   rollD6WithRng,
+  sanitizeLedgeDropOffLanding,
   scoreTurnObjectivesAndAdvance,
   swapDeploymentZoneSides,
   type ScenarioDescriptor,
@@ -91,6 +93,7 @@ import {
   getEngagedOpposingUnits,
   planFrontlineFirstSinDeductions,
   resolveLockedChargeDestination,
+  resolveEffectiveUnitMoveCharacteristic,
   resolveOpponentPerversionChoice,
   resolveUnitChargeBonusSpec,
   spellUsesCastSpellAction,
@@ -153,12 +156,16 @@ import {
   validateJointActivationPair,
 } from "./fireteamRules";
 import {
+  buildAstragaloiBetInterruptFrame,
   buildDirectionalForcedMoveFrame,
   buildEyeOfGodInterruptFrame,
+  buildFlowerOfLytosInterruptFrame,
   buildFoolsRewardPocketsInterruptFrame,
   buildHarrowingAssaultFrame,
+  buildHerodicPressDownInterruptFrame,
   buildLoudspeakersMoveFrame,
   buildOracleBeastCloakInterruptFrame,
+  buildRendTheWorldPairInterruptFrame,
   buildSerpentMoonInterruptFrame,
   buildSkirmisherDecideFrame,
   buildSkirmisherRepositionFrame,
@@ -202,7 +209,11 @@ import {
   validateGoeticPortalWarlockDestination,
   type SinDeductionEntry,
 } from "./goeticRules";
-import { runForcedDisplacementPostHooks } from "./combat/forcedDisplacement";
+import {
+  ejectStowedUnitFromCarrier,
+  resolveRulesetForcedDisplacement,
+  runForcedDisplacementPostHooks,
+} from "./combat/forcedDisplacement";
 import { formatDiceRollBreakdown, formatToastActionOutcome } from "./diceToastFormat";
 import { v1_0Ruleset } from "./index";
 import {
@@ -213,8 +224,15 @@ import {
 import {
   evaluateCourtStartOfTurnTicks,
   findOpposingDisturbingPresenceWarlock,
+  findOpposingLanxCiborumBearer,
+  isTargetEligibleForHerodicPressDown,
+  listLanxCiborumActivationPullTargets,
+  unitHasActiveAstragaloi,
+  unitHasActiveFlowerOfLytos,
+  unitHasActivePetalsOfBloodRoses,
   unitHasIscariotsRope,
   unitHasPyriteMirrorPavise,
+  unitHasSpearOfApollyon,
 } from "./factions/courtPassives";
 import {
   findEngagedAnqaBirdBearer,
@@ -301,22 +319,28 @@ import {
 } from "./factions/trenchPilgrimsPassives";
 import {
   AMMO_SACRAMENT_FLAGS,
+  canSinEaterDevourTarget,
+  findStowedUnitInCarrier,
   getAmmoSacramentDisplayName,
   isMercenariesSpecialActionId,
   shouldFoundGuiltyPlaceExtraBlood,
   stripAmmoSacramentFlags,
   unitHasAmmunitionSacramentAction,
+  unitHasDevourTheGuiltyAction,
   unitHasDivineJudgementAction,
   unitHasMartyrdomCompanion,
   unitHasMercyCompanionTraining,
   unitHasTemporalFugue,
   unitHasVoiceOfGodAction,
+  unitIsSinEater,
   type AmmoSacramentKind,
   type MercenariesSpecialActionId,
   type TenderiserMaulMode,
 } from "./factions/mercenariesPassives";
 import { unitHasRuinousGospelAction } from "./passiveModifiers";
 import {
+  buildOptimalRendTheWorldPairings,
+  evaluateRendTheWorldLine,
   getPendingSpecialChoice,
   getSpecialActionDisplayName,
   listMockingReflectionCopyableActions,
@@ -344,6 +368,7 @@ import {
 import {
   armVolatileReactionForAction,
   checkIchorPitForcedMove,
+  dropCarriedIchorSamplesForUnit,
   executeFromBelowSecureSamples,
   executeFromBelowStealSamples,
   executeFromBelowTakeSample,
@@ -363,6 +388,7 @@ import {
   executeV1DivingCharge,
   executeV1FallingInjury,
   executeV1GapJump,
+  executeV1LedgeKnockdown,
   executeV1SheerClimb,
 } from "./stuntRules";
 
@@ -404,6 +430,8 @@ export interface MatchAttackPacketToggles {
   manualInjuryFlatMod?: number;
   manualFlatInjuryMod?: number;
   perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
+  naamahriteOpponentIgnoreArmour?: boolean;
+  lyingKnifeCopiedKeyword?: string;
   useUnholyTrinketOnFail?: boolean;
   usePieceOfSilver?: boolean;
 }
@@ -514,6 +542,7 @@ export type MatchActionPacket =
       targetUnitIds?: string[];
       manualBonusRoll?: number;
       usePieceOfSilver?: boolean;
+      useFlowerOfLytos?: boolean;
     }
   | {
       type: "move_unit";
@@ -680,6 +709,8 @@ export type MatchActionPacket =
       unitId: string;
       actionId:
         | "infanticide"
+        | "tempt_fate"
+        | "rend_the_world"
         | "command_bereaved"
         | "ruinous_gospel"
         | "mocking_reflection"
@@ -690,6 +721,12 @@ export type MatchActionPacket =
         | MercenariesSpecialActionId
         | IronSultanateSpecialActionId;
       targetUnitId?: string | null;
+      targetPoint?: { x: number; y: number; z?: number } | null;
+      preferLedgeDrop?: boolean;
+      sinCount?: number;
+      sinDeductions?: { unitId: string; amount: number }[];
+      dicePairings?: Array<{ unitId: string; dieIndex: number }>;
+      manualFallInjuryDice?: number[];
       treatMode?: "remove_blood" | "stand_up";
       sacramentMode?: "blood" | "infection" | "keep";
       schoolOfMedicineMode?: "remove_blood_2" | "remove_infection" | "stand_up";
@@ -739,6 +776,8 @@ export type MatchActionPacket =
       optionId: string;
       evadeDestination?: { x: number; y: number; z?: number; rot?: number } | null;
       forcedMoveDestination?: { x: number; y: number; z?: number; rot?: number } | null;
+      shiftPoint?: { x: number; y: number; z?: number } | null;
+      dicePairings?: Array<{ unitId: string; dieIndex: number }>;
       chosenTargetUnitId?: string | null;
       sinDeductions?: { unitId: string; amount: number }[];
       blessingSpent?: number;
@@ -1180,6 +1219,22 @@ function applySingleUnitDelta(
     u.flags = u.flags.filter((f) => !rem.has(f));
   }
   for (const addF of delta.addFlags) if (addF && !u.flags.includes(addF)) u.flags.push(addF);
+  // M8B.3b: Sin Eater Forced Ejection on Out of Action result (even if reduced to Down by TOUGH)
+  if (
+    (delta.addFlags.includes("ooa") || delta.addFlags.includes("tough_spent")) &&
+    findStowedUnitInCarrier(draft, delta.unitId)
+  ) {
+    const ej = ejectStowedUnitFromCarrier({
+      draft,
+      ruleset,
+      carrierId: delta.unitId,
+      mode: "forced_ooa",
+      rng: nextDeterministicMatchRng(draft, `sin_eater_eject_${delta.unitId}`),
+    });
+    if (ej.fallRollLogEntries.length > 0) {
+      draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+    }
+  }
   if (u.flags.includes("ooa")) {
     u.flags = u.flags.filter((f) => f !== "down");
     syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
@@ -1257,6 +1312,160 @@ function buildFireteamSnapshot(act: ActiveActivationState): FireteamMemberEconom
   };
 }
 
+/**
+ * `Flower of Lytos` (`Lotus Eater`, Sloth p. 42, CONSUMABLE):
+ * Consumes `flower_of_lytos_spent`, leaves the charging model stationary, and forces
+ * the declared Charge target (unless Down or forced-move immune) to make a forced charge
+ * move of up to `min(12", target.M + rolledChargeBonus)` directly toward the eater
+ * (retreating w/ Free Strikes, crossing Dangerous Terrain, Climbing/Jumping/Jumping Down).
+ * The eater still counts as charging (`movementSlot === "charge"`, `chargeSucceeded`, `BLOCK`, `Fight`).
+ */
+function executeFlowerOfLytosReverseCharge(input: {
+  draft: MatchState;
+  ruleset: RulesetConstants;
+  descriptor: ScenarioDescriptor;
+  chargerProf: UnitProfile;
+  targetProf: UnitProfile;
+  rolledChargeBonus: number;
+  targetPullMaxInches: number;
+}): string {
+  const {
+    draft,
+    ruleset,
+    chargerProf,
+    targetProf,
+    rolledChargeBonus,
+    targetPullMaxInches,
+  } = input;
+  const chargerU = draft.units[chargerProf.id];
+  const targetU = draft.units[targetProf.id];
+  if (!chargerU || !targetU) return "Flower of Lytos units missing.";
+
+  if (!chargerU.flags.includes("flower_of_lytos_spent")) {
+    chargerU.flags.push("flower_of_lytos_spent");
+  }
+
+  let movedNote = "target could not move";
+  if (targetU.flags.includes("down")) {
+    movedNote = `[${targetProf.code}] is Down (cannot move)`;
+  } else if (!canUnitBeForcedMoved(targetProf, ruleset.catalog)) {
+    movedNote = `[${targetProf.code}] is immune to forced moves`;
+  } else if (targetPullMaxInches > 1e-4) {
+    const prevPose = { x: targetU.x, y: targetU.y, z: targetU.z };
+    const engagedBefore = getEngagedOpposingUnits(draft, ruleset, targetProf.id);
+    const disp = resolveRulesetForcedDisplacement({
+      state: draft,
+      ruleset,
+      targetProfile: targetProf,
+      targetState: targetU,
+      targetIsDown: false,
+      distanceInches: targetPullMaxInches,
+      direction: "pull_toward",
+      originPoint: { x: chargerU.x, y: chargerU.y },
+      sourceLabel: "Flower of Lytos (Lotus Eater)",
+      allowUpwardClimb: true,
+      allowDownwardDrop: true,
+      forbidEnemyEngagementZone: false,
+      allowWhenDown: false,
+      blockers: buildActiveBlockers(draft, ruleset, targetProf.id),
+      rng: nextDeterministicMatchRng(draft, `lytos_pull_${targetProf.id}`),
+    });
+
+    if (disp.moved && disp.movedTo) {
+      // Retreat Free Strikes if pulled away from any previously engaged enemy
+      if (engagedBefore.length > 0) {
+        const stillEngaged = new Set(
+          engagedBefore
+            .filter((e) => {
+              const ep = findProfile(draft, e.unitId);
+              const eu = draft.units[e.unitId];
+              if (!ep || !eu || isUnitNonBlocking(eu, ruleset.statusFlags)) return false;
+              const g2 = measureBaseEdgeGap2D(
+                { center: { x: disp.movedTo!.x, y: disp.movedTo!.y }, rot: targetU.rot, base: targetProf.base },
+                { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+              ).gap2D;
+              return measureBaseEdgeGap3D(g2, disp.movedTo!.z, eu.z) <= 1.0 + 1e-3;
+            })
+            .map((e) => e.unitId)
+        );
+        if (engagedBefore.some((e) => !stillEngaged.has(e.unitId))) {
+          const fsRes = executeRetreatFreeStrikes({
+            draft,
+            ruleset,
+            retreatingUnitId: targetProf.id,
+            rngFactory: (salt) =>
+              nextDeterministicMatchRng(draft, `lytos_retreat_fs_${targetProf.id}_${salt}`),
+          });
+          if (fsRes.rollLogEntries.length > 0) {
+            draft.rollLog = [...fsRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+          }
+          if (fsRes.combatLogEntries.length > 0) {
+            draft.combatLog = [...fsRes.combatLogEntries, ...(draft.combatLog ?? [])].slice(0, 40);
+          }
+        }
+      }
+
+      if (!isUnitNonBlocking(draft.units[targetProf.id], ruleset.statusFlags)) {
+        applySingleUnitDelta(
+          draft,
+          ruleset,
+          {
+            unitId: targetProf.id,
+            markerDeltas: disp.fallMarkerDeltas,
+            addFlags: disp.fallAddFlags,
+            removeFlags: [],
+            movedTo: disp.movedTo,
+          },
+          chargerProf.id
+        );
+        if (disp.fallRollLogEntries.length > 0) {
+          draft.rollLog = [...disp.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+        }
+        runForcedDisplacementPostHooks({
+          draft,
+          ruleset,
+          movedUnitId: targetProf.id,
+          causedByUnitId: chargerProf.id,
+          prevPose,
+        });
+      }
+      movedNote = `[${targetProf.code}] pulled ${disp.movedInches.toFixed(1)}" toward [${chargerProf.code}]`;
+    } else {
+      movedNote = `[${targetProf.code}] halted (${disp.telemetryTag ?? "blocked"})`;
+    }
+  }
+
+  // Charger still counts as charging (BLOCK, Fight vs target if <=1.0", Charge Glorious Deeds)
+  const tgtAfter = draft.units[targetProf.id];
+  const gapAfter =
+    tgtAfter && !isUnitNonBlocking(tgtAfter, ruleset.statusFlags)
+      ? measureBaseEdgeGap3D(
+          measureBaseEdgeGap2D(
+            { center: { x: chargerU.x, y: chargerU.y }, rot: chargerU.rot, base: chargerProf.base },
+            { center: { x: tgtAfter.x, y: tgtAfter.y }, rot: tgtAfter.rot, base: targetProf.base }
+          ).gap2D,
+          chargerU.z,
+          tgtAfter.z
+        )
+      : 999;
+  const reachedMelee = gapAfter <= 1.0 + 1e-3;
+  const act = draft.activeActivation;
+  if (act && act.unitId === chargerProf.id) {
+    act.movementSlot = "charge";
+    act.declaredChargeTargetId = targetProf.id;
+    act.chargeBonusRoll = rolledChargeBonus;
+    act.chargeSucceeded = reachedMelee;
+    act.chargeTargetIds = reachedMelee ? [targetProf.id] : [];
+    act.moveUsedInches = 0;
+    act.moveActionClosed = true;
+    act.activeDragMode = "idle";
+  }
+
+  return `🌸 [${chargerProf.code}] consumed Flower of Lytos (+${rolledChargeBonus}" bonus): ${movedNote} (${
+    reachedMelee ? "Charge Succeeded — in melee!" : `gap ${gapAfter.toFixed(1)}"`
+  }).`;
+}
+
 function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetConstants, descriptor: ScenarioDescriptor, unitId: string): boolean {
   const act = draft.activeActivation;
   const triggerList =
@@ -1267,7 +1476,121 @@ function applyStartOfActivationHooksToUnit(draft: MatchState, ruleset: RulesetCo
       : null;
   for (const h of evaluateStartOfActivationHooks(draft, ruleset, unitId)) {
     if (h.applied) continue;
-    if (h.kind === "apply_marker" && h.markerDelta) {
+    if (h.key === "sin_eater_digestion" && h.markerDelta) {
+      const victimId = h.markerDelta.unitId;
+      const victimProf = findProfile(draft, victimId);
+      const victimU = draft.units[victimId];
+      if (victimProf && victimU && victimU.stowedInUnitId === unitId) {
+        if (unitHasActiveSacrificialLamb(victimProf, victimU, ruleset.catalog)) {
+          if (!victimU.flags.includes("sacrificial_lamb_spent")) {
+            victimU.flags.push("sacrificial_lamb_spent");
+          }
+        } else {
+          adjustMarker(draft, ruleset, victimId, "blood", 1);
+          if ((victimU.markers.blood ?? 0) >= 6) {
+            // Mercenaries p. 14: at 6 Blood Markers, immediately taken Out of Action (bypassing TOUGH/GOLEM/any rule)
+            delete victimU.stowedInUnitId;
+            victimU.flags = victimU.flags.filter((f) => f !== "down" && f !== "dug_in");
+            if (!victimU.flags.includes("ooa")) victimU.flags.push("ooa");
+            syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
+            spawnFallenMartyrdomDeviceMarkerIfNeeded(draft, ruleset, victimId);
+            checkImmediateTableWipe(draft, ruleset, descriptor);
+          }
+        }
+      }
+      if (triggerList && !triggerList.includes(h.key)) triggerList.push(h.key);
+    } else if (h.key === "lanx_irresistible_delights") {
+      // Gluttony p. 35: on Activation, all live models within 8" without BLACK GRAIL or DEMONIC
+      // make a 3" forced move directly toward bearer (retreating w/ Free Strikes, crossing Dangerous Terrain, Climbing/Jumping/Jumping Down).
+      const bearerU = draft.units[unitId];
+      if (bearerU) {
+        const pullTargets = listLanxCiborumActivationPullTargets(draft, ruleset, unitId);
+        for (const pt of pullTargets) {
+          const tp = findProfile(draft, pt.unitId);
+          const tu = draft.units[pt.unitId];
+          if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
+          const prevPose = { x: tu.x, y: tu.y, z: tu.z };
+          // Check Retreat Free Strikes if pulled away from engaged enemies
+          const engagedBefore = getEngagedOpposingUnits(draft, ruleset, tp.id);
+          const disp = resolveRulesetForcedDisplacement({
+            state: draft,
+            ruleset,
+            targetProfile: tp,
+            targetState: tu,
+            targetIsDown: tu.flags.includes("down"),
+            distanceInches: 3.0,
+            direction: "pull_toward",
+            originPoint: { x: bearerU.x, y: bearerU.y },
+            sourceLabel: "Irresistible Delights (Lanx Ciborum)",
+            allowUpwardClimb: true,
+            allowDownwardDrop: true,
+            forbidEnemyEngagementZone: false,
+            allowWhenDown: false,
+            blockers: buildActiveBlockers(draft, ruleset, tp.id),
+            rng: nextDeterministicMatchRng(draft, `lanx_pull_${tp.id}`),
+          });
+          if (disp.moved && disp.movedTo) {
+            if (engagedBefore.length > 0) {
+              const stillEngagedIds = new Set(
+                engagedBefore
+                  .filter((e) => {
+                    const ep = findProfile(draft, e.unitId);
+                    const eu = draft.units[e.unitId];
+                    if (!ep || !eu || isUnitNonBlocking(eu, ruleset.statusFlags)) return false;
+                    const g2 = measureBaseEdgeGap2D(
+                      { center: { x: disp.movedTo!.x, y: disp.movedTo!.y }, rot: tu.rot, base: tp.base },
+                      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: ep.base }
+                    ).gap2D;
+                    return measureBaseEdgeGap3D(g2, disp.movedTo!.z, eu.z) <= 1.0 + 1e-3;
+                  })
+                  .map((e) => e.unitId)
+              );
+              const leftAny = engagedBefore.some((e) => !stillEngagedIds.has(e.unitId));
+              if (leftAny) {
+                const fsRes = executeRetreatFreeStrikes({
+                  draft,
+                  ruleset,
+                  retreatingUnitId: tp.id,
+                  rngFactory: (salt) =>
+                    nextDeterministicMatchRng(draft, `lanx_retreat_fs_${tp.id}_${salt}`),
+                });
+                if (fsRes.rollLogEntries.length > 0) {
+                  draft.rollLog = [...fsRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+                }
+                if (fsRes.combatLogEntries.length > 0) {
+                  draft.combatLog = [...fsRes.combatLogEntries, ...(draft.combatLog ?? [])].slice(0, 40);
+                }
+              }
+            }
+            if (!isUnitNonBlocking(draft.units[tp.id], ruleset.statusFlags)) {
+              applySingleUnitDelta(
+                draft,
+                ruleset,
+                {
+                  unitId: tp.id,
+                  markerDeltas: disp.fallMarkerDeltas,
+                  addFlags: disp.fallAddFlags,
+                  removeFlags: [],
+                  movedTo: disp.movedTo,
+                },
+                unitId
+              );
+              if (disp.fallRollLogEntries.length > 0) {
+                draft.rollLog = [...disp.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+              }
+              runForcedDisplacementPostHooks({
+                draft,
+                ruleset,
+                movedUnitId: tp.id,
+                causedByUnitId: unitId,
+                prevPose,
+              });
+            }
+          }
+        }
+      }
+      if (triggerList && !triggerList.includes(h.key)) triggerList.push(h.key);
+    } else if (h.kind === "apply_marker" && h.markerDelta) {
       const prevMarkerVal =
         draft.units[h.markerDelta.unitId]?.markers[h.markerDelta.markerId] ?? 0;
       adjustMarker(draft, ruleset, h.markerDelta.unitId, h.markerDelta.markerId, h.markerDelta.delta);
@@ -1431,6 +1754,49 @@ function commitCombatPlanWithInterrupts(input: {
     }
 
     applySingleUnitDelta(draft, ruleset, adjustedDelta, attackerId);
+
+    // M8B.3b: Also eject stowed model if a carrier rolled raw OUT_OF_ACTION reduced by GOLEM/non-TOUGH rule
+    if (
+      ti &&
+      ti.injury.rawOutcome === "OUT_OF_ACTION" &&
+      !ti.injury.notes.some((n) => /Oracle Beast Cloak|Memento Mori/i.test(n)) &&
+      findStowedUnitInCarrier(draft, delta.unitId)
+    ) {
+      const ej = ejectStowedUnitFromCarrier({
+        draft,
+        ruleset,
+        carrierId: delta.unitId,
+        mode: "forced_ooa",
+        rng: nextDeterministicMatchRng(draft, `sin_eater_raw_eject_${delta.unitId}`),
+      });
+      if (ej.fallRollLogEntries.length > 0) {
+        draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+      }
+    }
+
+    // M8B.3b: Herodic Hammer (`Press Down`, Greed p. 23) — optional 2nd Melee Attack vs surviving non-ELITE <=32mm target
+    if (
+      action.isHerodicHammer &&
+      !action.isPressDownFollowUp &&
+      ti &&
+      targetProf &&
+      targetProf.side !== attackerProf.side &&
+      !delta.addFlags.includes("ooa") &&
+      !isUnitNonBlocking(draft.units[targetProf.id], ruleset.statusFlags) &&
+      draft.activeActivation?.unitId === attackerId &&
+      !draft.activeActivation.appliedTriggers.includes("herodic_press_down_used") &&
+      isTargetEligibleForHerodicPressDown(draft, ruleset.catalog, targetProf)
+    ) {
+      deferredInterruptFrames.push(
+        buildHerodicPressDownInterruptFrame({
+          frameId: makeReactionId(draft, "int_press"),
+          dedupKey: `herodic_press_down:${draft.turn}:${attackerId}:${targetProf.id}:${draft.rngCursor ?? 0}`,
+          attackerProfile: attackerProf,
+          targetProfile: targetProf,
+          actionKey: action.actionKey,
+        })
+      );
+    }
 
     // Law of Hell (HL p. 11 / HNR p. 29): Heretic Wretched taking an enemy ELITE OoA gains immediate freedom
     if (
@@ -3223,6 +3589,18 @@ export function applyMatchAction(
       if (u.flags.includes("iscariots_rope_unsummoned")) {
         return fail("Iscariot's Rope has already been used.");
       }
+      if (findStowedUnitInCarrier(draft, p.id)) {
+        const ej = ejectStowedUnitFromCarrier({
+          draft,
+          ruleset,
+          carrierId: p.id,
+          mode: "forced_ooa",
+          rng: nextDeterministicMatchRng(draft, `sin_eater_rope_eject_${p.id}`),
+        });
+        if (ej.fallRollLogEntries.length > 0) {
+          draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+        }
+      }
       u.flags = u.flags.filter((f) => f !== "down");
       u.flags.push("iscariots_rope_unsummoned", "ooa");
       syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
@@ -4023,6 +4401,56 @@ export function applyMatchAction(
       const tgtProf = findProfile(draft, requestedTargetId);
       const tgtCode = matchedCand?.code ?? tgtProf?.code ?? requestedTargetId;
       const silverTag = usedSilverOnCharge ? " [🪙 Silver 6]" : "";
+
+      // M8B.3b: `Flower of Lytos` (`Lotus Eater`, Sloth p. 42, CONSUMABLE)
+      // After rolling Charge Bonus, instead of moving charger, pull target up to min(12", target.M + rolledBonus) toward charger.
+      const chargerHasFlower = unitHasActiveFlowerOfLytos(
+        p,
+        draft.units[p.id],
+        ruleset.catalog
+      );
+      if (chargerHasFlower && tgtProf && draft.units[tgtProf.id]) {
+        const tgtU = draft.units[tgtProf.id]!;
+        const tgtMove = resolveEffectiveUnitMoveCharacteristic(
+          tgtProf,
+          ruleset.catalog,
+          draft
+        ).effectiveMoveCharacteristicInches;
+        const pullMax = roundCoord(Math.min(12, tgtMove + bonusRoll));
+        if (cleanPacket.useFlowerOfLytos === true) {
+          const msg = executeFlowerOfLytosReverseCharge({
+            draft,
+            ruleset,
+            descriptor,
+            chargerProf: p,
+            targetProf: tgtProf,
+            rolledChargeBonus: bonusRoll,
+            targetPullMaxInches: pullMax,
+          });
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          checkImmediateTableWipe(draft, ruleset, descriptor);
+          return succeed(msg);
+        }
+        if (
+          cleanPacket.useFlowerOfLytos === undefined &&
+          !tgtU.flags.includes("down") &&
+          canUnitBeForcedMoved(tgtProf, ruleset.catalog)
+        ) {
+          const flowerFrame = buildFlowerOfLytosInterruptFrame({
+            frameId: makeReactionId(draft, "int_lytos"),
+            dedupKey: `flower_of_lytos:${draft.turn}:${p.id}:${tgtProf.id}:${draft.rngCursor ?? 0}`,
+            chargerProfile: p,
+            targetProfile: tgtProf,
+            rolledChargeBonus: bonusRoll,
+            targetPullMaxInches: pullMax,
+          });
+          if (pushInterruptFrame(draft, flowerFrame)) {
+            return succeed(
+              `🌸 [${p.code}] rolled Charge Bonus +${bonusRoll}"${silverTag} — use Flower of Lytos to pull [${tgtCode}] (≤${pullMax.toFixed(1)}") or Charge normally?`
+            );
+          }
+        }
+      }
 
       // Rulebook p. 27: `SKIRMISHER` pre-charge D3" Evade interrupt before charger moves
       if (tgtProf && canUnitSkirmisherEvade(draft, ruleset, tgtProf.id)) {
@@ -5763,7 +6191,26 @@ export function applyMatchAction(
         Boolean(draft.matchConfig?.controllers) &&
         resolveSideController(draft, attackerProf.side) === "bot" &&
         resolveSideController(draft, oppositeSide(attackerProf.side)) === "human";
-      if (cleanPacket.multiStep === true || botAttackingHuman) {
+      const requiresM8B3bCombatInterrupt =
+        (action.isNaamahriteScourge &&
+          cleanPacket.toggles?.naamahriteOpponentIgnoreArmour === undefined) ||
+        (action.isRangedAttack &&
+          action.parsed.blastRadiusInches > 0 &&
+          (["south", "north"] as const).some((s) =>
+            draft.rosters[s].profiles.some((rp) => {
+              const ru = draft.units[rp.id];
+              return (
+                ru &&
+                !isUnitNonBlocking(ru, ruleset.statusFlags) &&
+                unitHasActivePetalsOfBloodRoses(rp, ru, ruleset.catalog)
+              );
+            })
+          ));
+      if (
+        cleanPacket.multiStep === true ||
+        botAttackingHuman ||
+        requiresM8B3bCombatInterrupt
+      ) {
         const hadActiveBeforeMs = Boolean(draft.activeActivation?.unitId === attackerProf.id);
         const activeAutoSeq = parseActiveAutomaticSequence(
           draft.activeActivation?.appliedTriggers
@@ -6351,6 +6798,15 @@ export function applyMatchAction(
           return fail('Selected model is not a friendly Wretched of the Court within 1.0".');
         }
         const wu = draft.units[chosenW.unitId]!;
+        if (findStowedUnitInCarrier(draft, chosenW.unitId)) {
+          ejectStowedUnitFromCarrier({
+            draft,
+            ruleset,
+            carrierId: chosenW.unitId,
+            mode: "forced_ooa",
+            rng: nextDeterministicMatchRng(draft, `sin_eater_inf_eject_${chosenW.unitId}`),
+          });
+        }
         if (!wu.flags.includes("ooa")) wu.flags.push("ooa");
         wu.flags = wu.flags.filter((f) => f !== "down");
         act.appliedTriggers.push(usedKey);
@@ -6369,6 +6825,464 @@ export function applyMatchAction(
         checkImmediateTableWipe(draft, ruleset, descriptor);
         return succeed(
           `🔥 [${p.code}] took Infanticide ACTION (sacrificed [${chosenW.code}] → OoA) — next Goetic Spell this Activation is FREE at MAX cost!`
+        );
+      }
+
+      // M8B.3b: Sin Eater `Purge ACTION` (Mercenaries p. 14)
+      if (actionId === "purge") {
+        if (!unitIsSinEater(p, ruleset.catalog) && !findStowedUnitInCarrier(draft, p.id)) {
+          return fail(`[${p.code}] cannot take Purge ACTION.`);
+        }
+        const stowed = findStowedUnitInCarrier(draft, p.id);
+        if (!stowed) {
+          return fail(`[${p.code}] does not currently hold a devoured model.`);
+        }
+        const ej = ejectStowedUnitFromCarrier({
+          draft,
+          ruleset,
+          carrierId: p.id,
+          mode: "purge",
+          preferredPoint: cleanPacket.targetPoint ?? null,
+          preferLedgeDrop: Boolean(cleanPacket.preferLedgeDrop),
+          manualFallInjuryDice: cleanPacket.manualFallInjuryDice ?? null,
+          rng: nextDeterministicMatchRng(draft, `purge_${p.id}_${stowed.unitId}`),
+        });
+        if (!ej.ok) {
+          return fail(
+            ej.reason ??
+              `No legal placement within 1.0" — [${stowed.profile.code}] remains inside [${p.code}].`
+          );
+        }
+        if (ej.fallRollLogEntries.length > 0) {
+          draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+        }
+        act.appliedTriggers.push(usedKey);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset, descriptor);
+        return succeed(
+          `🤮 [${p.code}] Purged [${stowed.profile.code}] Down within 1.0"${
+            ej.dropInches >= ruleset.movement.fallMinDropInches - 1e-4
+              ? ` (Fell ${ej.dropInches.toFixed(1)}"!)`
+              : ""
+          }.`
+        );
+      }
+
+      // M8B.3b: Sin Eater `Devour the Guilty ACTION` (Mercenaries p. 14)
+      if (actionId === "devour_the_guilty") {
+        if (!unitHasDevourTheGuiltyAction(p, ruleset.catalog)) {
+          return fail(`[${p.code}] cannot take Devour the Guilty ACTION.`);
+        }
+        const targetId = cleanPacket.targetUnitId;
+        if (!targetId) return fail("Select a target model (≤40mm within 1.0\") for Devour the Guilty.");
+        const tp = findProfile(draft, targetId);
+        const tu = draft.units[targetId];
+        if (!tp || !tu) return fail("Devour target not found.");
+        const check = canSinEaterDevourTarget({
+          state: draft,
+          ruleset,
+          sinEaterProfile: p,
+          sinEaterState: u,
+          targetProfile: tp,
+          targetState: tu,
+          appliedTriggers: act.appliedTriggers,
+        });
+        if (!check.ok) return fail(check.reason ?? "Illegal Devour the Guilty target.");
+
+        const isFriendly = check.isFriendly;
+        const baseMod = isFriendly ? 1 : 0;
+        const downPen = u.flags.includes("down") ? -1 : 0;
+        const shellPen = u.flags.includes("shell_shocked") ? -1 : 0;
+        const hymnsPen = findOpposingUnholyHymnsBearer(draft, ruleset, p.id) ? -1 : 0;
+        let bhBonus = 0;
+        if (cleanPacket.useBlackHeart) {
+          const bhSpend = spendGoeticSpellCost({
+            draft,
+            ruleset,
+            casterId: p.id,
+            spellId: "up_goetic_greed_blackheart",
+            donorDeductions: cleanPacket.blackHeartSinDeductions,
+          });
+          if (!bhSpend.ok) return fail(bhSpend.reason ?? "Cannot pay Black Heart.");
+          bhBonus = 1;
+        }
+        const blessSpend = Math.max(
+          0,
+          Math.min(u.markers.blessing ?? 0, Math.round(cleanPacket.attackerBlessingSpent ?? 0))
+        );
+        if (blessSpend > 0) adjustMarker(draft, ruleset, p.id, "blessing", -blessSpend);
+        const oppPools = getOpponentSpendableSuccessRollPools({
+          state: draft,
+          profile: p,
+          uState: u,
+          catalog: ruleset.catalog,
+          isMeleeAttack: false,
+        });
+        const oppSpent = resolveOpponentSuccessRollMarkerSpend({
+          pools: oppPools,
+          requestedBlood: cleanPacket.attackerBloodSpentByOpponent ?? 0,
+          requestedInfection: cleanPacket.attackerInfectionSpentByOpponent ?? 0,
+        });
+        if (oppSpent.bloodSpent > 0) adjustMarker(draft, ruleset, p.id, "blood", -oppSpent.bloodSpent);
+        if (oppSpent.infectionSpent > 0) adjustMarker(draft, ruleset, p.id, "infection", -oppSpent.infectionSpent);
+
+        const totalMod =
+          baseMod +
+          downPen +
+          shellPen +
+          hymnsPen +
+          bhBonus +
+          blessSpend -
+          oppSpent.bloodSpent -
+          oppSpent.infectionSpent +
+          Math.round(cleanPacket.manualActionDiceMod ?? 0);
+
+        const isRisky =
+          (!isFriendly || Boolean(findOpposingLanxCiborumBearer(draft, ruleset, p.id))) &&
+          !isActiveJointActivationNonRisky(draft, p.id);
+
+        const autoPassByCharm = Boolean(act.charmOfAcediaPending);
+        if (autoPassByCharm) act.charmOfAcediaPending = false;
+        const usedSilver =
+          !autoPassByCharm &&
+          Boolean(cleanPacket.usePieceOfSilver) &&
+          consumeSilverDieForSide(draft, ruleset, p.side);
+
+        let passed = autoPassByCharm;
+        let rollSummary = "Auto-Success (Charm of Acedia)";
+        if (!autoPassByCharm) {
+          const baseRng = nextDeterministicMatchRng(draft, `devour_${p.id}_${tp.id}`);
+          let mIdx = 0;
+          const effRng =
+            cleanPacket.manualActionDice && cleanPacket.manualActionDice.length > 0
+              ? () => {
+                  const v = cleanPacket.manualActionDice![mIdx++];
+                  return typeof v === "number" && v >= 1 && v <= 6
+                    ? (Math.round(v) - 0.5) / 6
+                    : baseRng();
+                }
+              : baseRng;
+          const rollEntry = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod: totalMod,
+            fixedDieValues: usedSilver ? [6] : undefined,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] Devour the Guilty → [${tp.code}]${isFriendly ? " (Ally +1D)" : " (Risky)"}`,
+            rng: effRng,
+          });
+          draft.rollLog = [rollEntry, ...draft.rollLog].slice(0, 30);
+          passed = rollEntry.outcome !== "FAIL";
+          rollSummary = `${rollEntry.outcomeLabel} (${rollEntry.total})`;
+        }
+
+        act.appliedTriggers.push(usedKey);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+
+        if (!passed) {
+          if (isRisky && !unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+            const talisman = canOfferTalismanActivationSave(draft, ruleset, p, u);
+            if (talisman && cleanPacket.useUnholyTrinketOnFail) {
+              if (!u.flags.includes(talisman.spentFlag)) u.flags.push(talisman.spentFlag);
+              return succeed(
+                `🦷 [${p.code}] failed Devour the Guilty (${rollSummary}) — ${talisman.label} saved Activation!`
+              );
+            }
+            if (talisman) {
+              pushInterruptFrame(
+                draft,
+                buildTalismanInterruptFrame({
+                  frameId: makeReactionId(draft, "int_tal_devour"),
+                  dedupKey: `talisman_devour:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+                  actorProfile: p,
+                  talisman,
+                  failedRollLabel: "Devour the Guilty",
+                  payload: { actorSide: p.side },
+                })
+              );
+              return succeed(
+                `🦷 [${p.code}] failed Devour the Guilty (${rollSummary}) — ${talisman.label} available!`
+              );
+            }
+            finishActiveActivation(draft, ruleset, descriptor, p.side, { endingUnitId: p.id });
+            return succeed(
+              `🦷 [${p.code}] failed Risky Devour the Guilty (${rollSummary}) — Activation ends!`
+            );
+          }
+          return succeed(`🦷 [${p.code}] failed Devour the Guilty (${rollSummary}).`);
+        }
+
+        // Success (7+): drop carried scenario items/samples at victim's coordinates, clear forced/joint focus, stow off-board
+        for (const m of draft.scenarioMarkers) {
+          if (m.carriedByUnitId === tp.id) {
+            m.carriedByUnitId = null;
+            m.x = tu.x;
+            m.y = tu.y;
+            m.z = tu.z;
+          }
+        }
+        if (isFromBelowMatch(draft)) {
+          dropCarriedIchorSamplesForUnit(draft, tp.id);
+        }
+        if (draft.forcedNextActivation?.unitId === tp.id) {
+          delete draft.forcedNextActivation;
+        }
+        if (draft.jointActivation?.unitIds.includes(tp.id)) {
+          if (!draft.jointActivation.endedUnitIds.includes(tp.id)) {
+            draft.jointActivation.endedUnitIds.push(tp.id);
+          }
+        }
+        tu.stowedInUnitId = p.id;
+        tu.flags = tu.flags.filter((f) => f !== "dug_in");
+
+        let digestedNow = false;
+        if ((tu.markers.blood ?? 0) >= 6) {
+          // Immediately die at 6 Blood Markers (bypassing TOUGH/GOLEM)
+          delete tu.stowedInUnitId;
+          tu.flags = tu.flags.filter((f) => f !== "down");
+          if (!tu.flags.includes("ooa")) tu.flags.push("ooa");
+          syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
+          spawnFallenMartyrdomDeviceMarkerIfNeeded(draft, ruleset, tp.id);
+          digestedNow = true;
+        }
+
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset, descriptor);
+        return succeed(
+          digestedNow
+            ? `🦷 [${p.code}] Devoured [${tp.code}] (${rollSummary}) — already at 6 Blood → immediately Out of Action!`
+            : `🦷 [${p.code}] Devoured [${tp.code}] (${rollSummary}) — stowed inside Sin Eater!`
+        );
+      }
+
+      // M8B.3b: Lust `Astrágaloi` — `Tempt Fate ACTION` (Court p. 27, once/game, enemy ≤6")
+      if (actionId === "tempt_fate") {
+        if (!unitHasActiveAstragaloi(p, u, ruleset.catalog)) {
+          return fail(`[${p.code}] does not have an unspent active Astrágaloi.`);
+        }
+        const targetId = cleanPacket.targetUnitId;
+        if (!targetId) return fail('Select an enemy model within 6.0" for Tempt Fate.');
+        const tp = findProfile(draft, targetId);
+        const tu = draft.units[targetId];
+        if (!tp || !tu || tp.side === p.side || isUnitNonBlocking(tu, ruleset.statusFlags)) {
+          return fail("Selected model is not a live enemy.");
+        }
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+          { center: { x: tu.x, y: tu.y }, rot: tu.rot, base: tp.base }
+        ).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, u.z, tu.z);
+        if (g3 > 6.0 + 1e-3 && !act.refereeOverride) {
+          return fail(`[${tp.code}] is ${g3.toFixed(2)}" away (max 6.0" for Tempt Fate).`);
+        }
+        if (!u.flags.includes("astragaloi_spent")) u.flags.push("astragaloi_spent");
+        act.appliedTriggers.push(usedKey);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+        pushInterruptFrame(
+          draft,
+          buildAstragaloiBetInterruptFrame({
+            frameId: makeReactionId(draft, "int_astr"),
+            dedupKey: `astragaloi_bet:${draft.turn}:${p.id}:${tp.id}:${draft.rngCursor ?? 0}`,
+            actorProfile: p,
+            targetProfile: tp,
+          })
+        );
+        return succeed(
+          `🎲 [${p.code}] used Astrágaloi (Tempt Fate) on [${tp.code}] — awaiting opponent's 2D6 bet (<7 / =7 / >7)!`
+        );
+      }
+
+      // M8B.3b: Wrath `Spear of Apollyon` — `Rend the World ACTION` (Court p. 38, replaces Fight)
+      if (actionId === "rend_the_world") {
+        if (!unitHasSpearOfApollyon(p, ruleset.catalog)) {
+          return fail(`[${p.code}] does not carry Spear of Apollyon.`);
+        }
+        if (act.fightUsed && !act.refereeOverride) {
+          return fail("Rend the World replaces Fight ACTION (Fight already used this Activation).");
+        }
+        const targetPt =
+          cleanPacket.targetPoint ??
+          (cleanPacket.targetUnitId && draft.units[cleanPacket.targetUnitId]
+            ? {
+                x: draft.units[cleanPacket.targetUnitId]!.x,
+                y: draft.units[cleanPacket.targetUnitId]!.y,
+                z: draft.units[cleanPacket.targetUnitId]!.z,
+              }
+            : null);
+        if (!targetPt) {
+          return fail('Choose a visible point within 12.0" for Rend the World.');
+        }
+        const lineEval = evaluateRendTheWorldLine({
+          state: draft,
+          ruleset,
+          actorId: p.id,
+          targetPoint: targetPt,
+        });
+        if (!lineEval.ok) {
+          return fail(lineEval.reason ?? "Illegal Rend the World line.");
+        }
+        const requestedSin = Math.max(
+          1,
+          Math.round(
+            cleanPacket.sinDeductions && cleanPacket.sinDeductions.length > 0
+              ? cleanPacket.sinDeductions.reduce((s, d) => s + Math.max(0, Math.round(d.amount)), 0)
+              : cleanPacket.sinCount ?? Math.min(lineEval.touchedModels.length, 2)
+          )
+        );
+        const fuelSpend = spendGoeticSpellCost({
+          draft,
+          ruleset,
+          casterId: p.id,
+          spellId: "eq_spearofapollyon",
+          customCostOverride: requestedSin,
+          donorDeductions: cleanPacket.sinDeductions,
+          skipRecordSpellCast: true,
+        });
+        if (!fuelSpend.ok) {
+          return fail(fuelSpend.reason ?? `Requires ${requestedSin} friendly SIN MARKER(s).`);
+        }
+        act.fightUsed = true;
+        act.appliedTriggers.push(usedKey);
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+        const rng = nextDeterministicMatchRng(draft, `rend_world_${p.id}`);
+        const rolledDice: number[] = [];
+        for (let i = 0; i < fuelSpend.costPaid; i++) {
+          const mVal = cleanPacket.manualActionDice?.[i];
+          rolledDice.push(
+            typeof mVal === "number" && Number.isFinite(mVal)
+              ? Math.max(1, Math.min(6, Math.round(mVal)))
+              : rollD6WithRng(rng)
+          );
+        }
+        draft.rollLog = [
+          {
+            id: makeReactionId(draft, "roll_rend"),
+            timestamp: Date.now(),
+            turn: draft.turn,
+            mode: "action" as const,
+            actorLabel: `[${p.code}] Rend the World (${rolledDice.length}D6 · ${lineEval.touchedModels.length} touched)`,
+            diceMod: 0,
+            armourMod: 0,
+            flatMod: 0,
+            allDice: rolledDice.map((v) => ({ value: v, kept: true })),
+            keptSum: rolledDice.reduce((a, b) => a + b, 0),
+            total: rolledDice.reduce((a, b) => a + b, 0),
+            outcome: "SUCCESS" as const,
+            outcomeLabel: `[${rolledDice.join(", ")}]`,
+          },
+          ...draft.rollLog,
+        ].slice(0, 30);
+
+        const pairCount = Math.min(rolledDice.length, lineEval.touchedModels.length);
+        const optimal = buildOptimalRendTheWorldPairings(
+          p.id,
+          lineEval.touchedModels,
+          rolledDice
+        );
+
+        const applyRendPairings = (
+          pairings: ReadonlyArray<{ unitId: string; dieIndex: number; dieValue: number }>
+        ): string => {
+          const parts: string[] = [];
+          for (const pr of pairings) {
+            const tp = findProfile(draft, pr.unitId);
+            const tu = draft.units[pr.unitId];
+            if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
+            if (
+              !unitHasEireBerserker(tp, ruleset.catalog) &&
+              !unitHasPilgrimBloodMarkerImmunity(tp, ruleset.catalog)
+            ) {
+              adjustMarker(draft, ruleset, pr.unitId, "blood", pr.dieValue);
+            }
+            parts.push(`[${tp.code}] +${pr.dieValue} Blood`);
+          }
+          return parts.join(", ");
+        };
+
+        if (cleanPacket.dicePairings && cleanPacket.dicePairings.length > 0) {
+          if (cleanPacket.dicePairings.length !== pairCount) {
+            return fail(`Must assign exactly ${pairCount} die pairing(s).`);
+          }
+          const touchedSet = new Set(lineEval.touchedModels.map((m) => m.unitId));
+          const usedUnits = new Set<string>();
+          const usedDice = new Set<number>();
+          const resolved: Array<{ unitId: string; dieIndex: number; dieValue: number }> = [];
+          for (const dp of cleanPacket.dicePairings) {
+            if (!touchedSet.has(dp.unitId) || usedUnits.has(dp.unitId)) {
+              return fail(`Invalid or duplicate touched model "${dp.unitId}" in Rend the World pairing.`);
+            }
+            if (
+              dp.dieIndex < 0 ||
+              dp.dieIndex >= rolledDice.length ||
+              usedDice.has(dp.dieIndex)
+            ) {
+              return fail(`Invalid or duplicate die index ${dp.dieIndex}.`);
+            }
+            usedUnits.add(dp.unitId);
+            usedDice.add(dp.dieIndex);
+            resolved.push({
+              unitId: dp.unitId,
+              dieIndex: dp.dieIndex,
+              dieValue: rolledDice[dp.dieIndex]!,
+            });
+          }
+          if (!usedUnits.has(p.id)) {
+            return fail(
+              `Rend the World requires pairing at least 1 rolled D6 with the attacking wielder [${p.code}].`
+            );
+          }
+          const summary = applyRendPairings(resolved);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(
+            `⚡ [${p.code}] Rend the World (${fuelSpend.costPaid} Sin → [${rolledDice.join(", ")}]): ${summary}.`
+          );
+        }
+
+        const allDiceIdentical = rolledDice.every((d) => d === rolledDice[0]);
+        const isBotSide = resolveSideController(draft, p.side) === "bot";
+        if (pairCount <= 1 || allDiceIdentical || isBotSide) {
+          const summary = applyRendPairings(optimal);
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(
+            `⚡ [${p.code}] Rend the World (${fuelSpend.costPaid} Sin → [${rolledDice.join(", ")}]): ${summary}.`
+          );
+        }
+
+        pushInterruptFrame(
+          draft,
+          buildRendTheWorldPairInterruptFrame({
+            frameId: makeReactionId(draft, "int_rend"),
+            dedupKey: `rend_the_world:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+            actorProfile: p,
+            rolledDice,
+            touchedModels: lineEval.touchedModels,
+            optimalPairings: optimal,
+            payload: {},
+          })
+        );
+        return succeed(
+          `⚡ [${p.code}] Rend the World rolled [${rolledDice.join(", ")}] — confirm die assignment across ${lineEval.touchedModels.length} touched model(s).`
         );
       }
 
@@ -10307,6 +11221,11 @@ export function applyMatchAction(
           bloodSpent: cleanPacket.bloodSpent,
           infectionSpent: cleanPacket.infectionSpent,
           usePieceOfSilver: cleanPacket.usePieceOfSilver,
+          shiftPoint:
+            cleanPacket.shiftPoint ??
+            cleanPacket.forcedMoveDestination ??
+            cleanPacket.evadeDestination ??
+            null,
           manualDice: cleanPacket.manualDice ?? null,
           rng: nextDeterministicMatchRng(draft, `int_cbt_${top.frameId}`),
         });
@@ -11322,6 +12241,58 @@ export function applyMatchAction(
             `👑 [${defProf.code}] cast Too Proud to Fall — ignored Down and remains standing!`
           );
         }
+        // Declined -> if Astragaloi caused standing->Down near a ledge, resolve ledge fall check now
+        if (
+          Boolean(payload.checkLedgeFallIfDeclined) &&
+          defProf &&
+          defU &&
+          !isUnitNonBlocking(defU, ruleset.statusFlags)
+        ) {
+          const uPos = { x: defU.x, y: defU.y, z: defU.z, rot: defU.rot };
+          const uEffH = getEffectiveSilhouetteHeight(defProf, defU, ruleset.statusFlags);
+          const uBlockers = buildActiveBlockers(draft, ruleset, defProf.id);
+          const ledge = sanitizeLedgeDropOffLanding({
+            ledge: detectLedgeDropOffProximity({
+              unitPos: uPos,
+              base: defProf.base,
+              effHeight: uEffH,
+              terrain: draft.terrain,
+              movementRules: ruleset.movement,
+              blockers: uBlockers,
+              board: draft.board,
+            }),
+            unitPos: uPos,
+            base: defProf.base,
+            effHeight: uEffH,
+            terrain: draft.terrain,
+            movementRules: ruleset.movement,
+            blockers: uBlockers,
+            board: draft.board,
+          });
+          if (ledge) {
+            const ledgeRes = executeV1LedgeKnockdown(draft, ruleset, defProf.id, ledge, {
+              rng: nextDeterministicMatchRng(draft, `tptf_declined_ledge_${defProf.id}`),
+              applyTriggeringDownDirectly: false,
+            });
+            if (ledgeRes) {
+              applySingleUnitDelta(
+                draft,
+                ruleset,
+                {
+                  unitId: defProf.id,
+                  markerDeltas: ledgeRes.markerDeltas,
+                  addFlags: ledgeRes.addFlags,
+                  removeFlags: [],
+                  movedTo: ledgeRes.relocateTo ?? undefined,
+                },
+                null
+              );
+              if (ledgeRes.rollLogEntries.length > 0) {
+                draft.rollLog = [...ledgeRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+              }
+            }
+          }
+        }
         // Declined -> if this was the currently active model, end its Activation now
         if (Boolean(payload.clearRetreatPendingIfDeclined)) {
           draft.pendingReaction = null;
@@ -11424,6 +12395,356 @@ export function applyMatchAction(
         hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
         return succeed(
           `💰 [${targetProf.code}] Filled Pockets (+${nextDucats}D, total ${sidePool.foolsRewardDucats}D) & suffered another Fool's Reward hit!`
+        );
+      }
+
+      // 16. M8B.3b: `Flower of Lytos` (`Lotus Eater`, Sloth p. 42)
+      if (ruleTag === "flower_of_lytos") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const chargerId = String(payload.chargerId ?? top.actorUnitId ?? "");
+        const targetId = String(payload.targetId ?? "");
+        const rolledBonus = Math.max(0, Math.round(Number(payload.rolledChargeBonus ?? 0)));
+        const pullMax = Math.max(0, Number(payload.targetPullMaxInches ?? 6));
+        const chargerProf = findProfile(draft, chargerId);
+        const targetProf = findProfile(draft, targetId);
+        if (!chargerProf || !targetProf) {
+          return fail("Flower of Lytos charger or target missing.");
+        }
+        if (cleanPacket.optionId === "use_flower_of_lytos") {
+          const msg = executeFlowerOfLytosReverseCharge({
+            draft,
+            ruleset,
+            descriptor,
+            chargerProf,
+            targetProf,
+            rolledChargeBonus: rolledBonus,
+            targetPullMaxInches: pullMax,
+          });
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          checkImmediateTableWipe(draft, ruleset, descriptor);
+          return succeed(msg);
+        }
+        // Declined -> proceed with normal Charge & check SKIRMISHER Evade
+        const act = draft.activeActivation;
+        if (
+          act &&
+          act.unitId === chargerProf.id &&
+          canUnitSkirmisherEvade(draft, ruleset, targetProf.id)
+        ) {
+          pushInterruptFrame(
+            draft,
+            buildSkirmisherDecideFrame({
+              frameId: makeReactionId(draft, "int_skirm"),
+              dedupKey: `skirmisher_evade:${draft.turn}:${chargerProf.id}:${targetProf.id}:${draft.rngCursor ?? 0}`,
+              chargerProfile: chargerProf,
+              targetProfile: targetProf,
+              chargeAllowanceInches: act.moveAllowanceInches,
+            })
+          );
+          return succeed(
+            `[${chargerProf.code}] kept Flower of Lytos — [${targetProf.code}] SKIRMISHER Evade available!`
+          );
+        }
+        return succeed(
+          `[${chargerProf.code}] kept Flower of Lytos — proceeding with normal Charge (${draft.activeActivation?.moveAllowanceInches ?? 0}").`
+        );
+      }
+
+      // 17. M8B.3b: Lust `Astrágaloi` (`Tempt Fate ACTION`, Court p. 27)
+      if (ruleTag === "astragaloi_bet") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const actorId = String(payload.actorId ?? top.actorUnitId ?? "");
+        const targetId = String(payload.targetId ?? "");
+        const actorProf = findProfile(draft, actorId);
+        const targetProf = findProfile(draft, targetId);
+        const targetU = draft.units[targetId];
+        if (!actorProf || !targetProf || !targetU) {
+          return fail("Astrágaloi actor or target missing.");
+        }
+        const bet = cleanPacket.optionId;
+        if (bet !== "bet_under_7" && bet !== "bet_exact_7" && bet !== "bet_over_7") {
+          return fail(`Invalid Astrágaloi bet "${bet}".`);
+        }
+        const rng = nextDeterministicMatchRng(draft, `astragaloi_${actorId}_${targetId}`);
+        const d1 =
+          cleanPacket.manualDice && typeof cleanPacket.manualDice[0] === "number"
+            ? Math.max(1, Math.min(6, Math.round(cleanPacket.manualDice[0])))
+            : rollD6WithRng(rng);
+        const d2 =
+          cleanPacket.manualDice && typeof cleanPacket.manualDice[1] === "number"
+            ? Math.max(1, Math.min(6, Math.round(cleanPacket.manualDice[1])))
+            : rollD6WithRng(rng);
+        const sum = d1 + d2;
+        const betCorrect =
+          (bet === "bet_under_7" && sum < 7) ||
+          (bet === "bet_exact_7" && sum === 7) ||
+          (bet === "bet_over_7" && sum > 7);
+
+        draft.rollLog = [
+          {
+            id: makeReactionId(draft, "roll_astr"),
+            timestamp: Date.now(),
+            turn: draft.turn,
+            mode: "action" as const,
+            actorLabel: `[${actorProf.code}] Astrágaloi vs [${targetProf.code}] (Bet ${
+              bet === "bet_under_7" ? "<7" : bet === "bet_exact_7" ? "=7" : ">7"
+            })`,
+            diceMod: 0,
+            armourMod: 0,
+            flatMod: 0,
+            allDice: [
+              { value: d1, kept: true },
+              { value: d2, kept: true },
+            ],
+            keptSum: sum,
+            total: sum,
+            outcome: (betCorrect ? "SUCCESS" : "FAIL") as "SUCCESS" | "FAIL",
+            outcomeLabel: `${sum} (${betCorrect ? "Bet Correct" : "Bet Wrong"})`,
+          },
+          ...draft.rollLog,
+        ].slice(0, 30);
+
+        let sinGain = 0;
+        let blessGain = 0;
+        let takeDown = false;
+        if (bet === "bet_exact_7") {
+          if (betCorrect) {
+            blessGain = 1;
+          } else {
+            sinGain = 3;
+            takeDown = true;
+          }
+        } else {
+          sinGain = 1;
+          if (!betCorrect) takeDown = true;
+        }
+
+        if (sinGain > 0) adjustMarker(draft, ruleset, actorProf.id, "sin", sinGain);
+        if (blessGain > 0) adjustMarker(draft, ruleset, targetProf.id, "blessing", blessGain);
+
+        let ledgeNote = "";
+        if (takeDown && !isUnitNonBlocking(targetU, ruleset.statusFlags)) {
+          const wasStanding = !targetU.flags.includes("down");
+          if (wasStanding) {
+            targetU.flags.push("down");
+            targetU.flags = targetU.flags.filter((f) => f !== "dug_in");
+          }
+          // Check Too Proud to Fall first; if available, offer reactive cancel (otherwise resolve ledge drop check!)
+          const tptfDedup = `too_proud_astr:${draft.turn}:${targetProf.id}:${draft.rngCursor ?? 0}`;
+          const tptfCheck = canOfferTooProudToFallInterrupt(
+            draft,
+            ruleset,
+            targetProf.id,
+            tptfDedup
+          );
+          if (wasStanding && tptfCheck.canOffer) {
+            pushInterruptFrame(
+              draft,
+              buildTooProudToFallInterruptFrame({
+                frameId: makeReactionId(draft, "int_tptf_astr"),
+                dedupKey: tptfDedup,
+                defenderProfile: targetProf,
+                sourceLabel: "Astrágaloi (Tempt Fate)",
+                freeByBrandOfMoloch: tptfCheck.freeByBrandOfMoloch,
+                fuelKind: tptfCheck.fuelKind,
+                payload: {
+                  endActivationIfDown: false,
+                  actorSide: targetProf.side,
+                  checkLedgeFallIfDeclined: true,
+                },
+              })
+            );
+          } else if (wasStanding) {
+            const uPos = { x: targetU.x, y: targetU.y, z: targetU.z, rot: targetU.rot };
+            const uEffH = getEffectiveSilhouetteHeight(targetProf, targetU, ruleset.statusFlags);
+            const uBlockers = buildActiveBlockers(draft, ruleset, targetProf.id);
+            const ledge = sanitizeLedgeDropOffLanding({
+              ledge: detectLedgeDropOffProximity({
+                unitPos: uPos,
+                base: targetProf.base,
+                effHeight: uEffH,
+                terrain: draft.terrain,
+                movementRules: ruleset.movement,
+                blockers: uBlockers,
+                board: draft.board,
+              }),
+              unitPos: uPos,
+              base: targetProf.base,
+              effHeight: uEffH,
+              terrain: draft.terrain,
+              movementRules: ruleset.movement,
+              blockers: uBlockers,
+              board: draft.board,
+            });
+            if (ledge) {
+              const ledgeRes = executeV1LedgeKnockdown(draft, ruleset, targetProf.id, ledge, {
+                rng: nextDeterministicMatchRng(draft, `astr_ledge_${targetProf.id}`),
+                manualInjuryDice: cleanPacket.manualFallDice ?? undefined,
+                applyTriggeringDownDirectly: false,
+              });
+              if (ledgeRes) {
+                applySingleUnitDelta(
+                  draft,
+                  ruleset,
+                  {
+                    unitId: targetProf.id,
+                    markerDeltas: ledgeRes.markerDeltas,
+                    addFlags: ledgeRes.addFlags,
+                    removeFlags: [],
+                    movedTo: ledgeRes.relocateTo ?? undefined,
+                  },
+                  actorProf.id
+                );
+                if (ledgeRes.rollLogEntries.length > 0) {
+                  draft.rollLog = [...ledgeRes.rollLogEntries, ...draft.rollLog].slice(0, 30);
+                }
+                ledgeNote = ` • ${ledgeRes.summary}`;
+              }
+            }
+          }
+        }
+
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset, descriptor);
+        return succeed(
+          `🎲 Astrágaloi rolled ${d1}+${d2}=${sum} (${betCorrect ? "Correct" : "Wrong"}): ${
+            sinGain > 0 ? `+${sinGain} Sin on [${actorProf.code}]` : ""
+          }${blessGain > 0 ? `+${blessGain} Blessing on [${targetProf.code}]` : ""}${
+            takeDown ? ` & [${targetProf.code}] taken Down` : ""
+          }${ledgeNote}.`
+        );
+      }
+
+      // 18. M8B.3b: Greed `Herodic Hammer` (`Press Down`, Court p. 23)
+      if (ruleTag === "herodic_press_down") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const attackerId = String(payload.attackerId ?? top.actorUnitId ?? "");
+        const targetId = String(payload.targetId ?? "");
+        const actionKey = String(payload.actionKey ?? "");
+        const attackerProf = findProfile(draft, attackerId);
+        const targetProf = findProfile(draft, targetId);
+        if (cleanPacket.optionId !== "press_down_attack" || !attackerProf || !targetProf) {
+          return succeed(`[${attackerProf?.code ?? attackerId}] declined Press Down bonus attack.`);
+        }
+        if (draft.activeActivation?.unitId === attackerId) {
+          if (!draft.activeActivation.appliedTriggers.includes("herodic_press_down_used")) {
+            draft.activeActivation.appliedTriggers.push("herodic_press_down_used");
+          }
+        }
+        const actions = extractUnitCombatActions(draft, ruleset, attackerId, {
+          ignoreActivationLocks: true,
+        });
+        const baseHammer =
+          actions.find((a) => a.actionKey === actionKey) ??
+          actions.find((a) => a.isHerodicHammer);
+        if (!baseHammer) {
+          return fail("Herodic Hammer action unavailable for Press Down.");
+        }
+        const pressDownAction = {
+          ...baseHammer,
+          isPressDownFollowUp: true,
+          enabled: true,
+        };
+        const plan = executeCombatSubAttack({
+          state: draft,
+          ruleset,
+          attackerId: attackerProf.id,
+          action: pressDownAction,
+          targetUnitId: targetProf.id,
+          manualActionDice: cleanPacket.manualDice ?? undefined,
+          rng: nextDeterministicMatchRng(draft, `press_down_${attackerId}_${targetId}`),
+        });
+        if (plan.legal) {
+          commitCombatPlanWithInterrupts({
+            draft,
+            before: state,
+            ruleset,
+            descriptor,
+            attackerId: attackerProf.id,
+            action: pressDownAction,
+            plan,
+          });
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset, descriptor);
+        return succeed(
+          `🔨 [${attackerProf.code}] Press Down bonus Herodic Hammer attack vs [${targetProf.code}] (${formatToastActionOutcome(
+            plan.combatLogEntry.actionOutcome,
+            "Resolved"
+          )})!`
+        );
+      }
+
+      // 19. M8B.3b: Wrath `Spear of Apollyon` (`Rend the World` die pairing, Court p. 38)
+      if (ruleTag === "rend_the_world_pair") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const actorId = String(payload.actorId ?? top.actorUnitId ?? "");
+        const rolledDice = (payload.rolledDice as number[]) ?? [];
+        const touchedModels = (payload.touchedModels as Array<{
+          unitId: string;
+          code: string;
+          name: string;
+          isSelf: boolean;
+          isFriendly: boolean;
+        }>) ?? [];
+        const optimalPairings = (payload.optimalPairings as Array<{
+          unitId: string;
+          dieIndex: number;
+          dieValue: number;
+        }>) ?? [];
+        const actorProf = findProfile(draft, actorId);
+        let chosenPairings = optimalPairings;
+
+        if (cleanPacket.dicePairings && cleanPacket.dicePairings.length > 0) {
+          const pairCount = Math.min(rolledDice.length, touchedModels.length);
+          const touchedSet = new Set(touchedModels.map((m) => m.unitId));
+          const usedUnits = new Set<string>();
+          const usedDice = new Set<number>();
+          const custom: Array<{ unitId: string; dieIndex: number; dieValue: number }> = [];
+          for (const dp of cleanPacket.dicePairings) {
+            if (!touchedSet.has(dp.unitId) || usedUnits.has(dp.unitId)) {
+              return fail(`Invalid or duplicate touched model "${dp.unitId}".`);
+            }
+            if (dp.dieIndex < 0 || dp.dieIndex >= rolledDice.length || usedDice.has(dp.dieIndex)) {
+              return fail(`Invalid or duplicate die index ${dp.dieIndex}.`);
+            }
+            usedUnits.add(dp.unitId);
+            usedDice.add(dp.dieIndex);
+            custom.push({
+              unitId: dp.unitId,
+              dieIndex: dp.dieIndex,
+              dieValue: rolledDice[dp.dieIndex]!,
+            });
+          }
+          if (custom.length !== pairCount || !usedUnits.has(actorId)) {
+            return fail("Rend the World requires assigning all pairs including >=1 die on the wielder.");
+          }
+          chosenPairings = custom;
+        } else if (cleanPacket.optionId === "pair_alt" && optimalPairings.length >= 2) {
+          const revDice = [...optimalPairings.map((p) => ({ dieIndex: p.dieIndex, dieValue: p.dieValue }))].reverse();
+          chosenPairings = optimalPairings.map((p, idx) => ({
+            unitId: p.unitId,
+            dieIndex: revDice[idx]!.dieIndex,
+            dieValue: revDice[idx]!.dieValue,
+          }));
+        }
+
+        const parts: string[] = [];
+        for (const pr of chosenPairings) {
+          const tp = findProfile(draft, pr.unitId);
+          const tu = draft.units[pr.unitId];
+          if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
+          if (
+            !unitHasEireBerserker(tp, ruleset.catalog) &&
+            !unitHasPilgrimBloodMarkerImmunity(tp, ruleset.catalog)
+          ) {
+            adjustMarker(draft, ruleset, pr.unitId, "blood", pr.dieValue);
+          }
+          parts.push(`[${tp.code}] +${pr.dieValue} Blood`);
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `⚡ [${actorProf?.code ?? actorId}] Rend the World assigned: ${parts.join(", ")}.`
         );
       }
 

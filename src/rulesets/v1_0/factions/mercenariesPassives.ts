@@ -95,8 +95,14 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_necroticgaze",
   "up_goeticportal",
   "ab_goeticportal",
-  // Sin Eater (p. 14) — Devour/Purge/Hunger stay ⚠ v0.1
+  // Sin Eater (p. 14) — 100% automated in M8B.3b (Mulch, Devour, Purge, Hunger for Sin, Gluttony promotion)
   "eq_tenderisermaul",
+  "ab_mulch",
+  "ab_devourtheguiltyaction",
+  "ab_devourtheguilty",
+  "ab_purgeaction",
+  "ab_purge",
+  "ab_hungerforsin",
   // Core Rulebook p. 74: 1G Trench Companion — Loyal Beast live in v0.2; Mercy/Martyrdom Companion stay ⚠ v0.1
   "ab_agile",
   "ab_packloyalty",
@@ -132,11 +138,6 @@ export const MERCENARIES_CAMPAIGN_IDS: readonly string[] = [
 export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
   "eq_vivisector",
   "ab_automatondestrier",
-  "ab_devourtheguiltyaction",
-  "ab_devourtheguilty",
-  "ab_purgeaction",
-  "ab_purge",
-  "ab_hungerforsin",
   "ab_mercycompanion",
   "up_mercycompanion",
   "up_companion_mercy",
@@ -150,7 +151,9 @@ export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
 export type MercenariesSpecialActionId =
   | "divine_judgement"
   | "ammunition_sacrament"
-  | "voice_of_god";
+  | "voice_of_god"
+  | "devour_the_guilty"
+  | "purge";
 
 export type AmmoSacramentKind = "guided" | "wrath" | "echo";
 
@@ -301,7 +304,9 @@ export function isMercenariesSpecialActionId(
   return (
     actionId === "divine_judgement" ||
     actionId === "ammunition_sacrament" ||
-    actionId === "voice_of_god"
+    actionId === "voice_of_god" ||
+    actionId === "devour_the_guilty" ||
+    actionId === "purge"
   );
 }
 
@@ -876,6 +881,224 @@ export function isTenderiserMaulWeapon(
     normId(sourceId) === "eq_tenderisermaul" ||
     normName(weaponName) === "tenderiser maul"
   );
+}
+
+export function unitIsSinEater(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (normId(profile.modelId) === "md_sineater") return true;
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_sineater") {
+    return true;
+  }
+  return false;
+}
+
+export function unitHasDevourTheGuiltyAction(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  if (unitIsSinEater(profile, catalog)) return true;
+  return hasToken(
+    profile,
+    catalog,
+    ["ab_devourtheguiltyaction", "ab_devourtheguilty"],
+    ["devour the guilty", "devour the guilty action"]
+  );
+}
+
+export function unitHasHungerForSin(
+  state: MatchState | null | undefined,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    !unitIsSinEater(profile, catalog) &&
+    !hasToken(profile, catalog, ["ab_hungerforsin"], ["hunger for sin"])
+  ) {
+    return false;
+  }
+  const fid = resolveUnitEffectiveFactionId(state ?? null, catalog, profile);
+  if (fid && factionInheritsFrom(catalog, fid, "fc_courtofthesevenheadedserpent")) {
+    return true;
+  }
+  const sideFac = state?.rosters[profile.side]?.faction;
+  if (sideFac && factionInheritsFrom(catalog, sideFac, "fc_courtofthesevenheadedserpent")) {
+    return true;
+  }
+  return false;
+}
+
+export interface StowedVictimEntry {
+  unitId: string;
+  profile: UnitProfile;
+  uState: UnitState;
+}
+
+/**
+ * Returns the currently stowed non-OoA unit inside `carrierId`, if any.
+ */
+export function findStowedUnitInCarrier(
+  state: MatchState,
+  carrierId: string
+): StowedVictimEntry | null {
+  for (const side of ["south", "north"] as const) {
+    for (const profile of state.rosters[side].profiles) {
+      const u = state.units[profile.id];
+      if (!u || u.stowedInUnitId !== carrierId) continue;
+      if (u.flags.includes("ooa")) continue;
+      return { unitId: profile.id, profile, uState: u };
+    }
+  }
+  return null;
+}
+
+function getBaseMaxDiameterMm(base: BaseShape): number {
+  return base.kind === "round" ? base.mm : Math.max(base.widthMm, base.lengthMm);
+}
+
+/**
+ * Evaluates whether `sinEaterProfile` can legally target `targetProfile` with
+ * `Devour the Guilty ACTION` (Mercenaries p. 14):
+ * - Max 1 devoured model at a time
+ * - Target is live on-board (not self, not stowed, not OoA)
+ * - Target base is <= 40mm
+ * - Base-edge gap <= 1.0"
+ * - Target was NOT Purged by this Sin Eater during this same Activation
+ */
+export function canSinEaterDevourTarget(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  sinEaterProfile: UnitProfile;
+  sinEaterState: UnitState;
+  targetProfile: UnitProfile;
+  targetState: UnitState | undefined;
+  appliedTriggers?: readonly string[];
+}): { ok: boolean; reason: string | null; gapInches: number; isFriendly: boolean } {
+  const {
+    state,
+    ruleset,
+    sinEaterProfile,
+    sinEaterState,
+    targetProfile,
+    targetState,
+    appliedTriggers = [],
+  } = input;
+  const isFriendly = targetProfile.side === sinEaterProfile.side;
+  if (targetProfile.id === sinEaterProfile.id) {
+    return { ok: false, reason: "Cannot devour self.", gapInches: 0, isFriendly };
+  }
+  if (!isUnitAliveOnBoard(sinEaterState, ruleset.statusFlags)) {
+    return { ok: false, reason: "Sin Eater is not active on the board.", gapInches: 999, isFriendly };
+  }
+  if (findStowedUnitInCarrier(state, sinEaterProfile.id)) {
+    return {
+      ok: false,
+      reason: "Sin Eater already holds a devoured model (max 1).",
+      gapInches: 999,
+      isFriendly,
+    };
+  }
+  if (!targetState || !isUnitAliveOnBoard(targetState, ruleset.statusFlags)) {
+    return { ok: false, reason: "Target is not live on the battlefield.", gapInches: 999, isFriendly };
+  }
+  if (getBaseMaxDiameterMm(targetProfile.base) > 40 + 1e-4) {
+    return {
+      ok: false,
+      reason: "Target base exceeds 40mm maximum for Devour the Guilty.",
+      gapInches: 999,
+      isFriendly,
+    };
+  }
+  if (appliedTriggers.includes(`purged_this_activation:${targetProfile.id}`)) {
+    return {
+      ok: false,
+      reason: "Cannot Devour a model Purged during this same Activation.",
+      gapInches: 999,
+      isFriendly,
+    };
+  }
+  const gap = measureBaseEdgeDistanceInches(
+    sinEaterProfile,
+    sinEaterState,
+    targetProfile,
+    targetState
+  );
+  if (gap > 1.0 + 1e-4) {
+    return {
+      ok: false,
+      reason: `Target is ${gap.toFixed(2)}" away (requires ≤1.0").`,
+      gapInches: gap,
+      isFriendly,
+    };
+  }
+  return { ok: true, reason: null, gapInches: gap, isFriendly };
+}
+
+export function listSinEaterDevourTargets(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  sinEaterId: string,
+  appliedTriggers?: readonly string[]
+): Array<{
+  unitId: string;
+  code: string;
+  name: string;
+  isFriendly: boolean;
+  gapInches: number;
+}> {
+  const seProf =
+    state.rosters.south.profiles.find((p) => p.id === sinEaterId) ??
+    state.rosters.north.profiles.find((p) => p.id === sinEaterId);
+  const seState = state.units[sinEaterId];
+  if (!seProf || !seState || !isUnitAliveOnBoard(seState, ruleset.statusFlags)) {
+    return [];
+  }
+  if (findStowedUnitInCarrier(state, sinEaterId)) {
+    return [];
+  }
+  const trigs =
+    appliedTriggers ??
+    (state.activeActivation?.unitId === sinEaterId
+      ? state.activeActivation.appliedTriggers
+      : []);
+  const out: Array<{
+    unitId: string;
+    code: string;
+    name: string;
+    isFriendly: boolean;
+    gapInches: number;
+  }> = [];
+  for (const side of ["south", "north"] as const) {
+    for (const p of state.rosters[side].profiles) {
+      const u = state.units[p.id];
+      const check = canSinEaterDevourTarget({
+        state,
+        ruleset,
+        sinEaterProfile: seProf,
+        sinEaterState: seState,
+        targetProfile: p,
+        targetState: u,
+        appliedTriggers: trigs,
+      });
+      if (check.ok) {
+        out.push({
+          unitId: p.id,
+          code: p.code,
+          name: p.name,
+          isFriendly: check.isFriendly,
+          gapInches: check.gapInches,
+        });
+      }
+    }
+  }
+  out.sort(
+    (a, b) =>
+      Number(a.isFriendly) - Number(b.isFriendly) ||
+      a.gapInches - b.gapInches ||
+      a.unitId.localeCompare(b.unitId)
+  );
+  return out;
 }
 
 /* ============================================================================

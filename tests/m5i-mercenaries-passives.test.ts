@@ -1126,13 +1126,16 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
         keywords: [],
       },
     });
-    // ab_eyeofgod promoted in M8B.1; ab_voiceofgodaction & ab_martyrdomcompanion in M8B.2; up_goeticportal in M8B.3a
+    // ab_eyeofgod promoted in M8B.1; ab_voiceofgodaction & ab_martyrdomcompanion in M8B.2; up_goeticportal in M8B.3a; Sin Eater (Devour/Purge/Hunger) in M8B.3b
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_eyeofgod"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_voiceofgodaction"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_martyrdomcompanion"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goeticportal"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_devourtheguiltyaction"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_purgeaction"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_hungerforsin"), true);
     const flagged = unscriptedMercCheck.filter((n) => !n.isBookkeepingOnly);
-    assert.equal(flagged.length, 6, "All 6 remaining intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1 (Eye of God, Voice of God, Martyrdom Companion & Goetic Portal now scripted)");
+    assert.equal(flagged.length, 3, "All 3 remaining intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1 (Sin Eater Devour/Purge/Hunger now scripted in M8B.3b)");
     for (const notice of flagged) {
       assert.equal(notice.quip, EXPECTED_QUIP, `Notice ${notice.id} must use Mercenaries lore quip`);
     }

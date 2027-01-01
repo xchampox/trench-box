@@ -1664,7 +1664,11 @@ export class BattlefieldCanvas {
     // Interactive board target-picking modes (LoS Target, Charge Target, Pre-Deploy Marker, Deploy Unit, Reinforcement)
     // and Combat Targeting mode defer click dispatch until pointerup so >6px camera pan-drags never trigger accidental picks.
     const pickMode = this.store.getCanvasPickMode();
-    if (pickMode || this.store.getCombatTargeting()) {
+    const hasActiveOverlayPick = Boolean(
+      this.store.getCombatTargeting() ||
+        this.callbacks.getCombatTargetingOverlay?.(null, world) != null
+    );
+    if (pickMode || hasActiveOverlayPick) {
       this.canvas.setPointerCapture(e.pointerId);
       this.dragState = {
         kind: "pick_or_pan",
@@ -2813,7 +2817,8 @@ export class BattlefieldCanvas {
           }
         } else if (
           activeDrag.mode === "combat_target" &&
-          this.store.getCombatTargeting()
+          (this.store.getCombatTargeting() ||
+            this.callbacks.getCombatTargetingOverlay?.(null, world) != null)
         ) {
           const pickedHit = this.hitTestEntity(world, sx, sy);
           const pickedUnitId = pickedHit?.kind === "unit" ? pickedHit.id : null;
@@ -3936,7 +3941,15 @@ export class BattlefieldCanvas {
     }
 
     // 8.6. Active XCOM Combat Targeting Ray & BLAST Splash Overlay
-    if (!isReplay && !activeDragVisuals && this.store.getCombatTargeting()) {
+    if (
+      !isReplay &&
+      !activeDragVisuals &&
+      (this.store.getCombatTargeting() ||
+        this.callbacks.getCombatTargetingOverlay?.(
+          this.hovered?.kind === "unit" ? this.hovered.id : null,
+          this.lastCursorWorld
+        ) != null)
+    ) {
       drawCombatTargetingOverlay(rc, ctx);
     }
 

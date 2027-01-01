@@ -1,6 +1,7 @@
 import {
   evaluateTargetCover25D,
   isUnitNonBlocking,
+  isUnitOutOfAction,
 } from "../../../engine/geometry";
 import {
   checkImmediateTableWipe,
@@ -515,7 +516,7 @@ function evaluateHuntForHeroesEndOfGameBonus(
       const markProf = draft.rosters[oppSide].profiles.find(
         (p) => p.id === markId
       );
-      if (markProf && (!mu || isUnitNonBlocking(mu, ruleset.statusFlags))) {
+      if (markProf && (!mu || isUnitOutOfAction(mu, ruleset.statusFlags))) {
         marksKilled += 1;
       }
     }
@@ -526,7 +527,7 @@ function evaluateHuntForHeroesEndOfGameBonus(
     let assetSurvived = false;
     if (secret.assetUnitId) {
       const au = draft.units[secret.assetUnitId];
-      if (au && !isUnitNonBlocking(au, ruleset.statusFlags)) {
+      if (au && !isUnitOutOfAction(au, ruleset.statusFlags)) {
         assetSurvived = true;
         sideBonus += 3;
       }
@@ -564,7 +565,7 @@ function buildHuntForHeroesLifecycleHooks(): ScenarioEngineLifecycleHooks {
 
     const allMarksOoA = secret.markUnitIds.every((mid) => {
       const mu = draft.units[mid];
-      return !mu || isUnitNonBlocking(mu, ruleset.statusFlags);
+      return !mu || isUnitOutOfAction(mu, ruleset.statusFlags);
     });
     if (!allMarksOoA) return;
 

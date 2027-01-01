@@ -63,7 +63,15 @@ export interface ReplayParitySnapshot {
   winner: NonNullable<MatchState["scenarioState"]>["winner"];
   units: Record<
     string,
-    { x: number; y: number; z: number; rot: number; flags: string[]; markers: Record<string, number> }
+    {
+      x: number;
+      y: number;
+      z: number;
+      rot: number;
+      flags: string[];
+      markers: Record<string, number>;
+      stowedInUnitId?: string | null;
+    }
   >;
 }
 
@@ -106,7 +114,15 @@ export function extractReplayParitySnapshot(state: MatchState): ReplayParitySnap
     for (const mk of Object.keys(u.markers).sort()) {
       if (u.markers[mk]) markers[mk] = u.markers[mk];
     }
-    units[k] = { x: u.x, y: u.y, z: u.z, rot: u.rot, flags: [...u.flags].sort(), markers };
+    units[k] = {
+      x: u.x,
+      y: u.y,
+      z: u.z,
+      rot: u.rot,
+      flags: [...u.flags].sort(),
+      markers,
+      ...(u.stowedInUnitId ? { stowedInUnitId: u.stowedInUnitId } : {}),
+    };
   }
   return {
     phase: state.scenarioState?.phase ?? "sandbox",

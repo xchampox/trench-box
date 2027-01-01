@@ -125,6 +125,10 @@ export function shallowCloneReplayState(state: MatchState): MatchState {
       ...u,
       markers: { ...u.markers },
       flags: [...u.flags],
+      ...(u.disabledEquipmentIds
+        ? { disabledEquipmentIds: [...u.disabledEquipmentIds] }
+        : {}),
+      ...(u.stowedInUnitId ? { stowedInUnitId: u.stowedInUnitId } : {}),
       ...(u.boundAmmunition ? { boundAmmunition: { ...u.boundAmmunition } } : {}),
     };
   }

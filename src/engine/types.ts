@@ -149,6 +149,8 @@ export interface UnitState {
   boundAmmunition?: Record<string, string>;
   /** Optional opaque match-long disabled equipment IDs (interpreted only by ruleset modules). */
   disabledEquipmentIds?: string[];
+  /** Optional rules-agnostic off-board container reference (unit ID of carrier currently holding this model). */
+  stowedInUnitId?: string | null;
   /** Optional opaque Fireteam pairing fields interpreted only by ruleset modules. */
   fireteamId?: string;
   fireteamPartnerId?: string;

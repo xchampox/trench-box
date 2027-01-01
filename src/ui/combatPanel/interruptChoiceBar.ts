@@ -6,6 +6,7 @@ import type {
 import {
   applyMatchAction,
   evaluateDirectionalForcedMovePath,
+  evaluatePetalsBlastShiftPoint,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
   getSilverDiceRemaining,
@@ -125,10 +126,42 @@ export function renderPendingInterruptBar(
   const rolledEvadeInches = frame.evadeSpec?.rolledAllowanceInches ?? 0;
   const evadeMode = frame.evadeSpec?.mode ?? "skirmisher_evade";
   const payload = (frame.payload ?? {}) as Record<string, unknown>;
+  const isPetalsPlaceStage =
+    payload.rule === "petals_of_blood_roses" && payload.phase === "place";
 
   let evadeStatusHtml = "";
   let evadeDestValid = false;
-  if (isDirectionalForcedMove && frame.forcedMoveSpec) {
+  if (isPetalsPlaceStage) {
+    const shiftDist = Number(payload.rolledShiftInches ?? 1);
+    const curCenter = payload.currentBlastCenter as
+      | { x: number; y: number; z: number }
+      | undefined;
+    const origTgtId = (payload.originalTargetUnitId as string | null) ?? null;
+    const origTgtPt =
+      (payload.originalTargetPoint as { x: number; y: number; z: number } | null) ??
+      null;
+    if (intState.stagedEvadeDest && curCenter) {
+      const ev = evaluatePetalsBlastShiftPoint({
+        state,
+        ruleset,
+        currentBlastCenter: curCenter,
+        shiftDistInches: shiftDist,
+        candidate: intState.stagedEvadeDest,
+        originalTargetUnitId: origTgtId,
+        originalTargetPoint: origTgtPt,
+      });
+      evadeDestValid = ev.ok;
+      evadeStatusHtml = ev.ok
+        ? `<span class="cbt-int-evade-pill is-valid">🌹 Shift ${shiftDist}" → (${ev.point.x.toFixed(
+            1
+          )}", ${ev.point.y.toFixed(1)}") ✓ LoS</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            ev.reason ?? "Invalid BLAST shift point"
+          )}</span>`;
+    } else {
+      evadeStatusHtml = `<span class="cbt-int-evade-pill">🌹 Click a point on the ${shiftDist}" ring (LoS to original target) or Confirm Optimal Shift</span>`;
+    }
+  } else if (isDirectionalForcedMove && frame.forcedMoveSpec) {
     const maxDist = frame.forcedMoveSpec.maxInches;
     if (intState.stagedEvadeDest) {
       const ev = evaluateDirectionalForcedMovePath(
@@ -574,6 +607,11 @@ export function renderPendingInterruptBar(
             optId === "confirm_forced_move" &&
             intState.stagedEvadeDest
               ? { forcedMoveDestination: { ...intState.stagedEvadeDest } }
+              : {}),
+            ...(isPetalsPlaceStage &&
+            optId === "confirm_shift" &&
+            intState.stagedEvadeDest
+              ? { shiftPoint: { ...intState.stagedEvadeDest } }
               : {}),
             ...(frame.supportsMarkerSpend
               ? {

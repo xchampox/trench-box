@@ -4,11 +4,15 @@ import type { EngineStore } from "../../engine/state";
 import {
   applyMatchAction,
   canCastGoeticSpell,
+  evaluateRendTheWorldLine,
+  evaluateSinEaterReleasePoint,
   extractUnitSpecialActions,
+  findStowedUnitInCarrier,
   getOpponentSpendableSuccessRollPools,
   getPendingSpecialChoice,
   hasBrandOfMolochFreeSpell,
   previewUnitSpecialActionRoll,
+  resolveGoeticFuelPool,
   resolveSideController,
   unitHasUnholyTrinket,
   type UnitSpecialActionKey,
@@ -27,6 +31,8 @@ export interface SpecialActionsBarState {
   attackerId: string | null;
   selectedId: UnitSpecialActionKey | null;
   targetId: string | null;
+  stagedPoint: { x: number; y: number; z?: number } | null;
+  sinCount: number;
   blessSpent: number;
   bloodSpent: number;
   infectionSpent: number;
@@ -44,6 +50,8 @@ export function createSpecialActionsBarState(): SpecialActionsBarState {
     attackerId: null,
     selectedId: null,
     targetId: null,
+    stagedPoint: null,
+    sinCount: 1,
     blessSpent: 0,
     bloodSpent: 0,
     infectionSpent: 0,
@@ -60,6 +68,8 @@ export function createSpecialActionsBarState(): SpecialActionsBarState {
 export function resetSpecialActionsModifiers(
   sp: SpecialActionsBarState
 ): void {
+  sp.stagedPoint = null;
+  sp.sinCount = 1;
   sp.blessSpent = 0;
   sp.bloodSpent = 0;
   sp.infectionSpent = 0;
@@ -78,6 +88,8 @@ export function clearSpecialActionsSelection(
   sp.attackerId = null;
   sp.selectedId = null;
   sp.targetId = null;
+  sp.stagedPoint = null;
+  sp.sinCount = 1;
 }
 
 export interface SpecialActionsBarContext {
@@ -218,8 +230,76 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
     )
     .join("");
 
+  let specialPointPillHtml = "";
+  let rendSinStepperHtml = "";
+  if (chosen.actionId === "purge") {
+    const stowed = findStowedUnitInCarrier(state, attackerId);
+    if (stowed && sp.stagedPoint) {
+      const ev = evaluateSinEaterReleasePoint({
+        state,
+        ruleset,
+        carrierId: attackerId,
+        victimId: stowed.unitId,
+        candidate: sp.stagedPoint,
+        allowLedgeFall: true,
+      });
+      const fallTag =
+        ev.dropInches >= ruleset.movement.fallMinDropInches - 1e-4
+          ? ` • ⚠ Fall ${ev.dropInches.toFixed(1)}"`
+          : "";
+      specialPointPillHtml = ev.ok
+        ? `<span class="cbt-bar-status-pill is-good">🤮 (${ev.x.toFixed(
+            1
+          )}", ${ev.y.toFixed(1)}")${escapeHtml(fallTag)}</span>`
+        : `<span class="cbt-bar-status-pill is-warn">⛔ ${escapeHtml(
+            ev.reason ?? "Invalid Purge point"
+          )}</span>`;
+    } else if (stowed) {
+      specialPointPillHtml = `<span class="cbt-bar-status-pill is-info" title="Click on board within 1.0&quot; of Sin Eater to place [${escapeHtml(
+        stowed.profile.code
+      )}] (may drop off ledge!), or click Apply for auto-placement">🤮 Click ≤1" on board (or Apply)</span>`;
+    }
+  } else if (chosen.actionId === "rend_the_world") {
+    const fuel = resolveGoeticFuelPool(state, ruleset, attacker.side, attackerId);
+    const maxSin = Math.max(1, fuel.totalAvailable);
+    sp.sinCount = Math.max(1, Math.min(maxSin, sp.sinCount || 1));
+    rendSinStepperHtml = `
+      <div class="cbt-bar-stepper-cell" title="Spend N SIN Markers (roll N D6; ≥1 D6 must pair with wielder)">
+        <span class="cbt-bar-lbl">😈 Sin D6s <em>/${fuel.totalAvailable}</em></span>
+        ${renderDarkStepperHtml({
+          id: "cbt-sp-rend-sin",
+          min: 1,
+          max: maxSin,
+          value: sp.sinCount,
+          title: "Number of SIN Markers to spend on Rend the World",
+        })}
+      </div>
+    `;
+    if (sp.stagedPoint) {
+      const ray = evaluateRendTheWorldLine({
+        state,
+        ruleset,
+        actorId: attackerId,
+        targetPoint: sp.stagedPoint,
+      });
+      specialPointPillHtml = ray.ok
+        ? `<span class="cbt-bar-status-pill is-good">🔱 (${ray.endPoint.x.toFixed(
+            1
+          )}", ${ray.endPoint.y.toFixed(1)}") • ${ray.touchedModels.length} model${
+            ray.touchedModels.length === 1 ? "" : "s"
+          }</span>`
+        : `<span class="cbt-bar-status-pill is-warn">⛔ ${escapeHtml(
+            ray.reason ?? "Invalid Rend ray"
+          )}</span>`;
+    } else {
+      specialPointPillHtml = `<span class="cbt-bar-status-pill is-info">🔱 Click ≤12" LoS point on board</span>`;
+    }
+  }
+
   const targetControlHtml =
-    chosen.targetKind === "self"
+    chosen.actionId === "purge" || chosen.actionId === "rend_the_world"
+      ? specialPointPillHtml
+      : chosen.targetKind === "self"
       ? `<span class="cbt-bar-status-pill is-info" title="${escapeHtml(
           chosen.summary
         )}">✦ Self / Aura</span>`
@@ -255,7 +335,11 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
   const isLocked =
     !chosen.enabled ||
     Boolean(chosen.lockReason) ||
-    (chosen.targetKind !== "self" && !sp.targetId);
+    (chosen.actionId === "rend_the_world" && !sp.stagedPoint) ||
+    (chosen.targetKind !== "self" &&
+      chosen.actionId !== "purge" &&
+      chosen.actionId !== "rend_the_world" &&
+      !sp.targetId);
   const canExecute = !isLocked;
 
   const oddsPills: string[] = [];
@@ -438,6 +522,7 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
         }
         <span class="cbt-bar-arrow" aria-hidden="true">→</span>
         ${targetControlHtml}
+        ${rendSinStepperHtml}
         ${treatToggleHtml}
         ${blackHeartChipHtml}
         ${oddsPills.join("")}
@@ -514,6 +599,16 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
     .querySelector<HTMLButtonElement>("#cbt-sp-toggle-manual")
     ?.addEventListener("click", () => {
       sp.showManual = !sp.showManual;
+      rerender();
+    });
+
+  panelEl
+    .querySelector<HTMLInputElement>("#cbt-sp-rend-sin")
+    ?.addEventListener("change", (e) => {
+      sp.sinCount = Math.max(
+        1,
+        Number.parseInt((e.target as HTMLInputElement).value, 10) || 1
+      );
       rerender();
     });
 
@@ -690,6 +785,13 @@ export function executeSelectedSpecialAction(
       ...(chosen.targetKind !== "self" && sp.targetId
         ? { targetUnitId: sp.targetId }
         : {}),
+      ...(sp.stagedPoint &&
+      (chosen.actionId === "purge" || chosen.actionId === "rend_the_world")
+        ? { targetPoint: { ...sp.stagedPoint } }
+        : {}),
+      ...(chosen.actionId === "rend_the_world"
+        ? { sinCount: Math.max(1, sp.sinCount || 1) }
+        : {}),
       ...(sp.blessSpent > 0 ? { attackerBlessingSpent: sp.blessSpent } : {}),
       ...(sp.bloodSpent > 0
         ? { attackerBloodSpentByOpponent: sp.bloodSpent }
@@ -711,6 +813,8 @@ export function executeSelectedSpecialAction(
   }
 
   store.replaceMatchState(res.state);
+  sp.stagedPoint = null;
+  sp.sinCount = 1;
   sp.blessSpent = 0;
   sp.bloodSpent = 0;
   sp.infectionSpent = 0;

@@ -43,6 +43,9 @@ import {
   unitHasTrampleAction,
 } from "../passiveModifiers";
 import {
+  isHerodicHammerWeapon,
+  isLyingKnifeWeapon,
+  unitHasActiveUsurpersSawWire,
   unitHasAnnihilator,
   unitHasHellfireSpit,
   unitIsWrathPitLocust,
@@ -170,6 +173,10 @@ export interface UnitCombatActionOption {
   isAntiTankHammer?: boolean;
   isIronMaidenFlail?: boolean;
   isNaamahriteScourge?: boolean;
+  isHerodicHammer?: boolean;
+  isLyingKnife?: boolean;
+  isUsurpersSawWire?: boolean;
+  isPressDownFollowUp?: boolean;
   isLanceOfAsmoday?: boolean;
   isSilencedPistol?: boolean;
   isSubmachineGun?: boolean;
@@ -1430,6 +1437,8 @@ export function extractUnitCombatActions(
         isAntiTankHammer: lowId === "eq_antitankhammer",
         isIronMaidenFlail: lowId === "eq_ironmaidenflail",
         isNaamahriteScourge: lowId === "eq_naamahritescourge",
+        isHerodicHammer: isHerodicHammerWeapon(lowId, item.name),
+        isLyingKnife: isLyingKnifeWeapon(lowId, item.name),
         isVivisector: isVivisectorWeapon(lowId, item.name),
         isTenderiserMaul: isTenderiserMaulWeapon(lowId, item.name),
         isIronFists: lowId === "ab_ironfists",
@@ -1627,6 +1636,74 @@ export function extractUnitCombatActions(
       isTrampleAction: true,
       enabled: trampleEnabled,
       disabledReason: trampleReason,
+    });
+  }
+
+  // M8B.3b: Envy `Usurper's Saw-Wire` (`De-Coronate ACTION`, Court p. 31):
+  // Once per game during Fight instead of Melee Weapons: +2 INJURY DICE vs ELITE or base >= attacker; +2 SIN on OoA.
+  if (
+    !freeStrikeOnly &&
+    unitHasActiveUsurpersSawWire(profile, uState, catalog) &&
+    metrics.meleeDice !== null
+  ) {
+    const sawSlotKey = "eq_usurperssawwire#0";
+    const sawAlreadySpent = Boolean(uState.flags.includes("usurpers_sawwire_spent"));
+    const otherMeleeUsed = usedSlots.size > 0;
+    let sawEnabled = true;
+    let sawReason: string | null = null;
+    if (!refereeOverride) {
+      if (act && (act.reloadEndPending || act.dashFailedEndPending)) {
+        sawEnabled = false;
+        sawReason = "Activation has ended.";
+      } else if (slothfulCapReached) {
+        sawEnabled = false;
+        sawReason = slothfulCapReason;
+      } else if (sawAlreadySpent) {
+        sawEnabled = false;
+        sawReason = "Usurper's Saw-Wire De-Coronate already used this game (once/game).";
+      } else if (act?.fightUsed || otherMeleeUsed) {
+        sawEnabled = false;
+        sawReason = "De-Coronate replaces Melee Weapons during Fight (cannot combine with other weapons).";
+      } else if (
+        act &&
+        act.unitId === unitId &&
+        act.movementSlot === "charge" &&
+        act.chargeSucceeded === false
+      ) {
+        sawEnabled = false;
+        sawReason = "Failed Charge: cannot take Fight ACTION this Activation.";
+      }
+    }
+    actions.push({
+      actionKey: "fight:decoronate:eq_usurperssawwire#0",
+      actionMode: "fight",
+      sourceId: "eq_usurperssawwire",
+      slotKey: sawSlotKey,
+      label: "De-Coronate (Usurper's Saw-Wire • Once/Game, +2 InjD vs ELITE/≥Base)",
+      shortLabel: "De-Coronate (Saw-Wire)",
+      sourceLabel: "Usurper's Saw-Wire",
+      category: "melee",
+      isRangedAttack: false,
+      isMeleeAttack: true,
+      isPistolInMelee: false,
+      isGrenade: false,
+      isOffHand: false,
+      rangeInches: "melee",
+      rangeDisplay: 'Melee (1")',
+      requiresLoS: true,
+      allowGroundPointTarget: false,
+      rollKind: "2d6",
+      keywords: [],
+      parsed: parseWeaponKeywords([]),
+      rulesText:
+        "Once/game Fight (replaces Melee Weapons): +2 INJURY DICE vs ELITE or base >= attacker; +2 SIN on attacker if target taken Out of Action.",
+      subAttackCount: 1,
+      focusedFireSameTargetOnly: false,
+      automaticSpreadInches: null,
+      maxTargetsCount: 1,
+      isUsurpersSawWire: true,
+      enabled: sawEnabled,
+      disabledReason: sawReason,
     });
   }
 

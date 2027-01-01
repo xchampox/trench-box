@@ -1,4 +1,4 @@
-import { isUnitNonBlocking } from "../../../engine/geometry";
+import { isUnitNonBlocking, isUnitOutOfAction } from "../../../engine/geometry";
 import {
   checkImmediateTableWipe,
   oppositeSide,
@@ -137,7 +137,7 @@ export function reconcileGreatWarKillVps(
       const u = draft.units[prof.id];
       // Note: Undeployed bench units (`!u`) before/during deployment are NOT OoA;
       // Law of Hell removes the Wretched from `rosters[side].profiles`, so freed Wretched are skipped.
-      if (!u || !isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      if (!u || !isUnitOutOfAction(u, ruleset.statusFlags)) continue;
       const bounty = computeGreatWarUnitBounty(draft, ruleset, prof);
       awarded.add(prof.id);
       cd.killCostVp[scorerSide] += bounty.vp;

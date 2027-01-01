@@ -53,13 +53,19 @@ import {
   buildDirectionalForcedMoveFrame,
   buildEyeOfGodInterruptFrame,
   buildHarrowingAssaultFrame,
+  buildHerodicPressDownInterruptFrame,
   buildHitSwapInterruptFrame,
+  buildNaamahriteScourgeInterruptFrame,
+  buildPetalsOfBloodRosesDecideFrame,
+  buildPetalsOfBloodRosesPlaceFrame,
   buildTalismanInterruptFrame,
   canOfferEyeOfGodReroll,
   canOfferTalismanActivationSave,
   collectHitSwapCandidates,
   consumeSilverDieForSide,
   didEyeOfGodRerollTriggerOne,
+  evaluatePetalsBlastShiftPoint,
+  findBestPetalsBlastShiftPoint,
   sortBlastHitUnitIdsForCadreOfFlesh,
   syncPieceOfSilverPoolOnUnitOoA,
   unitHasBlackGrailShield,
@@ -67,7 +73,10 @@ import {
   type UnspentTalismanSpec,
 } from "../interruptRules";
 import { canUnitBeForcedMoved } from "./keywordsAndArmour";
-import { runForcedDisplacementPostHooks } from "./forcedDisplacement";
+import {
+  ejectStowedUnitFromCarrier,
+  runForcedDisplacementPostHooks,
+} from "./forcedDisplacement";
 import { executeRetreatFreeStrikes } from "./retreatFreeStrikes";
 import { isActiveJointActivationNonRisky } from "../fireteamRules";
 import {
@@ -102,10 +111,12 @@ import {
 import {
   evaluateCoinSongBlessingGain,
   evaluateOmniaDevorandaMeleeDownSinGain,
+  findEligiblePetalsOfBloodRosesBearer,
   findOpposingDisturbingPresenceWarlock,
   is40BoreRingGunWeapon,
   isJawsOfIronWeapon,
   isRuinousPernachWeapon,
+  isTargetEligibleForHerodicPressDown,
   sideHasOverindulgence,
 } from "../factions/courtPassives";
 import {
@@ -138,6 +149,7 @@ import {
   type KnightlyCodeWoundedAllyOption,
 } from "../factions/trenchPilgrimsPassives";
 import {
+  findStowedUnitInCarrier,
   isGoeticWarlockInHereticWarband,
   unitHasMartyrdomCompanion,
 } from "../factions/mercenariesPassives";
@@ -268,6 +280,10 @@ export interface DeferredCombatFinalizationContext {
   meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"];
   effectiveTargetUnitId: string | null;
   rangeInches: number;
+  /** M8B.3b: True once `Petals of Blood Roses` has been checked/resolved for this Ranged BLAST attack. */
+  petalsChecked?: boolean;
+  /** M8B.3b: Resolved opponent `Naamahrite Scourge` choices per target (`true` = IGNORE ARMOUR + Minor->NoEffect, `false` = +1 SIN). */
+  naamahriteDecisions?: Record<string, boolean>;
 }
 
 export interface PendingCombatScatterPayload {
@@ -612,6 +628,22 @@ function applyDraftUnitDelta(
   }
   for (const addF of delta.addFlags) {
     if (addF && !u.flags.includes(addF)) u.flags.push(addF);
+  }
+  // M8B.3b: Sin Eater Forced Ejection on Out of Action result (even if reduced to Down by TOUGH)
+  if (
+    (delta.addFlags.includes("ooa") || delta.addFlags.includes("tough_spent")) &&
+    findStowedUnitInCarrier(draft, delta.unitId)
+  ) {
+    const ej = ejectStowedUnitFromCarrier({
+      draft,
+      ruleset,
+      carrierId: delta.unitId,
+      mode: "forced_ooa",
+      rng: nextDeterministicMatchRng(draft, `sin_eater_eject_${delta.unitId}`),
+    });
+    if (ej.fallRollLogEntries.length > 0) {
+      draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+    }
   }
   if (u.flags.includes("ooa")) {
     u.flags = u.flags.filter((f) => f !== "down");
@@ -2241,10 +2273,14 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
       step2Selection.manualInjuryDice ??
       prePayload.manualInjuryDiceDefault ??
       null;
-    if (rawDec || injDice) {
+    const naamahriteDec = fin.naamahriteDecisions?.[hs.unitId];
+    if (rawDec || injDice || naamahriteDec !== undefined) {
       mergedPerTargetDecs[hs.unitId] = {
         ...(rawDec ?? {}),
         ...(injDice ? { manualInjuryDice: injDice } : {}),
+        ...(naamahriteDec !== undefined
+          ? { naamahriteOpponentIgnoreArmour: naamahriteDec }
+          : {}),
       };
     }
   }
@@ -2352,6 +2388,28 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
   }
   for (const delta of plan.unitDeltas) {
     applyDraftUnitDelta(draft, ruleset, delta, fin.attackerId);
+  }
+  // M8B.3b: Also eject stowed model if a carrier rolled raw OUT_OF_ACTION reduced by GOLEM/non-TOUGH rule
+  for (const ti of plan.targetInjuries) {
+    const negatedByCloakOrMemento = ti.injury.notes.some((n) =>
+      /Oracle Beast Cloak|Memento Mori/i.test(n)
+    );
+    if (
+      ti.injury.rawOutcome === "OUT_OF_ACTION" &&
+      !negatedByCloakOrMemento &&
+      findStowedUnitInCarrier(draft, ti.targetProfile.id)
+    ) {
+      const ej = ejectStowedUnitFromCarrier({
+        draft,
+        ruleset,
+        carrierId: ti.targetProfile.id,
+        mode: "forced_ooa",
+        rng: nextDeterministicMatchRng(draft, `sin_eater_raw_eject_${ti.targetProfile.id}`),
+      });
+      if (ej.fallRollLogEntries.length > 0) {
+        draft.rollLog = [...ej.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+      }
+    }
   }
   clearBrokenStealthFlagsOnDraft(draft, ruleset);
 
@@ -2718,6 +2776,41 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     : `${action.shortLabel}${subTag}: ${formatToastActionOutcome(fin.actionOutcome)}${
         actFaceStr ? ` (${actFaceStr})` : ""
       } → `;
+
+  // M8B.3b: Herodic Hammer (`Press Down`, Greed p. 23) — optional 2nd Melee Attack vs surviving non-ELITE <=32mm target
+  if (
+    action.isHerodicHammer &&
+    !action.isPressDownFollowUp &&
+    !input.autoDrainSteps &&
+    !draft.pendingReaction &&
+    draft.activeActivation?.unitId === fin.attackerId &&
+    !draft.activeActivation.appliedTriggers.includes("herodic_press_down_used") &&
+    !finalRes.endedAttackerActivation
+  ) {
+    const atkU = draft.units[fin.attackerId];
+    const primaryTi = plan.targetInjuries.find(
+      (ti) => ti.targetProfile.side !== attackerProf.side
+    );
+    if (
+      atkU &&
+      !isUnitNonBlocking(atkU, ruleset.statusFlags) &&
+      primaryTi &&
+      !primaryTi.injury.appliesOoaFlag &&
+      !isUnitNonBlocking(draft.units[primaryTi.targetProfile.id], ruleset.statusFlags) &&
+      isTargetEligibleForHerodicPressDown(draft, ruleset.catalog, primaryTi.targetProfile)
+    ) {
+      pushInterruptFrame(
+        draft,
+        buildHerodicPressDownInterruptFrame({
+          frameId: makeId("int_press", draft),
+          dedupKey: `herodic_press_down:${draft.turn}:${fin.attackerId}:${primaryTi.targetProfile.id}:${draft.rngCursor ?? 0}`,
+          attackerProfile: attackerProf,
+          targetProfile: primaryTi.targetProfile,
+          actionKey: action.actionKey,
+        })
+      );
+    }
+  }
 
   return {
     ok: true,
@@ -3728,6 +3821,12 @@ export function startMultiStepCombatSubAttack(
   }
 
   // 1g. Step 1 weapon self-triggers & activation trigger keys
+  if (action.isUsurpersSawWire) {
+    const atkDelta = getOrCreateDelta(deltaMap, attackerId);
+    if (!atkDelta.addFlags.includes("usurpers_sawwire_spent")) {
+      atkDelta.addFlags.push("usurpers_sawwire_spent");
+    }
+  }
   if (actionRoll.isHit) {
     if (action.isAntiTankHammer) {
       addDeltaMarker(getOrCreateDelta(deltaMap, attackerId), "blood", 1);
@@ -4433,6 +4532,66 @@ function enterOrDrainPreInjuryStep(input: {
       /flame\s*cannon/i.test(action.shortLabel)
   );
   const attackerProf = findUnitProfile(draft, fin.attackerId);
+  // M8B.3b: `Petals of Blood Roses` (`Glorious Advance`, Pride p. 19) — BEFORE Hit-Swaps & Injury Rolls
+  if (
+    attackerProf &&
+    !input.autoDrainSteps &&
+    action.isRangedAttack &&
+    isBlastAttack &&
+    input.blastOutcome?.blastCenter &&
+    !fin.petalsChecked
+  ) {
+    const petalsMatch = findEligiblePetalsOfBloodRosesBearer(
+      draft,
+      ruleset,
+      orderedSlots.map((s) => s.unitId),
+      attackerProf.side
+    );
+    if (petalsMatch) {
+      const bearerProf = findUnitProfile(draft, petalsMatch.bearerId);
+      if (bearerProf) {
+        const protectedCodes = petalsMatch.protectedDemonicIds.map(
+          (id) => `[${findUnitProfile(draft, id)?.code ?? id}]`
+        );
+        const frame = buildPetalsOfBloodRosesDecideFrame({
+          frameId: makeId("int_petals", draft),
+          dedupKey: `petals_blood_roses:${draft.turn}:${fin.attackerId}:${petalsMatch.bearerId}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+          defenderSide: petalsMatch.defenderSide,
+          bearerProfile: bearerProf,
+          attackerProfile: attackerProf,
+          weaponLabel: action.shortLabel,
+          blastRadiusInches: action.parsed.blastRadiusInches,
+          protectedDemonicCodes: protectedCodes,
+          payload: {
+            contextKind: "combat_petals_of_blood_roses",
+            fin,
+            hitSlots: orderedSlots,
+            blastOutcome: input.blastOutcome,
+            step1BadgeKind: input.step1BadgeKind,
+            step1SummaryText: input.step1SummaryText,
+            botScatterVisual: input.botScatterVisual ?? null,
+            step2Overrides: input.step2Overrides ?? null,
+          },
+        });
+        if (pushInterruptFrame(draft, frame)) {
+          return {
+            ok: true,
+            state: draft,
+            stage: "interrupt",
+            toastMessage: `🌹 Petals of Blood Roses ([${bearerProf.code}]): shift ${action.shortLabel} BLAST 1D6"?`,
+            toastTone: "info",
+            nextSubAttackRecommended: false,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            endedAttackerActivation: false,
+            botScatterVisual: input.botScatterVisual ?? null,
+          };
+        }
+      }
+    }
+    fin.petalsChecked = true;
+  }
+
   if (attackerProf && !input.autoDrainSteps) {
     for (let i = 0; i < orderedSlots.length; i++) {
       const slot = orderedSlots[i];
@@ -4487,6 +4646,59 @@ function enterOrDrainPreInjuryStep(input: {
         }
       }
       slot.hitSwapChecked = true;
+    }
+
+    // M8B.3b: `Naamahrite Scourge` (`As the Tyrant Made Us`, Lust p. 27) — AFTER Hit-Swaps so final target.side chooses
+    if (
+      action.isNaamahriteScourge &&
+      fin.toggles.naamahriteOpponentIgnoreArmour === undefined
+    ) {
+      for (let i = 0; i < orderedSlots.length; i++) {
+        const slot = orderedSlots[i];
+        if (fin.naamahriteDecisions && slot.unitId in fin.naamahriteDecisions) {
+          continue;
+        }
+        const targetProf = findUnitProfile(draft, slot.unitId);
+        const targetState = targetProf ? draft.units[targetProf.id] : undefined;
+        if (
+          !targetProf ||
+          !targetState ||
+          isUnitNonBlocking(targetState, ruleset.statusFlags)
+        ) {
+          continue;
+        }
+        const frame = buildNaamahriteScourgeInterruptFrame({
+          frameId: makeId("int_naam", draft),
+          dedupKey: `naamahrite_scourge:${draft.turn}:${fin.attackerId}:${targetProf.id}:idx${i}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+          attackerProfile: attackerProf,
+          targetProfile: targetProf,
+          payload: {
+            contextKind: "combat_naamahrite_scourge",
+            slotIndex: i,
+            fin,
+            hitSlots: orderedSlots,
+            blastOutcome: input.blastOutcome,
+            step1BadgeKind: input.step1BadgeKind,
+            step1SummaryText: input.step1SummaryText,
+            botScatterVisual: input.botScatterVisual ?? null,
+            step2Overrides: input.step2Overrides ?? null,
+          },
+        });
+        if (pushInterruptFrame(draft, frame)) {
+          return {
+            ok: true,
+            state: draft,
+            stage: "interrupt",
+            toastMessage: `⚔ Naamahrite Scourge hit [${targetProf.code}] — awaiting As the Tyrant Made Us choice`,
+            toastTone: "info",
+            nextSubAttackRecommended: false,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            endedAttackerActivation: false,
+            botScatterVisual: input.botScatterVisual ?? null,
+          };
+        }
+      }
     }
   }
 
@@ -4600,6 +4812,7 @@ function finalizeScatterMiss(input: {
   const riskyEnded = Boolean(
     finalRes.endsReason && fin.endsAttackerActivationOnRiskyFail
   );
+
   return {
     ok: true,
     state: draft,
@@ -5889,7 +6102,9 @@ export function isCombatOwnedInterruptFrame(
     ctx === "black_grail_shield" ||
     ctx === "combat_step1_eye_of_god" ||
     ctx === "combat_ledge_eye_of_god" ||
+    ctx === "combat_petals_of_blood_roses" ||
     ctx === "combat_hit_swap" ||
+    ctx === "combat_naamahrite_scourge" ||
     ctx === "combat_talisman"
   );
 }
@@ -5903,6 +6118,7 @@ export function resolveCombatInterruptFrame(input: {
   bloodSpent?: number;
   infectionSpent?: number;
   usePieceOfSilver?: boolean;
+  shiftPoint?: { x: number; y: number; z?: number } | null;
   manualDice?: readonly number[] | null;
   autoDrainSteps?: boolean;
   rng?: () => number;
@@ -6735,6 +6951,406 @@ export function resolveCombatInterruptFrame(input: {
       toastMessage: swapPrefix
         ? `${swapPrefix}${continued.toastMessage}`
         : continued.toastMessage,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 4B. `Petals of Blood Roses` (`Glorious Advance`, Pride p. 19)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_petals_of_blood_roses") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const phase = String(payload.phase ?? "decide");
+    const fin = payload.fin as DeferredCombatFinalizationContext;
+    const hitSlots = (payload.hitSlots as PreComputedCombatHitSlot[]).map((s) => ({
+      ...s,
+    }));
+    const blastOutcome = (payload.blastOutcome as ResolvedBlastOutcome | null) ?? null;
+    const step1BadgeKind = payload.step1BadgeKind as PendingCombatPreInjuryPayload["step1BadgeKind"];
+    const step1SummaryText = String(payload.step1SummaryText ?? "");
+    const botScatterVisual = (payload.botScatterVisual as TransientBotScatterVisual | null) ?? null;
+    const step2Overrides = (payload.step2Overrides as Record<string, unknown> | null) ?? undefined;
+    const bearerId = String(payload.bearerId ?? top.sourceUnitId);
+    const defenderSide = (payload.defenderSide as Side) ?? top.controllerSide;
+    const action = collectActionFromState(draft, input.ruleset, fin);
+
+    if (!action || !blastOutcome?.blastCenter) {
+      return {
+        ok: false,
+        reason: "Petals of Blood Roses BLAST context missing.",
+        state: input.state,
+        stage: "done",
+        toastMessage: "Petals context unavailable.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    if (phase === "decide" && input.optionId !== "use_petals") {
+      fin.petalsChecked = true;
+      return enterOrDrainPreInjuryStep({
+        draft,
+        ruleset: input.ruleset,
+        action,
+        fin,
+        hitSlots,
+        blastOutcome,
+        step1BadgeKind,
+        step1SummaryText,
+        botScatterVisual,
+        step2Overrides: step2Overrides as Parameters<typeof enterOrDrainPreInjuryStep>[0]["step2Overrides"],
+        autoDrainSteps: input.autoDrainSteps,
+        rng,
+      });
+    }
+
+    const applyShiftedBlastCenter = (
+      shiftDist: number,
+      shiftedPt: { x: number; y: number; z: number }
+    ): MultiStepCombatResult => {
+      fin.petalsChecked = true;
+      const attackerProf = findUnitProfile(draft, fin.attackerId)!;
+      const attackerState = draft.units[fin.attackerId]!;
+      const allBoardUnits = listAllBoardUnits(draft);
+      const recomputed = resolveBlastAndScatterTargets({
+        board: draft.board,
+        terrain: draft.terrain,
+        statusFlags: input.ruleset.statusFlags,
+        losRules: input.ruleset.los,
+        impassableTag: input.ruleset.movement.impassableTag,
+        meleeRangeInches: input.ruleset.movement.meleeRangeInches,
+        attackerSide: attackerProf.side,
+        attackerProfile: attackerProf,
+        attackerState,
+        allUnits: allBoardUnits,
+        blastRadiusInches: action.parsed.blastRadiusInches,
+        blastIgnoresLoS: Boolean(action.isDemonicAuraGrenade),
+        hasScatter: false,
+        scatterAngleDeg: 0,
+        successTarget: input.ruleset.dice.successTarget,
+        actionOutcome: "SUCCESS",
+        actionKeptSum: 7,
+        primaryTargetUnit: null,
+        originalTargetPoint: shiftedPt,
+      });
+      const newSlots: PreComputedCombatHitSlot[] = recomputed.hits.map((h) => ({
+        unitId: h.unitId,
+        isPrimaryCritEligible: false,
+        getsDirectOrScatterBaseBonus: h.getsDirectOrScatterBaseHitBonus,
+        isFriendlySplash: h.isFriendlyToAttacker,
+        isMeleeChainSplash: h.isMeleeChainSplash,
+      }));
+      if (newSlots.length === 0) {
+        const logEntry: CombatLogEntry = {
+          id: makeId("cbt", draft),
+          timestamp: Date.now(),
+          turn: draft.turn,
+          kind: action.actionMode,
+          attackerId: fin.attackerId,
+          attackerLabel: `[${attackerProf.code}] ${attackerProf.name}`,
+          weaponOrSpellLabel: action.shortLabel,
+          targetLabel: `Shifted BLAST (${shiftDist}") — 0 Hits`,
+          rangeInches: fin.rangeInches,
+          actionOutcome: fin.actionOutcome,
+          isRangedAttack: fin.isRangedAttack,
+          isMeleeAttack: fin.isMeleeAttack,
+          targets: [],
+        };
+        draft.combatLog = [logEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+        const finalRes = finalizeDeferredCombatSubAttack({
+          draft,
+          ruleset: input.ruleset,
+          fin,
+          attackerSelfIncapacitated: false,
+          bloodMagicCastSpent: false,
+        });
+        return {
+          ok: true,
+          state: draft,
+          stage: "done",
+          toastMessage: `🌹 Petals of Blood Roses shifted ${action.shortLabel} BLAST ${shiftDist}" → 0 models hit!`,
+          toastTone: "info",
+          nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+          subAttackIndex: fin.subAttackIndex,
+          subAttackTotal: fin.subAttackTotal,
+          endedAttackerActivation: finalRes.endedAttackerActivation,
+          committedLogEntry: logEntry,
+        };
+      }
+      const res = enterOrDrainPreInjuryStep({
+        draft,
+        ruleset: input.ruleset,
+        action,
+        fin,
+        hitSlots: newSlots,
+        blastOutcome: recomputed,
+        step1BadgeKind,
+        step1SummaryText: `${step1SummaryText} • 🌹 Petals shifted ${shiftDist}"`,
+        botScatterVisual,
+        step2Overrides: step2Overrides as Parameters<typeof enterOrDrainPreInjuryStep>[0]["step2Overrides"],
+        autoDrainSteps: input.autoDrainSteps,
+        rng,
+      });
+      return {
+        ...res,
+        toastMessage: `🌹 Petals shifted BLAST ${shiftDist}" (${newSlots.length} hit) • ${res.toastMessage}`,
+      };
+    };
+
+    if (phase === "decide") {
+      const manualRoll =
+        input.manualDice && input.manualDice.length > 0
+          ? Math.max(1, Math.min(6, Math.round(input.manualDice[0]!)))
+          : null;
+      const shiftDist = manualRoll ?? (Math.floor(rng() * 6) + 1);
+      const bearerProf = findUnitProfile(draft, bearerId);
+      const attackerProf = findUnitProfile(draft, fin.attackerId)!;
+      draft.rollLog = [
+        {
+          id: makeId("roll_petals", draft),
+          timestamp: Date.now(),
+          turn: draft.turn,
+          mode: "action" as const,
+          actorLabel: `[${bearerProf?.code ?? bearerId}] Petals of Blood Roses (1D6" Shift)`,
+          diceMod: 0,
+          armourMod: 0,
+          flatMod: 0,
+          allDice: [{ value: shiftDist, kept: true }],
+          keptSum: shiftDist,
+          total: shiftDist,
+          outcome: "SUCCESS" as const,
+          outcomeLabel: `${shiftDist}"`,
+        },
+        ...draft.rollLog,
+      ].slice(0, 30);
+
+      if (input.shiftPoint) {
+        const ev = evaluatePetalsBlastShiftPoint({
+          state: draft,
+          ruleset: input.ruleset,
+          currentBlastCenter: blastOutcome.blastCenter,
+          shiftDistInches: shiftDist,
+          candidate: input.shiftPoint,
+          originalTargetUnitId: fin.targetUnitId,
+          originalTargetPoint: fin.targetPoint,
+        });
+        if (!ev.ok) {
+          return {
+            ok: false,
+            reason: ev.reason ?? "Invalid Petals of Blood Roses shift point.",
+            state: input.state,
+            stage: "interrupt",
+            toastMessage: ev.reason ?? "Invalid shift point.",
+            toastTone: "error",
+            nextSubAttackRecommended: false,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            endedAttackerActivation: false,
+          };
+        }
+        return applyShiftedBlastCenter(shiftDist, ev.point);
+      }
+
+      const scan = findBestPetalsBlastShiftPoint({
+        state: draft,
+        ruleset: input.ruleset,
+        defenderSide,
+        currentBlastCenter: blastOutcome.blastCenter,
+        shiftDistInches: shiftDist,
+        blastRadiusInches: action.parsed.blastRadiusInches,
+        originalTargetUnitId: fin.targetUnitId,
+        originalTargetPoint: fin.targetPoint,
+      });
+
+      if (!scan.bestPoint) {
+        // Pride p. 19: "If this is impossible for any reason, treat the attack as a miss"
+        const logEntry: CombatLogEntry = {
+          id: makeId("cbt", draft),
+          timestamp: Date.now(),
+          turn: draft.turn,
+          kind: action.actionMode,
+          attackerId: fin.attackerId,
+          attackerLabel: `[${attackerProf.code}] ${attackerProf.name}`,
+          weaponOrSpellLabel: action.shortLabel,
+          targetLabel: `Petals of Blood Roses (${shiftDist}") — No LoS → MISS`,
+          rangeInches: fin.rangeInches,
+          actionOutcome: "FAIL",
+          isRangedAttack: fin.isRangedAttack,
+          isMeleeAttack: fin.isMeleeAttack,
+          targets: [],
+        };
+        draft.combatLog = [logEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+        const finalRes = finalizeDeferredCombatSubAttack({
+          draft,
+          ruleset: input.ruleset,
+          fin,
+          attackerSelfIncapacitated: false,
+          bloodMagicCastSpent: false,
+        });
+        return {
+          ok: true,
+          state: draft,
+          stage: "done",
+          toastMessage: `🌹 Petals of Blood Roses rolled ${shiftDist}" — no valid LoS shift point → ${action.shortLabel} treated as a MISS!`,
+          toastTone: "info",
+          nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+          subAttackIndex: fin.subAttackIndex,
+          subAttackTotal: fin.subAttackTotal,
+          endedAttackerActivation: finalRes.endedAttackerActivation,
+          committedLogEntry: logEntry,
+        };
+      }
+
+      if (input.autoDrainSteps || resolveSideController(draft, defenderSide) === "bot") {
+        return applyShiftedBlastCenter(shiftDist, scan.bestPoint);
+      }
+
+      const placeFrame = buildPetalsOfBloodRosesPlaceFrame({
+        frameId: makeId("int_petals_pt", draft),
+        dedupKey: `petals_blood_roses_place:${draft.turn}:${fin.attackerId}:${bearerId}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+        defenderSide,
+        bearerProfile: bearerProf ?? attackerProf,
+        attackerProfile: attackerProf,
+        rolledShiftInches: shiftDist,
+        blastRadiusInches: action.parsed.blastRadiusInches,
+        bestPoint: scan.bestPoint,
+        payload: {
+          contextKind: "combat_petals_of_blood_roses",
+          fin,
+          hitSlots,
+          blastOutcome,
+          step1BadgeKind,
+          step1SummaryText,
+          botScatterVisual,
+          step2Overrides,
+          currentBlastCenter: blastOutcome.blastCenter,
+          originalTargetUnitId: fin.targetUnitId,
+          originalTargetPoint: fin.targetPoint,
+        },
+      });
+      pushInterruptFrame(draft, placeFrame);
+      return {
+        ok: true,
+        state: draft,
+        stage: "interrupt",
+        toastMessage: `🌹 Petals of Blood Roses rolled ${shiftDist}" — choose new BLAST center on the ${shiftDist}" ring`,
+        toastTone: "info",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+        botScatterVisual,
+      };
+    }
+
+    // phase === "place"
+    const rolledShiftInches = Math.max(
+      1,
+      Math.min(6, Math.round(Number(payload.rolledShiftInches ?? 1)))
+    );
+    const chosenCandidate =
+      input.shiftPoint ??
+      (payload.defaultShiftPoint as { x: number; y: number; z: number } | undefined);
+    if (!chosenCandidate) {
+      return {
+        ok: false,
+        reason: "Missing shift destination for Petals of Blood Roses.",
+        state: input.state,
+        stage: "interrupt",
+        toastMessage: "Missing shift point.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+    const ev = evaluatePetalsBlastShiftPoint({
+      state: draft,
+      ruleset: input.ruleset,
+      currentBlastCenter: blastOutcome.blastCenter,
+      shiftDistInches: rolledShiftInches,
+      candidate: chosenCandidate,
+      originalTargetUnitId: fin.targetUnitId,
+      originalTargetPoint: fin.targetPoint,
+    });
+    if (!ev.ok) {
+      return {
+        ok: false,
+        reason: ev.reason ?? "Invalid Petals of Blood Roses shift point.",
+        state: input.state,
+        stage: "interrupt",
+        toastMessage: ev.reason ?? "Invalid shift point.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+    return applyShiftedBlastCenter(rolledShiftInches, ev.point);
+  }
+
+  // -------------------------------------------------------------------------
+  // 4C. `Naamahrite Scourge` (`As the Tyrant Made Us`, Lust p. 27)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_naamahrite_scourge") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const slotIndex = Number(payload.slotIndex ?? 0);
+    const fin = payload.fin as DeferredCombatFinalizationContext;
+    const hitSlots = (payload.hitSlots as PreComputedCombatHitSlot[]).map((s) => ({
+      ...s,
+    }));
+    const blastOutcome = (payload.blastOutcome as ResolvedBlastOutcome | null) ?? null;
+    const step1BadgeKind = payload.step1BadgeKind as PendingCombatPreInjuryPayload["step1BadgeKind"];
+    const step1SummaryText = String(payload.step1SummaryText ?? "");
+    const botScatterVisual = (payload.botScatterVisual as TransientBotScatterVisual | null) ?? null;
+    const step2Overrides = (payload.step2Overrides as Record<string, unknown> | null) ?? undefined;
+    const action = collectActionFromState(draft, input.ruleset, fin);
+
+    if (!action || slotIndex < 0 || slotIndex >= hitSlots.length) {
+      return {
+        ok: false,
+        reason: "Naamahrite Scourge slot unavailable.",
+        state: input.state,
+        stage: "done",
+        toastMessage: "Naamahrite Scourge context unavailable.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    const slot = hitSlots[slotIndex]!;
+    const choseIgnoreArmour = input.optionId === "ignore_armour";
+    fin.naamahriteDecisions = {
+      ...(fin.naamahriteDecisions ?? {}),
+      [slot.unitId]: choseIgnoreArmour,
+    };
+    const res = enterOrDrainPreInjuryStep({
+      draft,
+      ruleset: input.ruleset,
+      action,
+      fin,
+      hitSlots,
+      blastOutcome,
+      step1BadgeKind,
+      step1SummaryText,
+      botScatterVisual,
+      step2Overrides: step2Overrides as Parameters<typeof enterOrDrainPreInjuryStep>[0]["step2Overrides"],
+      autoDrainSteps: input.autoDrainSteps,
+      rng,
+    });
+    const notePrefix = choseIgnoreArmour
+      ? "⚔ Naamahrite (IGNORE ARMOUR, Minor→No Effect) • "
+      : "😈 Naamahrite (+1 SIN to attacker) • ";
+    return {
+      ...res,
+      toastMessage: `${notePrefix}${res.toastMessage}`,
     };
   }
 

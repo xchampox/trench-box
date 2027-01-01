@@ -16,6 +16,7 @@ import {
   COURT_SIN_FACTION_IDS,
   detectFactionDeadlySin,
   isDesecratedSaintProfile,
+  isUnitEquipmentDisabled,
   isUnitUpgradePurchased,
   PAID_UNIT_UPGRADE_ID_SET,
   resolveBaseArchetypeModelId,
@@ -119,6 +120,29 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "up_cravenvassalage",
   "ab_agentofchange",
   "ab_asimulacrumofpower",
+  // M8B.3b: Remaining Court Active Battlekit & Variant Gear Sweep (all Court Battlekit 100% live; only up_undocreation parked for M8C.1)
+  "eq_floweroflytos",
+  "ab_lotuseater",
+  "eq_petalsofbloodroses",
+  "ab_gloriousadvance",
+  "eq_astrgaloi",
+  "ab_temptfateaction",
+  "ab_temptfate",
+  "ab_asthetyrantmadeus",
+  "eq_spearofapollyon",
+  "ab_rendtheworldaction",
+  "ab_rendtheworld",
+  "eq_lanxciborumexquisitorum",
+  "ab_irresistibledelights",
+  "eq_herodichammer",
+  "ab_beneathme",
+  "ab_pressdown",
+  "eq_lyingknife",
+  "ab_mercurialblade",
+  "eq_usurperssawwire",
+  "ab_decoronateaction",
+  "ab_decoronate",
+  "ab_bitterlyunsatisfying",
 ];
 
 /** Backward-compatible subset covering Greed, Lust, Envy & Gluttony campaign-only IDs. */
@@ -2788,4 +2812,462 @@ export function unitHasWrathful(
     "ab_wrathful",
     "wrathful"
   );
+}
+
+/* ============================================================================
+ * M8B.3b: Remaining Court Active Battlekit & Variant Gear Sweep Helpers
+ * (`Flower of Lytos`, `Petals of Blood Roses`, `Astrágaloi`, `Spear of Apollyon`,
+ *  `Lanx Ciborum Exquisitorum`, `Herodic Hammer`, `Lying Knife`, `Usurper's Saw-Wire`)
+ * ========================================================================== */
+
+function unitHasActiveCourtEquipment(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog,
+  canonicalId: string,
+  normalizedName: string
+): boolean {
+  if (uState && isUnitEquipmentDisabled(uState, canonicalId, catalog)) {
+    return false;
+  }
+  return hasUnitToken(profile, catalog, [canonicalId], [normalizedName]);
+}
+
+/** `Flower of Lytos` (`eq_floweroflytos`, Sloth p. 42 — `CONSUMABLE`): active & unspent. */
+export function unitHasActiveFlowerOfLytos(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog
+): boolean {
+  if (uState?.flags.includes("flower_of_lytos_spent")) return false;
+  return unitHasActiveCourtEquipment(
+    profile,
+    uState,
+    catalog,
+    "eq_floweroflytos",
+    "flower of lytos"
+  );
+}
+
+/** `Petals of Blood Roses` (`eq_petalsofbloodroses`, Pride p. 19): active Equipment. */
+export function unitHasActivePetalsOfBloodRoses(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog
+): boolean {
+  return unitHasActiveCourtEquipment(
+    profile,
+    uState,
+    catalog,
+    "eq_petalsofbloodroses",
+    "petals of blood roses"
+  );
+}
+
+export interface PetalsOfBloodRosesMatch {
+  bearerId: string;
+  bearerCode: string;
+  bearerName: string;
+  defenderSide: Side;
+  protectedDemonicIds: string[];
+}
+
+/**
+ * `Petals of Blood Roses` (`Glorious Advance`, Pride p. 19):
+ * Returns the defending bearer if >= 1 hit friendly `DEMONIC` model is within `3.0"`
+ * (base-edge) of an alive friendly model carrying active `eq_petalsofbloodroses`.
+ */
+export function findEligiblePetalsOfBloodRosesBearer(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  hitUnitIds: readonly string[],
+  attackerSide?: Side
+): PetalsOfBloodRosesMatch | null {
+  if (hitUnitIds.length === 0) return null;
+  const hitSet = new Set(hitUnitIds);
+
+  // Evaluate defending side first if attackerSide is known, else both sides
+  const sidesToCheck: Side[] = attackerSide
+    ? [oppSideOf(attackerSide), attackerSide]
+    : ["south", "north"];
+
+  for (const side of sidesToCheck) {
+    const bearers: Array<{ profile: UnitProfile; uState: UnitState }> = [];
+    for (const p of state.rosters[side].profiles) {
+      const u = state.units[p.id];
+      if (!u || !isUnitAliveOnBoard(u, ruleset.statusFlags)) continue;
+      if (unitHasActivePetalsOfBloodRoses(p, u, ruleset.catalog)) {
+        bearers.push({ profile: p, uState: u });
+      }
+    }
+    if (bearers.length === 0) continue;
+
+    for (const bearer of bearers) {
+      const protectedDemonicIds: string[] = [];
+      for (const p of state.rosters[side].profiles) {
+        if (!hitSet.has(p.id)) continue;
+        const u = state.units[p.id];
+        if (!u || !isUnitAliveOnBoard(u, ruleset.statusFlags)) continue;
+        const kws = resolveEffectiveUnitKeywords(
+          state,
+          ruleset.catalog,
+          resolveUnitEffectiveFactionId(state, ruleset.catalog, p),
+          p
+        );
+        if (!kws.has("DEMONIC")) continue;
+        const gap = measureBaseEdgeDistanceInches(bearer.profile, bearer.uState, p, u);
+        if (gap <= 3.0 + 1e-4) {
+          protectedDemonicIds.push(p.id);
+        }
+      }
+      if (protectedDemonicIds.length > 0) {
+        return {
+          bearerId: bearer.profile.id,
+          bearerCode: bearer.profile.code,
+          bearerName: bearer.profile.name,
+          defenderSide: side,
+          protectedDemonicIds,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/** `Astrágaloi` (`eq_astrgaloi`, Lust p. 27 — once/game `Tempt Fate ACTION`). */
+export function unitHasActiveAstragaloi(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog
+): boolean {
+  if (uState?.flags.includes("astragaloi_spent")) return false;
+  return unitHasActiveCourtEquipment(
+    profile,
+    uState,
+    catalog,
+    "eq_astrgaloi",
+    "astragaloi"
+  );
+}
+
+/** `Spear of Apollyon` (`eq_spearofapollyon`, Wrath p. 38 — `Rend the World ACTION`). */
+export function unitHasSpearOfApollyon(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_spearofapollyon"],
+    ["spear of apollyon"]
+  );
+}
+
+/** `Lanx Ciborum Exquisitorum` (`eq_lanxciborumexquisitorum`, Gluttony p. 35 — `HELD, REGENERATE 6`). */
+export function unitHasActiveLanxCiborum(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog
+): boolean {
+  return unitHasActiveCourtEquipment(
+    profile,
+    uState,
+    catalog,
+    "eq_lanxciborumexquisitorum",
+    "lanx ciborum exquisitorum"
+  );
+}
+
+/**
+ * `Lanx Ciborum Exquisitorum` (`Irresistible Delights`, Gluttony p. 35):
+ * Returns the nearest alive enemy bearer within `8.0"` base-edge when `unitId`
+ * does NOT have `BLACK GRAIL` or `DEMONIC` (turning Success Rolls into Risky Success Rolls).
+ */
+export function findOpposingLanxCiborumBearer(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): NearestSideMatch | null {
+  const profile = findUnitProfileById(state, unitId);
+  const unitState = state.units[unitId];
+  if (!profile || !isUnitAliveOnBoard(unitState, ruleset.statusFlags)) {
+    return null;
+  }
+  const kws = resolveEffectiveUnitKeywords(
+    state,
+    ruleset.catalog,
+    resolveUnitEffectiveFactionId(state, ruleset.catalog, profile),
+    profile
+  );
+  if (kws.has("BLACK GRAIL") || kws.has("DEMONIC")) {
+    return null;
+  }
+  return findNearestSideMatch(
+    state,
+    ruleset,
+    oppSideOf(profile.side),
+    profile,
+    unitState,
+    8.0,
+    (opp, oppState) => unitHasActiveLanxCiborum(opp, oppState, ruleset.catalog)
+  );
+}
+
+/**
+ * `Lanx Ciborum Exquisitorum` (`Irresistible Delights`, Gluttony p. 35):
+ * Lists all live on-board models (friend or foe, excluding self) within `8.0"` of the
+ * activating bearer that lack `BLACK GRAIL` and `DEMONIC` (must make a 3" forced pull toward bearer).
+ */
+export function listLanxCiborumActivationPullTargets(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  bearerId: string
+): Array<{ unitId: string; code: string; name: string; gapInches: number }> {
+  const bearerProf = findUnitProfileById(state, bearerId);
+  const bearerU = state.units[bearerId];
+  if (!bearerProf || !bearerU || !isUnitAliveOnBoard(bearerU, ruleset.statusFlags)) {
+    return [];
+  }
+  if (!unitHasActiveLanxCiborum(bearerProf, bearerU, ruleset.catalog)) {
+    return [];
+  }
+
+  const out: Array<{ unitId: string; code: string; name: string; gapInches: number }> = [];
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      if (p.id === bearerId) continue;
+      const u = state.units[p.id];
+      if (!u || !isUnitAliveOnBoard(u, ruleset.statusFlags)) continue;
+      const kws = resolveEffectiveUnitKeywords(
+        state,
+        ruleset.catalog,
+        resolveUnitEffectiveFactionId(state, ruleset.catalog, p),
+        p
+      );
+      if (kws.has("BLACK GRAIL") || kws.has("DEMONIC")) continue;
+      const gap = measureBaseEdgeDistanceInches(bearerProf, bearerU, p, u);
+      if (gap <= 8.0 + 1e-4) {
+        out.push({ unitId: p.id, code: p.code, name: p.name, gapInches: gap });
+      }
+    }
+  }
+  out.sort((a, b) => a.gapInches - b.gapInches || a.unitId.localeCompare(b.unitId));
+  return out;
+}
+
+/** `Herodic Hammer` (`eq_herodichammer`, Greed p. 23). */
+export function isHerodicHammerWeapon(
+  sourceId?: string | null,
+  weaponName?: string | null
+): boolean {
+  return (
+    normId(sourceId ?? "") === "eq_herodichammer" ||
+    normName(weaponName ?? "") === "herodic hammer"
+  );
+}
+
+/**
+ * `Herodic Hammer` (`Beneath Me`, Greed p. 23):
+ * `+1 INJURY DICE` against enemy models worth fewer total Ducats than the attacker
+ * (models without a Ducat cost — pure-Glory Mercenaries — are excluded per p. 21/23).
+ */
+export function evaluateHerodicHammerBeneathMeBonus(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  attackerProfile: UnitProfile,
+  targetProfile: UnitProfile
+): { applies: boolean; attackerDucats: number; targetDucats: number } {
+  const atkVal = computeUnitDucatValuation(state, ruleset, attackerProfile);
+  const tgtVal = computeUnitDucatValuation(state, ruleset, targetProfile);
+  const applies =
+    atkVal.hasDucatCost &&
+    tgtVal.hasDucatCost &&
+    tgtVal.totalDucats < atkVal.totalDucats;
+  return {
+    applies,
+    attackerDucats: atkVal.totalDucats,
+    targetDucats: tgtVal.totalDucats,
+  };
+}
+
+/**
+ * `Herodic Hammer` (`Press Down`, Greed p. 23):
+ * Target must lack `ELITE` and be mounted on a base of `<= 32mm`.
+ */
+export function isTargetEligibleForHerodicPressDown(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  targetProfile: UnitProfile
+): boolean {
+  const kws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    resolveUnitEffectiveFactionId(state, catalog, targetProfile),
+    targetProfile
+  );
+  if (kws.has("ELITE")) return false;
+  const maxMm =
+    targetProfile.base.kind === "round"
+      ? targetProfile.base.mm
+      : Math.max(targetProfile.base.widthMm, targetProfile.base.lengthMm);
+  return maxMm <= 32 + 1e-4;
+}
+
+/** `Lying Knife` (`eq_lyingknife`, Envy p. 31 — `Mercurial Blade`). */
+export function isLyingKnifeWeapon(
+  sourceId?: string | null,
+  weaponName?: string | null
+): boolean {
+  return (
+    normId(sourceId ?? "") === "eq_lyingknife" ||
+    normName(weaponName ?? "") === "lying knife"
+  );
+}
+
+export interface LyingKnifeCopyableKeywordOption {
+  weaponId: string;
+  weaponName: string;
+  keyword: string;
+  priority: number;
+}
+
+const LYING_KNIFE_KEYWORD_PRIORITY: Readonly<Record<string, number>> = {
+  "IGNORE ARMOUR": 100,
+  DEADLY: 95,
+  "+2 INJURY DICE": 92,
+  "+2 INJURY MODIFIER": 90,
+  "+1 INJURY DICE": 88,
+  "ARMOUR PIERCING": 85,
+  CRITICAL: 82,
+  "+2 DICE": 80,
+  "+1 DICE": 78,
+  "+1 INJURY MODIFIER": 75,
+  FIRE: 70,
+  GAS: 70,
+  SHRAPNEL: 68,
+  "INFECTION MARKERS": 68,
+  "CLEAVE 2": 65,
+  "CLEAVE 3": 66,
+  BLOCK: 55,
+  FEAR: 50,
+  ASSAULT: 40,
+};
+
+const LYING_KNIFE_SKIP_STRUCTURAL = new Set([
+  "1-HANDED",
+  "2-HANDED",
+  "MELEE",
+  "INNATE",
+  "HEAVY",
+  "CUMBERSOME",
+  "RISKY",
+  "SHIELD COMBO",
+  "LIMIT",
+  "CONSUMABLE",
+  "HELD",
+  "UNWIELDY",
+  "-1 DICE",
+  "-1 INJURY DICE",
+  "-1 INJURY MODIFIER",
+]);
+
+/**
+ * `Lying Knife` (`Mercurial Blade`, Envy p. 31):
+ * Lists every copyable Keyword present on Melee Weapons equipped by `targetProfile`,
+ * ordered by combat utility (highest-impact keywords first).
+ */
+export function listLyingKnifeCopyableKeywords(
+  catalog: RulesetCatalog,
+  targetProfile: UnitProfile
+): LyingKnifeCopyableKeywordOption[] {
+  const out: LyingKnifeCopyableKeywordOption[] = [];
+  const seen = new Set<string>();
+
+  const inspectEquipId = (rawId: string, rawName?: string): void => {
+    const canon = resolveCanonicalEquipmentId(catalog, rawId) ?? rawId;
+    const eq = resolveCatalogEquipment(catalog, canon);
+    if (!eq) return;
+    const isMelee =
+      eq.category === "melee" ||
+      eq.meleeCapable === true ||
+      eq.rangeInches === "melee" ||
+      /melee/i.test(eq.range ?? "");
+    if (!isMelee) return;
+
+    const kws = new Set<string>();
+    for (const k of eq.keywords ?? []) {
+      const up = k.trim().toUpperCase();
+      if (up) kws.add(up);
+    }
+    for (const m of eq.modifiers ?? []) {
+      const up = m.trim().toUpperCase();
+      if (up) kws.add(up);
+    }
+    for (const kw of kws) {
+      if (LYING_KNIFE_SKIP_STRUCTURAL.has(kw)) continue;
+      if (/^LIMIT\b|^RANGE\b/i.test(kw)) continue;
+      const key = `${eq.id}:${kw}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        weaponId: eq.id,
+        weaponName: rawName?.trim() || eq.name,
+        keyword: kw,
+        priority: LYING_KNIFE_KEYWORD_PRIORITY[kw] ?? 30,
+      });
+    }
+  };
+
+  if (targetProfile.modelId) {
+    const cm = resolveCatalogModel(catalog, targetProfile.modelId);
+    for (const eid of cm?.innateEquipment ?? []) inspectEquipId(eid);
+  }
+  for (const eq of targetProfile.equipment ?? []) inspectEquipId(eq);
+  for (const eq of targetProfile.loadout?.equipment ?? []) {
+    inspectEquipId(eq.id, eq.name);
+  }
+
+  out.sort(
+    (a, b) =>
+      b.priority - a.priority ||
+      a.keyword.localeCompare(b.keyword) ||
+      a.weaponName.localeCompare(b.weaponName)
+  );
+  return out;
+}
+
+/** `Usurper's Saw-Wire` (`eq_usurperssawwire`, Envy p. 31 — once/game `De-Coronate`). */
+export function unitHasActiveUsurpersSawWire(
+  profile: UnitProfile,
+  uState: UnitState | undefined,
+  catalog: RulesetCatalog
+): boolean {
+  if (uState?.flags.includes("usurpers_sawwire_spent")) return false;
+  return unitHasActiveCourtEquipment(
+    profile,
+    uState,
+    catalog,
+    "eq_usurperssawwire",
+    "usurper s saw wire"
+  );
+}
+
+/**
+ * `Usurper's Saw-Wire` (`De-Coronate`, Envy p. 31):
+ * `+2 INJURY DICE` if target has `ELITE` or is on a base >= attacker's base.
+ */
+export function isUsurpersSawWireBonusEligible(
+  state: MatchState,
+  catalog: RulesetCatalog,
+  attackerProfile: UnitProfile,
+  targetProfile: UnitProfile
+): boolean {
+  const kws = resolveEffectiveUnitKeywords(
+    state,
+    catalog,
+    resolveUnitEffectiveFactionId(state, catalog, targetProfile),
+    targetProfile
+  );
+  if (kws.has("ELITE")) return true;
+  return baseDiameterMm(targetProfile) >= baseDiameterMm(attackerProfile) - 1e-4;
 }

@@ -40,6 +40,7 @@ export {
   type LockedTenderiserMaulState,
   getLockedTenderiserMaulState,
   resolveEffectiveTenderiserMaulMode,
+  applyLyingKnifeMercurialBlade,
   evaluateAttack,
   buildCombatPreviewContext,
   type AffectedTargetInjuryPreview,
@@ -52,6 +53,11 @@ export {
   type OthismosPushResult,
   resolveOthismosPush,
   runForcedDisplacementPostHooks,
+  type SinEaterReleaseCandidateEval,
+  type SinEaterEjectionOutcome,
+  evaluateSinEaterReleasePoint,
+  findBestSinEaterReleasePlacement,
+  ejectStowedUnitFromCarrier,
 } from "./combat/forcedDisplacement";
 export {
   type PreComputedCombatHitSlot,

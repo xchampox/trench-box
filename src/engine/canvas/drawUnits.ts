@@ -1506,6 +1506,44 @@ export function drawUnitTokenBodyAndStatuses(
     ctx.restore();
   }
 
+  // 7.6. Rules-Agnostic Stowed-Unit Carrier Pill (cleanly outside left rim below carried markers/counters)
+  let stowedVictimCode: string | null = null;
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      const su = state.units[p.id];
+      if (su && su.stowedInUnitId === profile.id && !su.flags.includes("ooa")) {
+        stowedVictimCode = p.code;
+        break;
+      }
+    }
+    if (stowedVictimCode) break;
+  }
+  if (stowedVictimCode) {
+    const tagText = `🦷 [${stowedVictimCode}]`;
+    ctx.save();
+    ctx.font = "800 9.5px 'Segoe UI', system-ui, sans-serif";
+    const cw = ctx.measureText(tagText).width + 10;
+    const ch = 15;
+    const cx = -(rxPx + cw / 2 + 4);
+    const cy =
+      carriedMarkers.length > 0 && unitScenarioCounter && unitScenarioCounter.count > 0
+        ? 32
+        : carriedMarkers.length > 0 || (unitScenarioCounter && unitScenarioCounter.count > 0)
+        ? 16
+        : 0;
+    ctx.fillStyle = "rgba(62, 16, 26, 0.96)";
+    ctx.strokeStyle = "#f43f5e";
+    ctx.lineWidth = 1.3;
+    roundRectPath(ctx, cx - cw / 2, cy - ch / 2, cw, ch, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffe4e6";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(tagText, cx, cy + 0.5);
+    ctx.restore();
+  }
+
   // 8. Z elevation micro-tag if z !== 0 (skipped when rendered in Pass 1.5 de-collision pass)
   if (uState.z !== 0 && !deferZTag) {
     const zText = `z${formatSignedInches(uState.z)}`;

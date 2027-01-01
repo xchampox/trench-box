@@ -18,6 +18,8 @@ import {
   isBaseInAreaTerrain,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
+  isUnitOutOfAction,
+  isUnitStowed,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
@@ -76,8 +78,11 @@ import {
   findGluttonousRetreatBlocker,
   findNearbySeethingHeatSaint,
   findOpposingDisturbingPresenceWarlock,
+  findOpposingLanxCiborumBearer,
   hasUnitTriggeredStartActivationThisTurn,
   listCourtSubfactionGrantedUnitAbilities,
+  listLanxCiborumActivationPullTargets,
+  unitHasActiveLanxCiborum,
   unitHasGluttonyIndolentElite,
   unitHasHellfireSpit,
   unitHasLocustGait,
@@ -151,10 +156,13 @@ import {
 import {
   canElitistUnitIgnoreEngagement,
   findOpposingBarbedEmbraceWarlock,
+  findStowedUnitInCarrier,
   isVengefulScriptureWeapon,
   isWitchburnerDashBlocked,
   unitHasDignifiedConduct,
   unitHasGoeticMagick,
+  unitHasHungerForSin,
+  unitIsSinEater,
   unitIsUnarmedAmmoMonk,
 } from "./factions/mercenariesPassives";
 import {
@@ -2380,6 +2388,7 @@ export function evaluateMove(
     unitHasSevereNerveDamage(profile, ruleset.catalog) ||
     Boolean(findOpposingMaddeningBuzzingBearer(evalState, ruleset, unitId)) ||
     Boolean(findOpposingDreadHarmonyBearer(evalState, ruleset, unitId)) ||
+    Boolean(findOpposingLanxCiborumBearer(evalState, ruleset, unitId)) ||
     isUnitSufferingBlessedFlockGuidanceRisky(evalState, ruleset, unitId) ||
     Boolean(act?.taediumRiskyPending);
   const dashIsRisky = !hasLopingDash || isRollForcedRisky;
@@ -4437,7 +4446,7 @@ export function evaluateStartOfActivationHooks(
     }
   }
 
-  // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
+  // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1", Sin Eater REGENERATE 1 while full, & Blessed Stigmata +1 Blessing)
   // Blocked by opposing Goetic Warlock `Disturbing Presence` within 1.0" base-edge (Mercenaries p. 13).
   const regen = unitRegenerateInfo(profile, ruleset.catalog);
   const jawedRegen = evaluateJawedBascinetRegenerateAmount(
@@ -4445,7 +4454,17 @@ export function evaluateStartOfActivationHooks(
     ruleset,
     unitId
   );
-  const effectiveRegenAmount = Math.max(regen.amount, jawedRegen);
+  const stowedInSinEater = unitIsSinEater(profile, ruleset.catalog)
+    ? findStowedUnitInCarrier(state, unitId)
+    : null;
+  const sinEaterRegen = stowedInSinEater ? 1 : 0;
+  const lanxRegen = unitHasActiveLanxCiborum(profile, u, ruleset.catalog) ? 6 : 0;
+  const effectiveRegenAmount = Math.max(
+    regen.amount,
+    jawedRegen,
+    sinEaterRegen,
+    lanxRegen
+  );
   const unitEffKws = resolveEffectiveUnitKeywords(
     state,
     ruleset.catalog,
@@ -4478,8 +4497,12 @@ export function evaluateStartOfActivationHooks(
         label:
           stigmataBlessing > 0
             ? `−${removeCount} Blood / +${stigmataBlessing} Blessing (Regenerate)`
-            : jawedRegen > regen.amount
+            : lanxRegen >= effectiveRegenAmount && lanxRegen > regen.amount
+            ? `−${removeCount} Blood (Lanx Ciborum Regenerate 6)`
+            : jawedRegen > regen.amount && jawedRegen >= sinEaterRegen
             ? `−${removeCount} Blood (Jawed Bascinet Regenerate 3)`
+            : sinEaterRegen > regen.amount
+            ? `−${removeCount} Blood (Sin Eater Regenerate 1)`
             : `−${removeCount} Blood (Regenerate ${effectiveRegenAmount})`,
         detail: `Remove up to ${effectiveRegenAmount} Blood Marker(s) at start of activation.`,
         markerDelta: {
@@ -4491,6 +4514,61 @@ export function evaluateStartOfActivationHooks(
         applied: appliedSet.has("regenerate_blood") || alreadyStartedThisTurn,
       });
     }
+  }
+
+  // 7. Sin Eater (`Hunger for Sin` + Start-of-Activation Digestion, Mercenaries p. 14)
+  if (stowedInSinEater) {
+    if (unitHasHungerForSin(state, ruleset.catalog, profile)) {
+      hooks.push({
+        key: "sin_eater_hunger_for_sin",
+        kind: "apply_marker",
+        label: "+2 Sin (Hunger for Sin)",
+        detail: `Court Warband Sin Eater with devoured [${stowedInSinEater.profile.code}] gains +2 SIN MARKERS at start of Activation.`,
+        markerDelta: { unitId, markerId: "sin", delta: 2 },
+        applied:
+          appliedSet.has("sin_eater_hunger_for_sin") || alreadyStartedThisTurn,
+      });
+    }
+    const nextBloodPreview = Math.min(
+      6,
+      (stowedInSinEater.uState.markers.blood ?? 0) + 1
+    );
+    hooks.push({
+      key: "sin_eater_digestion",
+      kind: "apply_marker",
+      label: `🦷 +1 Blood on [${stowedInSinEater.profile.code}] (Digestion → ${nextBloodPreview}/6${
+        nextBloodPreview >= 6 ? " ☠ OoA!" : ""
+      })`,
+      detail: `Devoured [${stowedInSinEater.profile.code}] suffers +1 BLOOD MARKER at start of Sin Eater Activation (immediate Out of Action at 6 Blood, bypassing TOUGH/GOLEM).`,
+      markerDelta: {
+        unitId: stowedInSinEater.unitId,
+        markerId: "blood",
+        delta: 1,
+      },
+      applied: appliedSet.has("sin_eater_digestion") || alreadyStartedThisTurn,
+    });
+  }
+
+  // 8. Lanx Ciborum Exquisitorum (`Irresistible Delights`, Gluttony p. 35):
+  // On Activation, all live models within 8" without BLACK GRAIL or DEMONIC make a 3" forced pull toward bearer.
+  const lanxPullTargets = listLanxCiborumActivationPullTargets(
+    state,
+    ruleset,
+    unitId
+  );
+  if (lanxPullTargets.length > 0) {
+    hooks.push({
+      key: "lanx_irresistible_delights",
+      kind: "warning",
+      label: `🍽 Irresistible Delights: pulls ${lanxPullTargets.length} model${
+        lanxPullTargets.length === 1 ? "" : "s"
+      } 3" toward [${profile.code}]`,
+      detail: `Models within 8" without BLACK GRAIL or DEMONIC (${lanxPullTargets
+        .map((t) => `[${t.code}]`)
+        .join(", ")}) must make a 3" forced move directly toward [${profile.code}].`,
+      applied:
+        appliedSet.has("lanx_irresistible_delights") || alreadyStartedThisTurn,
+    });
   }
 
   return hooks;
@@ -4851,6 +4929,11 @@ export function evaluateActivationEconomy(
     ruleset,
     unitId
   );
+  const lanxRiskyBearer = findOpposingLanxCiborumBearer(
+    state,
+    ruleset,
+    unitId
+  );
   const blessedFlockGuidanceRisky = isUnitSufferingBlessedFlockGuidanceRisky(
     state,
     ruleset,
@@ -4861,6 +4944,7 @@ export function evaluateActivationEconomy(
     hasSevereNerveDamage ||
     Boolean(maddeningBuzzBearer) ||
     Boolean(dreadHarmonyBearer) ||
+    Boolean(lanxRiskyBearer) ||
     blessedFlockGuidanceRisky ||
     act.taediumRiskyPending;
   const riskyReason = act.taediumRiskyPending
@@ -4873,6 +4957,8 @@ export function evaluateActivationEconomy(
     ? `Maddening Buzzing (≤8" [${maddeningBuzzBearer.code}])`
     : dreadHarmonyBearer
     ? `Dread Harmony (≤8" [${dreadHarmonyBearer.code}])`
+    : lanxRiskyBearer
+    ? `Irresistible Delights (≤8" [${lanxRiskyBearer.code}])`
     : blessedFlockGuidanceRisky
     ? 'Guidance >6"'
     : null;
@@ -5658,13 +5744,19 @@ export function evaluateSideMoraleStatus(
     }
     liveWeightSum += moraleWeight;
 
-    const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);
+    const isStowed = isUnitStowed(u) && !isUnitOutOfAction(u, ruleset.statusFlags);
+    const isOoA = isUnitOutOfAction(u, ruleset.statusFlags);
     if (isOoA) {
       if (
         !sultanMorale.isJanissaryMoraleExempt(p) &&
         !u.flags.includes("awaited_morale_exempt")
       ) {
         ooaCount += moraleWeight;
+      }
+    } else if (isStowed) {
+      // Stowed off-board model counts as Down for Morale Checks (neither OoA nor standing on table)
+      if (!sultanMorale.isJanissaryMoraleExempt(p)) {
+        downCount += moraleWeight;
       }
     } else {
       const isDown = u.flags.includes("down");

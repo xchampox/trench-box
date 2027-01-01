@@ -9,6 +9,7 @@ import {
   getTerrainFloorAtPoint,
   isNonStandableBarrierPiece,
   isUnitNonBlocking,
+  isUnitOutOfAction,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   pointInPolygon,
@@ -284,7 +285,7 @@ function countSideOoAModels(
       }
       continue;
     }
-    if (isUnitNonBlocking(u, ruleset.statusFlags)) {
+    if (isUnitOutOfAction(u, ruleset.statusFlags)) {
       ooa += 1;
     }
   }

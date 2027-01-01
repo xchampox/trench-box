@@ -25,6 +25,7 @@ import {
   hasBrandOfMolochFreeSpell,
   isSupplyRaidMatch,
   listAttackableSupplyCachesForUnit,
+  listLyingKnifeCopyableKeywords,
   resolveEffectiveTenderiserMaulMode,
   resolveSideController,
   sideHasOverindulgence,
@@ -1087,13 +1088,30 @@ export function renderCombatActionPanel(
           }
           ${
             action.isNaamahriteScourge
-              ? `<button type="button" class="mini-chip ${
-                  ui.toggles.naamahriteOpponentIgnoreArmour ? "active" : ""
-                }" id="cbt-tog-naamahrite">⚔ Opponent: ${
-                  ui.toggles.naamahriteOpponentIgnoreArmour
-                    ? "IGNORE ARMOUR (Minor=NoEff)"
-                    : "Grant +1 Sin"
-                }</button>`
+              ? `<span class="mini-chip" title="As the Tyrant Made Us: on Hit, opponent chooses IGNORE ARMOUR (Minor Hit → No Effect) or +1 SIN to attacker">⚔ On Hit: Opp Chooses</span>`
+              : ""
+          }
+          ${
+            action.isLyingKnife && lockedTargetProf
+              ? (() => {
+                  const kwOpts = listLyingKnifeCopyableKeywords(
+                    ruleset.catalog,
+                    lockedTargetProf
+                  );
+                  if (kwOpts.length === 0) return "";
+                  const curKw =
+                    ui.toggles.lyingKnifeCopiedKeyword ?? kwOpts[0]!.keyword;
+                  return `<select id="cbt-sel-lying-knife" class="mini-select" title="Mercurial Blade: copy 1 Keyword from target's Melee Weapon">${kwOpts
+                    .map(
+                      (o) =>
+                        `<option value="${escapeHtml(o.keyword)}" ${
+                          o.keyword === curKw ? "selected" : ""
+                        }>🗡 Copy ${escapeHtml(o.keyword)} (${escapeHtml(
+                          o.weaponName
+                        )})</option>`
+                    )
+                    .join("")}</select>`;
+                })()
               : ""
           }
         </div>
@@ -1484,13 +1502,26 @@ export function renderCombatActionPanel(
               }" id="cbt-tog-ironmaiden" title="Crushed Inside: IGNORE ARMOUR, +1 Sin">⛓ Crushed Inside</button>`
             : "",
           action.isNaamahriteScourge
-            ? `<button type="button" class="mini-chip ${
-                ui.toggles.naamahriteOpponentIgnoreArmour ? "active" : ""
-              }" id="cbt-tog-naamahrite" title="Naamahrite Scourge opponent choice">⚔ Opp: ${
-                ui.toggles.naamahriteOpponentIgnoreArmour
-                  ? "Ign Arm"
-                  : "+1 Sin"
-              }</button>`
+            ? `<span class="mini-chip" title="As the Tyrant Made Us: on Hit, opponent chooses IGNORE ARMOUR (Minor Hit → No Effect) or +1 SIN to attacker">⚔ Opp on Hit</span>`
+            : "",
+          action.isLyingKnife && lockedTargetProf
+            ? (() => {
+                const kwOpts = listLyingKnifeCopyableKeywords(
+                  ruleset.catalog,
+                  lockedTargetProf
+                );
+                if (kwOpts.length === 0) return "";
+                const curKw =
+                  ui.toggles.lyingKnifeCopiedKeyword ?? kwOpts[0]!.keyword;
+                return `<select id="cbt-sel-lying-knife" class="mini-select" title="Mercurial Blade: copy 1 Keyword from target's Melee Weapon">${kwOpts
+                  .map(
+                    (o) =>
+                      `<option value="${escapeHtml(o.keyword)}" ${
+                        o.keyword === curKw ? "selected" : ""
+                      }>🗡 ${escapeHtml(o.keyword)}</option>`
+                  )
+                  .join("")}</select>`;
+              })()
             : "",
         ]
           .filter(Boolean)
@@ -2596,10 +2627,10 @@ export function bindCombatActionPanelEvents(
     });
 
   panelEl
-    .querySelector<HTMLButtonElement>("#cbt-tog-naamahrite")
-    ?.addEventListener("click", () => {
-      ui.toggles.naamahriteOpponentIgnoreArmour =
-        !ui.toggles.naamahriteOpponentIgnoreArmour;
+    .querySelector<HTMLSelectElement>("#cbt-sel-lying-knife")
+    ?.addEventListener("change", (e) => {
+      ui.toggles.lyingKnifeCopiedKeyword =
+        (e.target as HTMLSelectElement).value || undefined;
       rerender();
     });
 

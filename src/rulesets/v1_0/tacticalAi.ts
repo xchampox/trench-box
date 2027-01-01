@@ -32,7 +32,17 @@ import {
   type CombatAttackToggles,
 } from "./combatRules";
 import { findPinningEnemyLionOfJabir } from "./factions/ironSultanatePassives";
-import { getActiveAmmoSacrament } from "./factions/mercenariesPassives";
+import {
+  findStowedUnitInCarrier,
+  getActiveAmmoSacrament,
+  listSinEaterDevourTargets,
+  unitIsSinEater,
+} from "./factions/mercenariesPassives";
+import {
+  listLyingKnifeCopyableKeywords,
+  unitHasActiveAstragaloi,
+  unitHasSpearOfApollyon,
+} from "./factions/courtPassives";
 import { unitHasHolyDieselEngine } from "./factions/trenchPilgrimsPassives";
 import {
   didJointPartnerHitTargetEarlier,
@@ -48,8 +58,14 @@ import {
   validateSkirmisherEvadeDestination,
   type HitSwapCandidate,
 } from "./interruptRules";
-import { extractUnitSpecialActions } from "./specialActions";
-import { resolveOthismosPush } from "./combat/forcedDisplacement";
+import {
+  evaluateRendTheWorldLine,
+  extractUnitSpecialActions,
+} from "./specialActions";
+import {
+  findBestSinEaterReleasePlacement,
+  resolveOthismosPush,
+} from "./combat/forcedDisplacement";
 import {
   canCastGoeticSpell,
   collectGreedyHeartsEligibleDonors,
@@ -591,6 +607,9 @@ function evaluateBestAttackForActiveUnit(
           ? "swinging"
           : "crushing"
         : undefined;
+      const lyingKnifeKw: string | undefined = action.isLyingKnife
+        ? listLyingKnifeCopyableKeywords(ruleset.catalog, enemy.profile)[0]?.keyword
+        : undefined;
       const pv = buildCombatPreviewContext({
         state,
         ruleset,
@@ -599,8 +618,12 @@ function evaluateBestAttackForActiveUnit(
         targetUnitId: enemy.profile.id,
         skipMaxSpendProjection: true,
         toggles:
-          bowMode || maulMode
-            ? { ...(bowMode ? { bowOfLetheMode: bowMode } : {}), ...(maulMode ? { tenderiserMaulMode: maulMode } : {}) }
+          bowMode || maulMode || lyingKnifeKw
+            ? {
+                ...(bowMode ? { bowOfLetheMode: bowMode } : {}),
+                ...(maulMode ? { tenderiserMaulMode: maulMode } : {}),
+                ...(lyingKnifeKw ? { lyingKnifeCopiedKeyword: lyingKnifeKw } : {}),
+              }
             : undefined,
       });
       if (!pv?.legality.legal) continue;
@@ -627,6 +650,7 @@ function evaluateBestAttackForActiveUnit(
       const finalToggles: Extract<MatchActionPacket, { type: "declare_attack" }>["toggles"] = {
         ...(bowMode ? { bowOfLetheMode: bowMode } : {}),
         ...(maulMode ? { tenderiserMaulMode: maulMode } : {}),
+        ...(lyingKnifeKw ? { lyingKnifeCopiedKeyword: lyingKnifeKw } : {}),
         ...(bloodChoice?.useBloodbath ? { useBloodbath: true } : {}),
         ...(bloodChoice && bloodChoice.extraBloodDiceSpent > 0 ? { extraBloodDiceSpent: bloodChoice.extraBloodDiceSpent } : {}),
         ...(wantBM ? { useBloodMagic: true } : {}), ...(wantT ? { useTaediumRisky: true } : {}),
@@ -1672,6 +1696,120 @@ export function chooseBotInterruptAction(
     };
   }
 
+  // 13. M8B.3b: `Flower of Lytos` — consume to pull enemy into melee while staying safe
+  if (ruleTag === "flower_of_lytos") {
+    const chargerId = String(payload.chargerId ?? top.actorUnitId ?? "");
+    const targetId = String(payload.targetId ?? "");
+    const pullMax = Number(payload.targetPullMaxInches ?? 0);
+    const ch = findUnit(state, chargerId);
+    const tg = findUnit(state, targetId);
+    let wantFlower = false;
+    if (ch && tg) {
+      const gap = measureBaseEdgeGap2D(
+        { center: { x: ch.uState.x, y: ch.uState.y }, rot: ch.uState.rot, base: ch.profile.base },
+        { center: { x: tg.uState.x, y: tg.uState.y }, rot: tg.uState.rot, base: tg.profile.base }
+      ).gap2D;
+      wantFlower = gap <= pullMax + 0.5;
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: wantFlower ? "use_flower_of_lytos" : "normal_charge",
+      },
+      reason: wantFlower
+        ? "Flower of Lytos: pull target into melee"
+        : "Keep Flower of Lytos and charge normally",
+    };
+  }
+
+  // 14. M8B.3b: `Petals of Blood Roses` — always shift BLAST off friendly DEMONIC models
+  if (ruleTag === "petals_of_blood_roses") {
+    const phase = String(payload.phase ?? "decide");
+    if (phase === "place") {
+      const defPt = payload.defaultShiftPoint as { x: number; y: number; z: number } | undefined;
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_shift",
+          ...(defPt ? { shiftPoint: defPt } : {}),
+        },
+        reason: "Petals of Blood Roses: shift BLAST onto safest bearing",
+      };
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "use_petals",
+      },
+      reason: "Petals of Blood Roses: roll 1D6\" to shift incoming BLAST",
+    };
+  }
+
+  // 15. M8B.3b: Lust `Astrágaloi` (`Tempt Fate`) — EV-optimal <7 / >7 bet (avoids +3 Sin disaster on =7)
+  if (ruleTag === "astragaloi_bet") {
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "bet_under_7",
+      },
+      reason: "Astrágaloi: bet <7 (highest survival EV, avoids +3 Sin risk)",
+    };
+  }
+
+  // 16. M8B.3b: Lust `Naamahrite Scourge` (`As the Tyrant Made Us`) — IGNORE ARMOUR if low/0 armour, else +1 SIN
+  if (ruleTag === "naamahrite_scourge") {
+    const targetId = String(payload.targetId ?? top.sourceUnitId);
+    const tg = findUnit(state, targetId);
+    const armourVal = Math.abs(tg?.profile.armour ?? tg?.profile.stats?.armour ?? 0);
+    const opt = armourVal <= 1 ? "ignore_armour" : "grant_sin";
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: opt,
+      },
+      reason:
+        opt === "ignore_armour"
+          ? "Naamahrite Scourge: accept IGNORE ARMOUR (low armour + Minor→No Effect)"
+          : "Naamahrite Scourge: grant +1 SIN to preserve heavy armour",
+    };
+  }
+
+  // 17. M8B.3b: Greed `Herodic Hammer` (`Press Down`) — always take free 2nd Melee Attack
+  if (ruleTag === "herodic_press_down") {
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "press_down_attack",
+      },
+      reason: "Herodic Hammer Press Down: take bonus Melee Attack",
+    };
+  }
+
+  // 18. M8B.3b: Wrath `Spear of Apollyon` (`Rend the World`) — optimal pairing (lowest on self, highest on enemies)
+  if (ruleTag === "rend_the_world_pair") {
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "pair_optimal",
+      },
+      reason: "Spear of Apollyon: assign optimal Blood Marker pairing",
+    };
+  }
+
   return {
     packet: {
       type: "resolve_interrupt",
@@ -2040,6 +2178,157 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
           targetUnitId: wretcheds[0].unitId,
         },
         reason: `Infanticide ACTION: sacrifice [${wretcheds[0].code}] for FREE MAX Goetic Spell`,
+      };
+    }
+  }
+
+  // M8B.3b: Sin Eater `Purge ACTION` (onto >=3" ledge drops) & `Devour the Guilty ACTION`
+  if (unitIsSinEater(profile, ruleset.catalog)) {
+    const stowed = findStowedUnitInCarrier(state, profile.id);
+    if (stowed && !act.appliedTriggers.includes("special_action:purge")) {
+      // Purge an enemy onto a >=3.0" ledge drop if available, or purge a friendly ally so it can activate
+      const isEnemyVictim = stowed.profile.side !== side;
+      const bestSpot = findBestSinEaterReleasePlacement({
+        state,
+        ruleset,
+        carrierId: profile.id,
+        victimId: stowed.unitId,
+        preferLedgeDrop: isEnemyVictim,
+      });
+      const shouldPurge =
+        Boolean(bestSpot) &&
+        ((isEnemyVictim &&
+          bestSpot!.dropInches >= ruleset.movement.fallMinDropInches - 1e-4) ||
+          (!isEnemyVictim && !stowed.uState.flags.includes("activated")));
+      if (shouldPurge && bestSpot) {
+        return {
+          packet: {
+            type: "unit_special_action",
+            side,
+            unitId: profile.id,
+            actionId: "purge",
+            targetPoint: { x: bestSpot.x, y: bestSpot.y, z: bestSpot.z },
+            preferLedgeDrop: isEnemyVictim,
+          },
+          reason: isEnemyVictim
+            ? `Purge [${stowed.profile.code}] off ${bestSpot.dropInches.toFixed(1)}" ledge`
+            : `Purge friendly [${stowed.profile.code}] so it can activate`,
+        };
+      }
+    }
+    if (!stowed && !act.appliedTriggers.includes("special_action:devour_the_guilty")) {
+      const devourEnemies = listSinEaterDevourTargets(
+        state,
+        ruleset,
+        profile.id,
+        act.appliedTriggers
+      ).filter((t) => !t.isFriendly);
+      if (devourEnemies.length > 0) {
+        // Prioritize 5-Blood instant kills or high-value ELITE targets
+        const ranked = [...devourEnemies].sort((a, b) => {
+          const au = state.units[a.unitId];
+          const bu = state.units[b.unitId];
+          const ap = findUnit(state, a.unitId)?.profile;
+          const bp = findUnit(state, b.unitId)?.profile;
+          const aScore =
+            ((au?.markers.blood ?? 0) >= 5 ? 50 : 0) +
+            (ap && unitIsElite(ap, ruleset.catalog) ? 25 : 0) +
+            (au?.markers.blood ?? 0) * 3;
+          const bScore =
+            ((bu?.markers.blood ?? 0) >= 5 ? 50 : 0) +
+            (bp && unitIsElite(bp, ruleset.catalog) ? 25 : 0) +
+            (bu?.markers.blood ?? 0) * 3;
+          return bScore - aScore || a.gapInches - b.gapInches;
+        });
+        return {
+          packet: {
+            type: "unit_special_action",
+            side,
+            unitId: profile.id,
+            actionId: "devour_the_guilty",
+            targetUnitId: ranked[0]!.unitId,
+          },
+          reason: `Devour the Guilty: swallow [${ranked[0]!.code}]`,
+        };
+      }
+    }
+  }
+
+  const m8b3bLiveEnemies = state.rosters[oppositeSide(side)].profiles
+    .map((ep) => ({ profile: ep, uState: state.units[ep.id] }))
+    .filter(
+      (e): e is { profile: UnitProfile; uState: UnitState } =>
+        Boolean(e.uState && !isUnitNonBlocking(e.uState, ruleset.statusFlags))
+    );
+
+  // M8B.3b: Lust `Astrágaloi` (`Tempt Fate ACTION` — once/game vs enemy <=6")
+  if (
+    !act.appliedTriggers.includes("special_action:tempt_fate") &&
+    unitHasActiveAstragaloi(profile, uState, ruleset.catalog)
+  ) {
+    const tfTarget = m8b3bLiveEnemies.find(
+      (e) =>
+        measureBaseEdgeGap3D(
+          measureBaseEdgeGap2D(
+            { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
+            { center: { x: e.uState.x, y: e.uState.y }, rot: e.uState.rot, base: e.profile.base }
+          ).gap2D,
+          uState.z,
+          e.uState.z
+        ) <= 6.0 + 1e-3
+    );
+    if (tfTarget) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "tempt_fate",
+          targetUnitId: tfTarget.profile.id,
+        },
+        reason: `Astrágaloi Tempt Fate on [${tfTarget.profile.code}]`,
+      };
+    }
+  }
+
+  // M8B.3b: Wrath `Spear of Apollyon` (`Rend the World ACTION` — replaces Fight if >=2 enemies lined up)
+  if (
+    !act.fightUsed &&
+    !act.appliedTriggers.includes("special_action:rend_the_world") &&
+    unitHasSpearOfApollyon(profile, ruleset.catalog) &&
+    getSideTotalSin(state, ruleset, side) >= 2
+  ) {
+    let bestRend: { pt: { x: number; y: number; z: number }; enemyCount: number; sinCount: number } | null =
+      null;
+    const availSin = getSideTotalSin(state, ruleset, side);
+    for (const e of m8b3bLiveEnemies) {
+      const lineEv = evaluateRendTheWorldLine({
+        state,
+        ruleset,
+        actorId: profile.id,
+        targetPoint: { x: e.uState.x, y: e.uState.y, z: e.uState.z },
+      });
+      if (!lineEv.ok) continue;
+      const hitEnemies = lineEv.touchedModels.filter((m) => !m.isFriendly).length;
+      if (hitEnemies >= 2 && (!bestRend || hitEnemies > bestRend.enemyCount)) {
+        bestRend = {
+          pt: lineEv.endPoint,
+          enemyCount: hitEnemies,
+          sinCount: Math.min(availSin, hitEnemies + 1),
+        };
+      }
+    }
+    if (bestRend) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "rend_the_world",
+          targetPoint: bestRend.pt,
+          sinCount: bestRend.sinCount,
+        },
+        reason: `Spear of Apollyon Rend the World (${bestRend.enemyCount} enemies lined up, ${bestRend.sinCount} Sin)`,
       };
     }
   }

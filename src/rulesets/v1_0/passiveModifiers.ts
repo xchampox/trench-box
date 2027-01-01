@@ -203,6 +203,9 @@ export function isUnitAliveOnBoard(
   if (!uState) {
     return false;
   }
+  if (uState.stowedInUnitId) {
+    return false;
+  }
   for (const flag of statusFlags) {
     if (flag.nonBlocking && uState.flags.includes(flag.id)) {
       return false;

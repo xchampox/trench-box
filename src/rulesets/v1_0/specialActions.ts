@@ -5,6 +5,8 @@ import {
 import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
+  computeUnitToPointLoS25D,
+  getBaseRadiiInches,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
@@ -90,15 +92,22 @@ import {
 } from "./factions/blackGrailPassives";
 import {
   findOpposingDisturbingPresenceWarlock,
+  findOpposingLanxCiborumBearer,
+  unitHasActiveAstragaloi,
   unitHasPyriteMirrorPavise,
+  unitHasSpearOfApollyon,
 } from "./factions/courtPassives";
 import {
+  findStowedUnitInCarrier,
+  listSinEaterDevourTargets,
   unitHasAmmunitionSacramentAction,
+  unitHasDevourTheGuiltyAction,
   unitHasDivineJudgementAction,
   unitHasMartyrdomCompanion,
   unitHasMercyCompanionTraining,
   unitHasTemporalFugue,
   unitHasVoiceOfGodAction,
+  unitIsSinEater,
   type MercenariesSpecialActionId,
 } from "./factions/mercenariesPassives";
 import {
@@ -123,6 +132,7 @@ import {
 } from "./scenarios/fromBelow";
 import {
   findEligibleInfanticideWretchedTargets,
+  resolveGoeticFuelPool,
   unitHasActiveBrandOfMoloch,
 } from "./goeticRules";
 import {
@@ -143,6 +153,8 @@ export type UnitSpecialActionKey =
   | "trample"
   | "break_vessel"
   | "infanticide"
+  | "tempt_fate"
+  | "rend_the_world"
   | "command_bereaved"
   | "ruinous_gospel"
   | "mocking_reflection"
@@ -158,6 +170,8 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   trample: "Trample",
   break_vessel: "Break Vessel",
   infanticide: "Infanticide",
+  tempt_fate: "Tempt Fate",
+  rend_the_world: "Rend the World",
   aim: "Aim",
   fortify: "Fortify",
   god_is_with_us: "God is With Us!",
@@ -184,6 +198,8 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   divine_judgement: "Divine Judgement",
   ammunition_sacrament: "Ammunition Sacrament",
   voice_of_god: "Voice of God",
+  devour_the_guilty: "Devour the Guilty",
+  purge: "Purge",
   command_bereaved: "Command Bereaved",
   ruinous_gospel: "Ruinous Gospel",
   mocking_reflection: "Mocking Reflection",
@@ -545,6 +561,81 @@ export function resolveEquipmentActionGrant(
       sourceName: "Brand of Moloch",
       tooltip:
         'Unlocks ★ Infanticide ACTION in ★ Actions (sacrifice 1 friendly Wretched ≤1" -> next Goetic Spell this Activation costs 0 and variable spells cast at MAX).',
+      tone: "action",
+    };
+  }
+  if (id === "eq_astrgaloi" || /\bastr[aá]galoi\b/i.test(name)) {
+    return {
+      pillLabel: "🎲 ★ Tempt Fate",
+      actionId: "tempt_fate",
+      sourceName: "Astrágaloi",
+      tooltip:
+        'Unlocks once/game ★ Tempt Fate ACTION (enemy ≤6": opponent bets <7, =7, or >7 on 2D6; awards +1/+3 Sin or +1 Blessing & Down on wrong bet).',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_spearofapollyon" ||
+    /\bspear\s+of\s+apollyon\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "⚡ ★ Rend the World",
+      actionId: "rend_the_world",
+      sourceName: "Spear of Apollyon",
+      tooltip:
+        'Unlocks ★ Rend the World ACTION (replaces Fight: 12" 1mm LoS line; spend N friendly Sin, roll N D6, pair 1 die per touched model incl. self -> Blood Markers).',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_floweroflytos" ||
+    /\bflower\s+of\s+lytos\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "🌸 Charge Pull",
+      actionId: null,
+      sourceName: "Flower of Lytos",
+      tooltip:
+        "Consumable on Charge: after rolling Charge Bonus, stay put and pull the declared target toward you (up to M + Bonus\"). You still count as charging.",
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_petalsofbloodroses" ||
+    /\bpetals\s+of\s+blood\s+roses\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "🌹 BLAST Shift",
+      actionId: null,
+      sourceName: "Petals of Blood Roses",
+      tooltip:
+        'Reactive interrupt: when a friendly DEMONIC model ≤3" is hit by a Ranged BLAST attack, roll 1D6 and shift the BLAST center exactly that many inches (to a point with LoS to the original target).',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_lanxciborumexquisitorum" ||
+    /\blanx\s+ciborum\b/i.test(name)
+  ) {
+    return {
+      pillLabel: '🍽 8" Pull + Regen 6',
+      actionId: null,
+      sourceName: "Lanx Ciborum Exquisitorum",
+      tooltip:
+        'HELD, REGENERATE 6. Enemy non-BLACK GRAIL/non-DEMONIC models ≤8" suffer Risky rolls; on Activation, all non-BLACK GRAIL/non-DEMONIC models ≤8" make a 3" forced move directly toward bearer.',
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_usurperssawwire" ||
+    /\busurper'?s\s+saw-?wire\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "🪚 Fight: De-Coronate",
+      actionId: null,
+      sourceName: "Usurper's Saw-Wire",
+      tooltip:
+        "Once/game Fight option (replaces Melee Weapons): +2 INJURY DICE vs ELITE or bases >= attacker; +2 SIN on attacker if target taken Out of Action.",
       tone: "action",
     };
   }
@@ -1051,6 +1142,112 @@ export function extractUnitSpecialActions(
       enabled,
       lockReason,
       legalTargets,
+    });
+  }
+
+  // M8B.3b: Lust `Astrágaloi` — `Tempt Fate ACTION` (Court p. 27, once/game, enemy ≤6")
+  if (unitHasActiveAstragaloi(profile, u, catalog)) {
+    const used = isSpecialActionUsed("tempt_fate") || u.flags.includes("astragaloi_spent");
+    const targets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 6.0,
+      requiresLoS: false,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Astrágaloi Tempt Fate ACTION already used this game (once/game).";
+      } else if (targets.length === 0) {
+        enabled = false;
+        lockReason = 'No enemy model within 6.0" for Tempt Fate.';
+      }
+    }
+    out.push({
+      actionId: "tempt_fate",
+      dispatchKind: "unit_special_action",
+      name: "Tempt Fate ACTION",
+      shortLabel: "Tempt Fate",
+      dropdownLabel: '🎲 [ACTION] Tempt Fate (≤6" Enemy, Once/Game) • via Astrágaloi',
+      sourceLabel: "Astrágaloi",
+      summary:
+        'Once/game: target 1 enemy ≤6"; opponent bets <7, =7, or >7 on plain 2D6. Wrong <7/>7: +1 Sin & target Down; Correct <7/>7: +1 Sin; Correct =7: +1 Blessing on target; Wrong =7: +3 Sin & target Down.',
+      targetKind: "enemy",
+      rangeInches: 6.0,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["Once/Game", "Opponent Bets 2D6"],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: targets,
+    });
+  }
+
+  // M8B.3b: Wrath `Spear of Apollyon` — `Rend the World ACTION` (Court p. 38, replaces Fight)
+  if (unitHasSpearOfApollyon(profile, catalog)) {
+    const used = isSpecialActionUsed("rend_the_world");
+    const fightSpent = Boolean(act?.fightUsed);
+    const fuelPool = resolveGoeticFuelPool(state, ruleset, profile.side, unitId);
+    const visibleTargets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "any",
+      includeSelf: true,
+      maxRangeInches: 12.0,
+      requiresLoS: true,
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used || fightSpent) {
+        enabled = false;
+        lockReason = "Rend the World replaces Fight ACTION (already used this Activation).";
+      } else if (fuelPool.totalAvailable < 1) {
+        enabled = false;
+        lockReason = "Requires at least 1 friendly SIN MARKER to spend.";
+      }
+    }
+    out.push({
+      actionId: "rend_the_world",
+      dispatchKind: "unit_special_action",
+      name: "Rend the World ACTION",
+      shortLabel: "Rend the World",
+      dropdownLabel: '⚡ [ACTION] Rend the World (12" 1mm Line, Replaces Fight) • via Spear of Apollyon',
+      sourceLabel: "Spear of Apollyon",
+      summary:
+        'Replaces Fight ACTION: trace a 1mm line up to 12" to a visible point, spend N>=1 friendly SIN MARKERS, roll N D6, and pair 1 die per touched model (incl. >=1 die on self) to place that many BLOOD MARKERS.',
+      targetKind: "any_other",
+      rangeInches: 12.0,
+      requiresLoS: true,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: [
+        "Replaces Fight",
+        `Sin Pool: ${fuelPool.totalAvailable}`,
+        '12" 1mm LoS Line',
+      ],
+      usedThisActivation: used || fightSpent,
+      enabled,
+      lockReason,
+      legalTargets: visibleTargets,
     });
   }
 
@@ -2721,6 +2918,140 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // M8B.3b: Sin Eater `Devour the Guilty ACTION` & `Purge ACTION` (Mercenaries p. 14)
+  if (unitHasDevourTheGuiltyAction(profile, catalog) || unitIsSinEater(profile, catalog)) {
+    const stowed = findStowedUnitInCarrier(state, unitId);
+    const devourUsed = isSpecialActionUsed("devour_the_guilty");
+    const purgeUsed = isSpecialActionUsed("purge");
+
+    // 1. Devour the Guilty ACTION (when stomach is empty)
+    const rawDevourTargets = listSinEaterDevourTargets(
+      state,
+      ruleset,
+      unitId,
+      act?.appliedTriggers ?? []
+    );
+    const devourCandidates: SpecialActionTargetCandidate[] = rawDevourTargets.map((t) => {
+      const tu = state.units[t.unitId];
+      const tp = findUnitProfileInState(state, t.unitId);
+      return {
+        unitId: t.unitId,
+        code: t.code,
+        name: `${t.name}${t.isFriendly ? " (Ally +1D)" : " (Enemy · Risky)"}`,
+        gapInches: t.gapInches,
+        isSelf: false,
+        isDown: Boolean(tu?.flags.includes("down")),
+        blood: tu?.markers.blood ?? 0,
+        infection: tu?.markers.infection ?? 0,
+        blessing: tu?.markers.blessing ?? 0,
+        armourFlat: tp?.stats?.armour ?? 0,
+      };
+    });
+    const firstDevourIsFriendly = rawDevourTargets[0]?.isFriendly ?? false;
+    const devourRc = computeCommonRollContext(
+      firstDevourIsFriendly ? 1 : 0,
+      [
+        '≤1" • ≤40mm Base',
+        firstDevourIsFriendly ? "Friendly (+1D Non-Risky)" : "Enemy (Risky)",
+      ],
+      true
+    );
+    let devourEnabled = true;
+    let devourLock: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        devourEnabled = false;
+        devourLock = actEndedReason;
+      } else if (devourUsed) {
+        devourEnabled = false;
+        devourLock = "Devour the Guilty ACTION already taken this Activation.";
+      } else if (stowed) {
+        devourEnabled = false;
+        devourLock = `Already holding [${stowed.profile.code}] (max 1 devoured model).`;
+      } else if (devourCandidates.length === 0) {
+        devourEnabled = false;
+        devourLock = 'No eligible ≤40mm model within 1.0" (not purged this Activation).';
+      }
+    }
+    out.push({
+      actionId: "devour_the_guilty",
+      dispatchKind: "unit_special_action",
+      name: "Devour the Guilty ACTION",
+      shortLabel: "Devour the Guilty",
+      dropdownLabel: '🦷 [ACTION] Devour the Guilty (≤1" ≤40mm Friend/Foe) • via Sin Eater',
+      sourceLabel: "Sin Eater",
+      summary:
+        'Pick 1 model ≤40mm within 1.0" (Enemy: Risky Roll; Friendly: +1D non-Risky). On 7+, stow it off-board (counts as Down for Initiative/Morale, grants REGENERATE 1, +1 Blood per Sin Eater Activation → instant OoA at 6).',
+      targetKind: "any_other",
+      rangeInches: 1.0,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: !firstDevourIsFriendly,
+      baseDiceMod: devourRc.diceMod,
+      modifierBadges: devourRc.badges,
+      usedThisActivation: devourUsed,
+      enabled: devourEnabled,
+      lockReason: devourLock,
+      legalTargets: devourCandidates,
+    });
+
+    // 2. Purge ACTION (when holding a devoured model)
+    let purgeEnabled = true;
+    let purgeLock: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        purgeEnabled = false;
+        purgeLock = actEndedReason;
+      } else if (purgeUsed) {
+        purgeEnabled = false;
+        purgeLock = "Purge ACTION already taken this Activation.";
+      } else if (!stowed) {
+        purgeEnabled = false;
+        purgeLock = "No devoured model currently inside Sin Eater.";
+      }
+    }
+    out.push({
+      actionId: "purge",
+      dispatchKind: "unit_special_action",
+      name: "Purge ACTION",
+      shortLabel: "Purge",
+      dropdownLabel: stowed
+        ? `🤮 [ACTION] Purge [${stowed.profile.code}] (Deploy Down ≤1" / Ledge Drop)`
+        : '🤮 [ACTION] Purge (Deploy Devoured Model Down ≤1")',
+      sourceLabel: "Sin Eater",
+      summary:
+        'Deploy the devoured model Down within 1.0" of the Sin Eater (may be within 1.0" of enemies and may be dropped off a ledge to trigger a Fall). Cannot re-Devour the same model this Activation.',
+      targetKind: "self",
+      rangeInches: 1.0,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: stowed
+        ? [`Stowed: [${stowed.profile.code}]`, "Deploy Down ≤1\" (Fall OK)"]
+        : ["Empty Stomach"],
+      usedThisActivation: purgeUsed,
+      enabled: purgeEnabled,
+      lockReason: purgeLock,
+      legalTargets: [
+        {
+          unitId,
+          code: profile.code,
+          name: stowed
+            ? `Release [${stowed.profile.code}] (${stowed.uState.markers.blood ?? 0} Blood)`
+            : profile.name,
+          gapInches: 0,
+          isSelf: true,
+          isDown: u.flags.includes("down"),
+          blood: u.markers.blood ?? 0,
+          infection: u.markers.infection ?? 0,
+          blessing: u.markers.blessing ?? 0,
+          armourFlat: 0,
+        },
+      ],
+    });
+  }
+
   // M8B.2: Dirge of the Lost Hegemon `Command Bereaved ACTION` (Black Grail p. 17)
   if (unitHasCommandBereavedAction(state, catalog, profile)) {
     const used = isSpecialActionUsed("command_bereaved");
@@ -3394,6 +3725,10 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "divine_judgement" &&
     option.actionId !== "ammunition_sacrament" &&
     option.actionId !== "voice_of_god" &&
+    option.actionId !== "devour_the_guilty" &&
+    option.actionId !== "purge" &&
+    option.actionId !== "tempt_fate" &&
+    option.actionId !== "rend_the_world" &&
     option.actionId !== "command_bereaved" &&
     option.actionId !== "ruinous_gospel" &&
     option.actionId !== "mocking_reflection" &&
@@ -3450,6 +3785,29 @@ export function previewUnitSpecialActionRoll(input: {
     badges.push("Temporal Fugue -1D");
   }
 
+  // Sin Eater `Devour the Guilty`: Enemy = Risky (0D base); Friendly = Non-Risky (+1D base)
+  let effectiveIsRisky = option.isRisky;
+  if (option.actionId === "devour_the_guilty" && targetP) {
+    const isFriendlyTarget = targetP.side === profile.side;
+    const optionWasFriendly = option.isRisky === false;
+    if (isFriendlyTarget !== optionWasFriendly) {
+      baseDiceMod += isFriendlyTarget ? 1 : -1;
+      effectiveIsRisky = !isFriendlyTarget;
+      badges = badges.filter(
+        (b) => !/Friendly \(\+1D|Enemy \(Risky/i.test(b)
+      );
+      badges.push(
+        isFriendlyTarget ? "Friendly (+1D Non-Risky)" : "Enemy (Risky)"
+      );
+    }
+  }
+  if (findOpposingLanxCiborumBearer(state, ruleset, unitId)) {
+    effectiveIsRisky = true;
+    if (!badges.some((b) => /Irresistible Delights/i.test(b))) {
+      badges.push("Irresistible Delights (Risky)");
+    }
+  }
+
   const bless = Math.max(
     0,
     Math.min(u.markers.blessing ?? 0, Math.round(attackerBlessingSpent))
@@ -3483,7 +3841,7 @@ export function previewUnitSpecialActionRoll(input: {
     rulesetDice: ruleset.dice,
     diceMod: effectiveDiceMod,
     autoSuccess: autoPassByCharm,
-    isRisky: option.isRisky && !suppressRiskyEnd,
+    isRisky: effectiveIsRisky && !suppressRiskyEnd,
   });
 
   let priceOfGreedInjury: SpecialActionRollPreview["priceOfGreedInjury"] = null;
@@ -3556,7 +3914,7 @@ export function previewUnitSpecialActionRoll(input: {
   return {
     effectiveDiceMod,
     requiresRoll: true,
-    isRisky: option.isRisky && !nonRiskyByPlutocracy,
+    isRisky: effectiveIsRisky && !nonRiskyByPlutocracy,
     autoPassByCharm,
     hitProb: actOdds.hitProb,
     critProb: actOdds.critProb,
@@ -3564,4 +3922,232 @@ export function previewUnitSpecialActionRoll(input: {
     modifierBadges: badges,
     priceOfGreedInjury,
   };
+}
+
+export interface RendTheWorldTouchedModel {
+  unitId: string;
+  code: string;
+  name: string;
+  side: "south" | "north";
+  isSelf: boolean;
+  isFriendly: boolean;
+  distAlongLineInches: number;
+}
+
+export interface RendTheWorldLineEvaluation {
+  ok: boolean;
+  reason: string | null;
+  origin: { x: number; y: number; z: number };
+  endPoint: { x: number; y: number; z: number };
+  lengthInches: number;
+  touchedModels: RendTheWorldTouchedModel[];
+}
+
+/**
+ * `Spear of Apollyon` (`Rend the World ACTION`, Wrath p. 38):
+ * Traces a `1mm` (`~0.04"` -> `0.02"` half-width) straight line up to `12.0"` long
+ * from `actorId` to `targetPoint` (which must be in 2.5D Line of Sight of `actorId`)
+ * and collects every live on-board model (`friend or foe`, ALWAYS including the wielder)
+ * whose base footprint intersects the line.
+ */
+export function evaluateRendTheWorldLine(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  actorId: string;
+  targetPoint: { x: number; y: number; z?: number };
+}): RendTheWorldLineEvaluation {
+  const { state, ruleset, actorId, targetPoint } = input;
+  const actorProf = findUnitProfileInState(state, actorId);
+  const actorU = state.units[actorId];
+  const empty = (reason: string): RendTheWorldLineEvaluation => ({
+    ok: false,
+    reason,
+    origin: { x: actorU?.x ?? 0, y: actorU?.y ?? 0, z: actorU?.z ?? 0 },
+    endPoint: {
+      x: roundCoord(targetPoint.x),
+      y: roundCoord(targetPoint.y),
+      z: roundCoord(targetPoint.z ?? actorU?.z ?? 0),
+    },
+    lengthInches: 0,
+    touchedModels: [],
+  });
+
+  if (!actorProf || !actorU || isUnitNonBlocking(actorU, ruleset.statusFlags)) {
+    return empty("Wielder is not live on the battlefield.");
+  }
+
+  const endPt = {
+    x: roundCoord(targetPoint.x),
+    y: roundCoord(targetPoint.y),
+    z: roundCoord(targetPoint.z ?? actorU.z),
+  };
+  if (
+    endPt.x < 0 ||
+    endPt.x > state.board.width ||
+    endPt.y < 0 ||
+    endPt.y > state.board.height
+  ) {
+    return empty("Target point lies outside the battlefield.");
+  }
+
+  const actorRad = Math.max(
+    getBaseRadiiInches(actorProf.base).rx,
+    getBaseRadiiInches(actorProf.base).ry
+  );
+  const dx = endPt.x - actorU.x;
+  const dy = endPt.y - actorU.y;
+  const dz = endPt.z - actorU.z;
+  const centerDist2D = Math.hypot(dx, dy);
+  const edgeDist2D = Math.max(0, centerDist2D - actorRad);
+  const dist3D = Math.hypot(edgeDist2D, dz);
+  if (dist3D > 12.0 + 0.05) {
+    return empty(`Target point is ${dist3D.toFixed(2)}" away (max 12.0").`);
+  }
+
+  const losTerrain = computeUnitToPointLoS25D({
+    observerProfile: actorProf,
+    observerState: actorU,
+    targetPoint: { x: endPt.x, y: endPt.y, z: endPt.z },
+    terrain: state.terrain,
+    statusFlags: ruleset.statusFlags,
+    infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+  });
+  if (losTerrain.status === "BLOCKED") {
+    return empty("Target point is not in 2.5D Line of Sight of the wielder.");
+  }
+
+  // 1mm wide line -> 0.5mm (~0.02") half-width
+  const HALF_LINE_WIDTH_INCHES = 0.02;
+  const segLen2 = dx * dx + dy * dy;
+
+  const touched: RendTheWorldTouchedModel[] = [];
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      if (p.id === actorId) {
+        touched.push({
+          unitId: p.id,
+          code: p.code,
+          name: p.name,
+          side: p.side,
+          isSelf: true,
+          isFriendly: true,
+          distAlongLineInches: 0,
+        });
+        continue;
+      }
+      const t =
+        segLen2 > 1e-8
+          ? Math.max(
+              0,
+              Math.min(1, ((u.x - actorU.x) * dx + (u.y - actorU.y) * dy) / segLen2)
+            )
+          : 0;
+      const closestX = actorU.x + dx * t;
+      const closestY = actorU.y + dy * t;
+      const distToCenter = Math.hypot(u.x - closestX, u.y - closestY);
+      const uRad = Math.max(
+        getBaseRadiiInches(p.base).rx,
+        getBaseRadiiInches(p.base).ry
+      );
+      if (distToCenter <= uRad + HALF_LINE_WIDTH_INCHES + 1e-4) {
+        touched.push({
+          unitId: p.id,
+          code: p.code,
+          name: p.name,
+          side: p.side,
+          isSelf: false,
+          isFriendly: p.side === actorProf.side,
+          distAlongLineInches: roundCoord(t * centerDist2D),
+        });
+      }
+    }
+  }
+
+  touched.sort(
+    (a, b) =>
+      Number(b.isSelf) - Number(a.isSelf) ||
+      a.distAlongLineInches - b.distAlongLineInches ||
+      a.unitId.localeCompare(b.unitId)
+  );
+
+  return {
+    ok: true,
+    reason: null,
+    origin: { x: actorU.x, y: actorU.y, z: actorU.z },
+    endPoint: endPt,
+    lengthInches: roundCoord(centerDist2D),
+    touchedModels: touched,
+  };
+}
+
+/**
+ * Computes the optimal default `Rend the World` die pairing:
+ * - Strictly assigns the LOWEST rolled die to the attacking wielder (`>= 1` die mandatory on self).
+ * - Assigns the HIGHEST remaining dice to enemy models touched by the line.
+ * - Assigns any leftover lowest dice to other friendly models only if more dice remain than enemies.
+ */
+export function buildOptimalRendTheWorldPairings(
+  actorId: string,
+  touchedModels: readonly RendTheWorldTouchedModel[],
+  rolledDice: readonly number[]
+): Array<{ unitId: string; dieIndex: number; dieValue: number }> {
+  const pairCount = Math.min(rolledDice.length, touchedModels.length);
+  if (pairCount <= 0) return [];
+
+  const indexedDice = rolledDice
+    .map((val, idx) => ({ dieIndex: idx, dieValue: val }))
+    .sort((a, b) => a.dieValue - b.dieValue || a.dieIndex - b.dieIndex);
+
+  const selfModel = touchedModels.find((m) => m.unitId === actorId);
+  const enemies = touchedModels.filter((m) => !m.isFriendly);
+  const allies = touchedModels.filter((m) => m.isFriendly && m.unitId !== actorId);
+
+  const out: Array<{ unitId: string; dieIndex: number; dieValue: number }> = [];
+  const usedDice = new Set<number>();
+
+  // 1. Mandatory >= 1 die on the attacking wielder (lowest die!)
+  if (selfModel) {
+    const low = indexedDice[0]!;
+    out.push({
+      unitId: selfModel.unitId,
+      dieIndex: low.dieIndex,
+      dieValue: low.dieValue,
+    });
+    usedDice.add(low.dieIndex);
+  }
+
+  // 2. Highest remaining dice -> enemy models
+  const remainingHighFirst = [...indexedDice]
+    .filter((d) => !usedDice.has(d.dieIndex))
+    .sort((a, b) => b.dieValue - a.dieValue || a.dieIndex - b.dieIndex);
+
+  let enemyIdx = 0;
+  for (const d of remainingHighFirst) {
+    if (out.length >= pairCount || enemyIdx >= enemies.length) break;
+    out.push({
+      unitId: enemies[enemyIdx]!.unitId,
+      dieIndex: d.dieIndex,
+      dieValue: d.dieValue,
+    });
+    usedDice.add(d.dieIndex);
+    enemyIdx += 1;
+  }
+
+  // 3. Any remaining lowest dice -> friendly allies touched by the line
+  const remainingLowFirst = indexedDice.filter((d) => !usedDice.has(d.dieIndex));
+  let allyIdx = 0;
+  for (const d of remainingLowFirst) {
+    if (out.length >= pairCount || allyIdx >= allies.length) break;
+    out.push({
+      unitId: allies[allyIdx]!.unitId,
+      dieIndex: d.dieIndex,
+      dieValue: d.dieValue,
+    });
+    usedDice.add(d.dieIndex);
+    allyIdx += 1;
+  }
+
+  return out;
 }

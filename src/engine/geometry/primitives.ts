@@ -486,10 +486,17 @@ export function getEffectiveSilhouetteHeight(
 }
 
 /**
- * Checks whether a unit is marked non-blocking / inactive (e.g. Out of Action)
+ * Returns true when a unit is currently stowed off-board inside another carrier unit.
+ */
+export function isUnitStowed(state: UnitState | undefined): boolean {
+  return Boolean(state?.stowedInUnitId && state.stowedInUnitId.trim().length > 0);
+}
+
+/**
+ * Checks whether a unit is explicitly marked Out of Action (excluding off-board stowed units)
  * via ruleset statusFlags (`def.nonBlocking`) or fallback `"ooa"` flag.
  */
-export function isUnitNonBlocking(
+export function isUnitOutOfAction(
   state: UnitState,
   statusFlags: readonly StatusFlagDef[]
 ): boolean {
@@ -499,6 +506,20 @@ export function isUnitNonBlocking(
     }
   }
   return state.flags.includes("ooa");
+}
+
+/**
+ * Checks whether a unit is non-blocking / off-board (Out of Action OR stowed inside a carrier)
+ * for spatial collision, LoS occlusion, targeting, rendering, and activation eligibility.
+ */
+export function isUnitNonBlocking(
+  state: UnitState,
+  statusFlags: readonly StatusFlagDef[]
+): boolean {
+  if (isUnitStowed(state)) {
+    return true;
+  }
+  return isUnitOutOfAction(state, statusFlags);
 }
 
 export interface UnitFootprint3D {

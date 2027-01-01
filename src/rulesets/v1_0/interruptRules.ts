@@ -1,11 +1,15 @@
 import {
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
+  computeUnitToPointLoS25D,
   evaluateMovePath3D,
+  getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
+  getTerrainFloorAtPoint,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  pointInPolygon,
   roundCoord,
   type UnitFootprint3D,
 } from "../../engine/geometry";
@@ -81,7 +85,13 @@ export type InterruptRuleTag =
   | "serpent_moon"
   | "oracle_beast_cloak"
   | "too_proud_to_fall"
-  | "fools_reward_pockets";
+  | "fools_reward_pockets"
+  | "flower_of_lytos"
+  | "petals_of_blood_roses"
+  | "astragaloi_bet"
+  | "naamahrite_scourge"
+  | "rend_the_world_pair"
+  | "herodic_press_down";
 
 export type HitSwapRuleKind =
   | "bodyguard"
@@ -2375,4 +2385,637 @@ export function getInterruptPoolSummaryForUI(
   side: Side
 ) {
   return resolveGoeticFuelPool(state, ruleset, side, casterId);
+}
+
+/* ============================================================================
+ * M8B.3b: Court Active Battlekit Interrupt Builders & Geometry Helpers
+ * (`Flower of Lytos`, `Petals of Blood Roses`, `Astrágaloi`,
+ *  `Naamahrite Scourge`, `Spear of Apollyon`, `Herodic Hammer` Press Down)
+ * ========================================================================== */
+
+export function buildFlowerOfLytosInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  chargerProfile: UnitProfile;
+  targetProfile: UnitProfile;
+  rolledChargeBonus: number;
+  targetPullMaxInches: number;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    chargerProfile,
+    targetProfile,
+    rolledChargeBonus,
+    targetPullMaxInches,
+  } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: chargerProfile.side,
+    sourceUnitId: chargerProfile.id,
+    actorUnitId: chargerProfile.id,
+    dedupKey,
+    title: `Flower of Lytos — [${chargerProfile.code}] ${chargerProfile.name}`,
+    summary: `Rolled Charge Bonus +${rolledChargeBonus}". Consume Flower of Lytos to stay put and pull [${targetProfile.code}] up to ${targetPullMaxInches.toFixed(1)}" toward [${chargerProfile.code}] (still counts as charging)?`,
+    options: [
+      {
+        id: "use_flower_of_lytos",
+        label: `🌸 Use Flower of Lytos (Pull [${targetProfile.code}] ≤${targetPullMaxInches.toFixed(1)}")`,
+        detail: `Consumes Flower of Lytos; [${targetProfile.code}] makes a forced charge move toward [${chargerProfile.code}].`,
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "normal_charge",
+        label: "Normal Charge Move",
+        detail: "Keep Flower of Lytos for later and move normally.",
+        tone: "secondary",
+      },
+    ],
+    payload: {
+      rule: "flower_of_lytos" satisfies InterruptRuleTag,
+      chargerId: chargerProfile.id,
+      targetId: targetProfile.id,
+      rolledChargeBonus,
+      targetPullMaxInches,
+    },
+  };
+}
+
+export interface PetalsShiftCandidateEval {
+  ok: boolean;
+  point: { x: number; y: number; z: number };
+  distInches: number;
+  reason: string | null;
+}
+
+/**
+ * Validates a `Petals of Blood Roses` shifted BLAST center point:
+ * - Must be on the board and at exact `shiftDistInches` (±0.15") from `currentBlastCenter`.
+ * - Must have 2.5D Line of Sight to the original target of the attack (`originalTargetUnitId` or `originalTargetPoint`).
+ */
+export function evaluatePetalsBlastShiftPoint(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  currentBlastCenter: { x: number; y: number; z: number };
+  shiftDistInches: number;
+  candidate: { x: number; y: number; z?: number };
+  originalTargetUnitId?: string | null;
+  originalTargetPoint?: { x: number; y: number; z: number } | null;
+}): PetalsShiftCandidateEval {
+  const {
+    state,
+    ruleset,
+    currentBlastCenter,
+    shiftDistInches,
+    candidate,
+    originalTargetUnitId,
+    originalTargetPoint,
+  } = input;
+  const x = roundCoord(candidate.x);
+  const y = roundCoord(candidate.y);
+  const z =
+    typeof candidate.z === "number" && Number.isFinite(candidate.z)
+      ? roundCoord(candidate.z)
+      : roundCoord(
+          getTerrainFloorAtPoint(
+            { x, y },
+            state.terrain,
+            ruleset.movement.impassableTag || "impassable"
+          )
+        );
+  const pt = { x, y, z };
+  const dist2D = Math.hypot(x - currentBlastCenter.x, y - currentBlastCenter.y);
+  if (x < 0 || x > state.board.width || y < 0 || y > state.board.height) {
+    return {
+      ok: false,
+      point: pt,
+      distInches: roundCoord(dist2D),
+      reason: "Shifted BLAST point lies off the battlefield.",
+    };
+  }
+  if (Math.abs(dist2D - shiftDistInches) > 0.15) {
+    return {
+      ok: false,
+      point: pt,
+      distInches: roundCoord(dist2D),
+      reason: `Must be exactly ${shiftDistInches}" from current BLAST center (got ${dist2D.toFixed(2)}").`,
+    };
+  }
+
+  // Reject points buried inside solid impassable terrain (cannot place BLAST center inside a solid wall)
+  const impTag = ruleset.movement.impassableTag || "impassable";
+  for (const piece of state.terrain) {
+    if (
+      piece.tags.includes(impTag) &&
+      piece.points.length >= 3 &&
+      z < piece.blockingZ - 1e-4 &&
+      pointInPolygon({ x, y }, piece.points)
+    ) {
+      return {
+        ok: false,
+        point: pt,
+        distInches: roundCoord(dist2D),
+        reason: "Cannot place shifted BLAST center inside impassable terrain.",
+      };
+    }
+  }
+
+  // Verify 2.5D LoS between chosen point and the original target of the attack
+  const origProf = originalTargetUnitId
+    ? findProfileById(state, originalTargetUnitId)
+    : undefined;
+  const origState = originalTargetUnitId
+    ? state.units[originalTargetUnitId]
+    : undefined;
+  const excludeIds: string[] = originalTargetUnitId ? [originalTargetUnitId] : [];
+  // Exclude any model whose base contains the shifted BLAST point (Pride p. 19 explicitly allows targeting a model's base)
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      if (excludeIds.includes(p.id)) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      const rad = Math.max(
+        getBaseRadiiInches(p.base).rx,
+        getBaseRadiiInches(p.base).ry
+      );
+      if (Math.hypot(x - u.x, y - u.y) <= rad + 0.05) {
+        excludeIds.push(p.id);
+      }
+    }
+  }
+  const unitOccluders = collectMatchStateUnitLoSOccluders(
+    state,
+    ruleset.statusFlags,
+    excludeIds
+  );
+
+  if (origProf && origState && !isUnitNonBlocking(origState, ruleset.statusFlags)) {
+    const los = computeUnitToPointLoS25D({
+      observerProfile: origProf,
+      observerState: origState,
+      targetPoint: { x, y, z },
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+      unitOccluders,
+    });
+    if (los.status === "BLOCKED") {
+      return {
+        ok: false,
+        point: pt,
+        distInches: roundCoord(dist2D),
+        reason: `No 2.5D Line of Sight between shifted point and original target [${origProf.code}].`,
+      };
+    }
+    return { ok: true, point: pt, distInches: roundCoord(dist2D), reason: null };
+  }
+
+  // Ground-point original target fallback: probe LoS from originalTargetPoint to candidate point
+  const refPt = originalTargetPoint ?? currentBlastCenter;
+  const probeProfile: UnitProfile = {
+    id: "__petals_probe__",
+    code: "PRB",
+    name: "Probe",
+    unitType: "Probe",
+    side: "south",
+    base: { kind: "round", mm: 25 },
+    silhouetteHeight: 0.5,
+    move: 0,
+    fly: false,
+    keywords: [],
+    auras: [],
+  };
+  const probeState: UnitState = {
+    x: refPt.x,
+    y: refPt.y,
+    z: refPt.z,
+    rot: 0,
+    markers: {},
+    flags: [],
+  };
+  const los = computeUnitToPointLoS25D({
+    observerProfile: probeProfile,
+    observerState: probeState,
+    targetPoint: { x, y, z },
+    terrain: state.terrain,
+    statusFlags: ruleset.statusFlags,
+    infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+    unitOccluders,
+  });
+  if (los.status === "BLOCKED") {
+    return {
+      ok: false,
+      point: pt,
+      distInches: roundCoord(dist2D),
+      reason: "No 2.5D Line of Sight between shifted point and original target point.",
+    };
+  }
+  return { ok: true, point: pt, distInches: roundCoord(dist2D), reason: null };
+}
+
+/**
+ * Samples 36 bearings on the exact `shiftDistInches` ring around `currentBlastCenter`
+ * and picks the legal point with LoS to the original target that minimizes friendly hits
+ * and maximizes enemy hits (`null` if zero legal points exist -> attack misses!).
+ */
+export function findBestPetalsBlastShiftPoint(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  defenderSide: Side;
+  currentBlastCenter: { x: number; y: number; z: number };
+  shiftDistInches: number;
+  blastRadiusInches: number;
+  originalTargetUnitId?: string | null;
+  originalTargetPoint?: { x: number; y: number; z: number } | null;
+}): {
+  bestPoint: { x: number; y: number; z: number } | null;
+  legalPoints: Array<{ x: number; y: number; z: number }>;
+} {
+  const {
+    state,
+    ruleset,
+    defenderSide,
+    currentBlastCenter,
+    shiftDistInches,
+    blastRadiusInches,
+    originalTargetUnitId,
+    originalTargetPoint,
+  } = input;
+
+  const legalPoints: Array<{ x: number; y: number; z: number }> = [];
+  let bestPoint: { x: number; y: number; z: number } | null = null;
+  let bestScore = -Infinity;
+
+  const steps = 36;
+  for (let i = 0; i < steps; i++) {
+    const ang = (i / steps) * Math.PI * 2;
+    const cx = roundCoord(currentBlastCenter.x + Math.cos(ang) * shiftDistInches);
+    const cy = roundCoord(currentBlastCenter.y + Math.sin(ang) * shiftDistInches);
+    const ev = evaluatePetalsBlastShiftPoint({
+      state,
+      ruleset,
+      currentBlastCenter,
+      shiftDistInches,
+      candidate: { x: cx, y: cy },
+      originalTargetUnitId,
+      originalTargetPoint,
+    });
+    if (!ev.ok) continue;
+    legalPoints.push(ev.point);
+
+    // Score: heavily avoid hitting own models (especially DEMONIC/ELITE), reward splashing enemy models
+    let score = 0;
+    for (const s of ["south", "north"] as const) {
+      for (const p of state.rosters[s].profiles) {
+        const u = state.units[p.id];
+        if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+        const rad =
+          p.base.kind === "round"
+            ? (p.base.mm * 0.5) / 25.4
+            : Math.max(p.base.widthMm, p.base.lengthMm) * 0.5 / 25.4;
+        const gap = Math.max(
+          0,
+          Math.hypot(u.x - ev.point.x, u.y - ev.point.y) - rad
+        );
+        const gap3D = Math.hypot(gap, u.z - ev.point.z);
+        if (gap3D <= blastRadiusInches + 1e-4) {
+          if (p.side === defenderSide) {
+            score -= 100;
+          } else {
+            score += 40;
+          }
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestPoint = ev.point;
+    }
+  }
+
+  return { bestPoint, legalPoints };
+}
+
+export function buildPetalsOfBloodRosesDecideFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  defenderSide: Side;
+  bearerProfile: UnitProfile;
+  attackerProfile: UnitProfile;
+  weaponLabel: string;
+  blastRadiusInches: number;
+  protectedDemonicCodes: readonly string[];
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    defenderSide,
+    bearerProfile,
+    attackerProfile,
+    weaponLabel,
+    blastRadiusInches,
+    protectedDemonicCodes,
+    payload,
+  } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: defenderSide,
+    sourceUnitId: bearerProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Petals of Blood Roses — [${bearerProfile.code}] ${bearerProfile.name}`,
+    summary: `[${attackerProfile.code}]'s ${weaponLabel} (BLAST ${blastRadiusInches}") hits DEMONIC ally ${protectedDemonicCodes.join(", ")} within 3" of [${bearerProfile.code}]. Roll 1D6" to shift the BLAST center?`,
+    options: [
+      {
+        id: "use_petals",
+        label: '🌹 Shift BLAST 1D6" (Petals of Blood Roses)',
+        detail: 'Roll 1D6" and move the BLAST center exactly that distance (with LoS to original target; misses if impossible).',
+        tone: "primary",
+        highlightUnitId: bearerProfile.id,
+      },
+      {
+        id: "decline_petals",
+        label: "Decline",
+        detail: "Leave BLAST center where it landed.",
+        tone: "secondary",
+      },
+    ],
+    payload: {
+      ...payload,
+      rule: "petals_of_blood_roses" satisfies InterruptRuleTag,
+      phase: "decide",
+      bearerId: bearerProfile.id,
+      defenderSide,
+      blastRadiusInches,
+    },
+  };
+}
+
+export function buildPetalsOfBloodRosesPlaceFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  defenderSide: Side;
+  bearerProfile: UnitProfile;
+  attackerProfile: UnitProfile;
+  rolledShiftInches: number;
+  blastRadiusInches: number;
+  bestPoint: { x: number; y: number; z: number };
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    defenderSide,
+    bearerProfile,
+    attackerProfile,
+    rolledShiftInches,
+    blastRadiusInches,
+    bestPoint,
+    payload,
+  } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: defenderSide,
+    sourceUnitId: bearerProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Petals of Blood Roses — Shift BLAST ${rolledShiftInches}"`,
+    summary: `Rolled 1D6 = ${rolledShiftInches}". Click a point on the ${rolledShiftInches}" ring (with LoS to original target) or confirm optimal safe shift (${bestPoint.x.toFixed(1)}, ${bestPoint.y.toFixed(1)}).`,
+    options: [
+      {
+        id: "confirm_shift",
+        label: `🌹 Shift BLAST ${rolledShiftInches}" → (${bestPoint.x.toFixed(1)}, ${bestPoint.y.toFixed(1)})`,
+        detail: `Moves BLAST ${blastRadiusInches}" center exactly ${rolledShiftInches}" and recomputes all hits.`,
+        tone: "primary",
+        highlightUnitId: bearerProfile.id,
+      },
+    ],
+    payload: {
+      ...payload,
+      rule: "petals_of_blood_roses" satisfies InterruptRuleTag,
+      phase: "place",
+      bearerId: bearerProfile.id,
+      defenderSide,
+      rolledShiftInches,
+      blastRadiusInches,
+      defaultShiftPoint: bestPoint,
+    },
+  };
+}
+
+export function buildAstragaloiBetInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  actorProfile: UnitProfile;
+  targetProfile: UnitProfile;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, actorProfile, targetProfile } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: targetProfile.side,
+    sourceUnitId: actorProfile.id,
+    actorUnitId: actorProfile.id,
+    dedupKey,
+    title: `Astrágaloi (Tempt Fate) — Bet for [${targetProfile.code}]`,
+    summary: `[${actorProfile.code}] targets [${targetProfile.code}] with Tempt Fate! Place your mandatory 2D6 bet:`,
+    options: [
+      {
+        id: "bet_under_7",
+        label: "🎲 Less than 7 (2–6)",
+        detail: "Correct: +1 Sin on caster. Wrong: +1 Sin & target Down.",
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "bet_exact_7",
+        label: "🎲 Exactly 7",
+        detail: "Correct: +1 Blessing on target (0 Sin). Wrong: +3 Sin & target Down.",
+        tone: "danger",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "bet_over_7",
+        label: "🎲 More than 7 (8–12)",
+        detail: "Correct: +1 Sin on caster. Wrong: +1 Sin & target Down.",
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+    ],
+    payload: {
+      rule: "astragaloi_bet" satisfies InterruptRuleTag,
+      actorId: actorProfile.id,
+      targetId: targetProfile.id,
+    },
+  };
+}
+
+export function buildNaamahriteScourgeInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  attackerProfile: UnitProfile;
+  targetProfile: UnitProfile;
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, attackerProfile, targetProfile, payload } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: targetProfile.side,
+    sourceUnitId: targetProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Naamahrite Scourge — As the Tyrant Made Us [${targetProfile.code}]`,
+    summary: `[${attackerProfile.code}] hit [${targetProfile.code}] with Naamahrite Scourge! Choose:`,
+    options: [
+      {
+        id: "ignore_armour",
+        label: "⚔ Add IGNORE ARMOUR (Minor Hit → No Effect)",
+        detail: "This Injury Roll gains IGNORE ARMOUR, and Minor Hit counts as No Effect.",
+        tone: "danger",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "grant_sin",
+        label: `😈 Grant +1 SIN to [${attackerProfile.code}]`,
+        detail: `Keep normal Armour & Minor Hit, and place +1 SIN MARKER on [${attackerProfile.code}].`,
+        tone: "primary",
+        highlightUnitId: attackerProfile.id,
+      },
+    ],
+    payload: {
+      ...payload,
+      rule: "naamahrite_scourge" satisfies InterruptRuleTag,
+      attackerId: attackerProfile.id,
+      targetId: targetProfile.id,
+    },
+  };
+}
+
+export function buildHerodicPressDownInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  attackerProfile: UnitProfile;
+  targetProfile: UnitProfile;
+  actionKey: string;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, attackerProfile, targetProfile, actionKey } = input;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: attackerProfile.side,
+    sourceUnitId: attackerProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Herodic Hammer (Press Down) — [${attackerProfile.code}]`,
+    summary: `[${targetProfile.code}] (non-ELITE ≤32mm) survived Herodic Hammer! Immediately make a 2nd Melee Attack against [${targetProfile.code}]?`,
+    options: [
+      {
+        id: "press_down_attack",
+        label: `🔨 Press Down — Bonus Melee Attack vs [${targetProfile.code}]`,
+        detail: "Immediate 2nd Herodic Hammer attack against the same target (does not generate a 3rd).",
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "decline_press_down",
+        label: "Decline",
+        detail: "Do not make the bonus attack.",
+        tone: "secondary",
+      },
+    ],
+    payload: {
+      rule: "herodic_press_down" satisfies InterruptRuleTag,
+      attackerId: attackerProfile.id,
+      targetId: targetProfile.id,
+      actionKey,
+    },
+  };
+}
+
+export function buildRendTheWorldPairInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  actorProfile: UnitProfile;
+  rolledDice: readonly number[];
+  touchedModels: ReadonlyArray<{
+    unitId: string;
+    code: string;
+    name: string;
+    isSelf: boolean;
+    isFriendly: boolean;
+  }>;
+  optimalPairings: ReadonlyArray<{ unitId: string; dieIndex: number; dieValue: number }>;
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    actorProfile,
+    rolledDice,
+    touchedModels,
+    optimalPairings,
+    payload,
+  } = input;
+  const codeById = new Map(touchedModels.map((m) => [m.unitId, m.code]));
+  const optimalSummary = optimalPairings
+    .map((p) => `[${codeById.get(p.unitId) ?? p.unitId}] +${p.dieValue}🩸`)
+    .join(" · ");
+
+  const options: EngineInterruptOption[] = [
+    {
+      id: "pair_optimal",
+      label: `⚡ Apply Optimal Pairing (${optimalSummary})`,
+      detail: "Assigns lowest rolled D6 to wielder and highest rolled D6s to enemy models.",
+      tone: "primary",
+      highlightUnitId: actorProfile.id,
+    },
+  ];
+
+  // If 2+ pairings with distinct dice values, offer reversed pairing option for full player agency
+  if (optimalPairings.length >= 2) {
+    const revDice = [...optimalPairings.map((p) => ({ dieIndex: p.dieIndex, dieValue: p.dieValue }))].reverse();
+    const altPairings = optimalPairings.map((p, idx) => ({
+      unitId: p.unitId,
+      dieIndex: revDice[idx]!.dieIndex,
+      dieValue: revDice[idx]!.dieValue,
+    }));
+    const altSummary = altPairings
+      .map((p) => `[${codeById.get(p.unitId) ?? p.unitId}] +${p.dieValue}🩸`)
+      .join(" · ");
+    if (altSummary !== optimalSummary) {
+      options.push({
+        id: "pair_alt",
+        label: `Alternate Pairing (${altSummary})`,
+        detail: "Assign swapped dice across the touched models (keeping >=1 die on wielder).",
+        tone: "secondary",
+        highlightUnitId: actorProfile.id,
+      });
+    }
+  }
+
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: actorProfile.side,
+    sourceUnitId: actorProfile.id,
+    actorUnitId: actorProfile.id,
+    dedupKey,
+    title: `Spear of Apollyon (Rend the World) — Assign ${rolledDice.length}D6`,
+    summary: `Rolled [${rolledDice.join(", ")}] across ${touchedModels.length} touched model(s). Assign 1 die per model (at least 1 die must pair with [${actorProfile.code}]):`,
+    options,
+    payload: {
+      ...payload,
+      rule: "rend_the_world_pair" satisfies InterruptRuleTag,
+      actorId: actorProfile.id,
+      rolledDice: [...rolledDice],
+      touchedModels: touchedModels.map((m) => ({ ...m })),
+      optimalPairings: optimalPairings.map((p) => ({ ...p })),
+    },
+  };
 }

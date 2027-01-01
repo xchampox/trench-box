@@ -1916,11 +1916,19 @@ describe("M8B.3a — Unified Goetic Grimoire, Brand of Moloch, Slot Unlocks & Go
         `${scripted} must be promoted in M8B.3a`
       );
     }
-    for (const parked of ["up_undocreation", "ab_devourtheguiltyaction", "ab_purgeaction", "ab_hungerforsin"]) {
+    for (const parked of ["up_undocreation"]) {
       assert.equal(
         FULLY_SCRIPTED_IN_MATCH_IDS.has(parked),
         false,
         `${parked} must stay honestly badged ⚠ v0.1`
+      );
+    }
+    // Sin Eater promoted in M8B.3b
+    for (const promoted of ["ab_devourtheguiltyaction", "ab_purgeaction", "ab_hungerforsin"]) {
+      assert.equal(
+        FULLY_SCRIPTED_IN_MATCH_IDS.has(promoted),
+        true,
+        `${promoted} promoted in M8B.3b`
       );
     }
     const parkedNotices = classifyUnitUnscriptedNotices({
@@ -1933,7 +1941,7 @@ describe("M8B.3a — Unified Goetic Grimoire, Brand of Moloch, Slot Unlocks & Go
         keywords: [],
       },
     });
-    assert.equal(parkedNotices.length, 2);
+    assert.equal(parkedNotices.length, 1);
 
     // 8B. Sparring Bot chooses Serpent Moon / Oracle / Too Proud / declines Fool's Reward when injured
     const botDef = makeProfile({

@@ -1,10 +1,26 @@
 import { isBaseEligibleForMaxDiameterMm, resolveTargetInjury } from "../../../engine/combat";
 import {
+  areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
+  doesImpassableOrBarrierBlockAtZ,
+  doesPieceSolidMassOverlapUnitZ,
+  getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
+  getStackedWalkableFloorsAtPoint,
+  isNonStandableBarrierPiece,
+  isUnitNonBlocking,
+  isUnitOutOfAction,
+  measureBaseEdgeGap2D,
+  measureBaseEdgeGap3D,
+  pointInPolygon,
   roundCoord,
   type UnitFootprint3D,
 } from "../../../engine/geometry";
-import { resolveSafeStraightLineDisplacement } from "../../../engine/matchLoop";
+import {
+  isFootprintCleanAgainstSunkenTrenches,
+  resolveSafeStraightLineDisplacement,
+} from "../../../engine/matchLoop";
 import type {
   CombatLogTargetSummary,
   MatchState,
@@ -844,6 +860,532 @@ export function resolveOthismosPush(input: {
     fallRollLogEntries,
     fallMarkerDeltas,
     fallAddFlags,
+    notes,
+  };
+}
+
+/* ============================================================================
+ * M8B.3b: Sin Eater Devoured Release & Forced Ejection Solver (Mercenaries p. 14)
+ * ----------------------------------------------------------------------------
+ * Shared across `Purge ACTION` (staged placement within 1.0", explicitly allowing
+ * ledge-drop Falls) and Forced Ejection when the Sin Eater suffers an `Out of Action`
+ * result on the Injury Table (EVEN IF reduced to `Down` by `TOUGH`) or goes `OoA`.
+ * ========================================================================== */
+
+export interface SinEaterReleaseCandidateEval {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  dropInches: number;
+  gapToCarrierInches: number;
+  reason: string | null;
+}
+
+function findProfileForEjection(
+  state: MatchState,
+  unitId: string
+): UnitProfile | undefined {
+  return (
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId)
+  );
+}
+
+/**
+ * Validates a specific candidate point `(x, y)` for releasing `victimId` within `1.0"`
+ * base-edge of `carrierId` (Mercenaries p. 14):
+ * - Allowed within `1.0"` of enemy models.
+ * - Cannot overlap `carrierId` (removed *after* deploying victim if OoA) or any live model at matching Z.
+ * - When `allowLedgeFall === true` (`Purge ACTION`), dropping to a lower standable floor below
+ *   `carrierState.z` is explicitly legal and reports `dropInches = max(0, carrierState.z - z)`.
+ */
+export function evaluateSinEaterReleasePoint(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  carrierId: string;
+  victimId: string;
+  candidate: { x: number; y: number; z?: number };
+  allowLedgeFall?: boolean;
+}): SinEaterReleaseCandidateEval {
+  const { state, ruleset, carrierId, victimId, candidate, allowLedgeFall = true } = input;
+  const carrierProf = findProfileForEjection(state, carrierId);
+  const carrierU = state.units[carrierId];
+  const victimProf = findProfileForEjection(state, victimId);
+  const victimU = state.units[victimId];
+  if (!carrierProf || !carrierU || !victimProf || !victimU) {
+    return {
+      ok: false,
+      x: roundCoord(candidate.x),
+      y: roundCoord(candidate.y),
+      z: 0,
+      dropInches: 0,
+      gapToCarrierInches: 999,
+      reason: "Carrier or devoured unit not found.",
+    };
+  }
+
+  const x = roundCoord(candidate.x);
+  const y = roundCoord(candidate.y);
+  const rot = victimU.rot;
+  const fp = { center: { x, y }, rot, base: victimProf.base };
+  const supX = baseSupportRadiusInWorldDir(rot, victimProf.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, victimProf.base, { x: 0, y: 1 });
+  if (
+    x < supX - 1e-3 ||
+    x > state.board.width - supX + 1e-3 ||
+    y < supY - 1e-3 ||
+    y > state.board.height - supY + 1e-3
+  ) {
+    return {
+      ok: false,
+      x,
+      y,
+      z: roundCoord(carrierU.z),
+      dropInches: 0,
+      gapToCarrierInches: 999,
+      reason: "Placement lies outside the battlefield edge.",
+    };
+  }
+
+  const carrierFp = {
+    center: { x: carrierU.x, y: carrierU.y },
+    rot: carrierU.rot,
+    base: carrierProf.base,
+  };
+  const g2 = measureBaseEdgeGap2D(fp, carrierFp).gap2D;
+  if (g2 > 1.0 + 0.02) {
+    return {
+      ok: false,
+      x,
+      y,
+      z: roundCoord(carrierU.z),
+      dropInches: 0,
+      gapToCarrierInches: roundCoord(g2),
+      reason: `Must deploy within 1.0" of [${carrierProf.code}] (gap ${g2.toFixed(2)}").`,
+    };
+  }
+
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const effHeight = Math.max(0.5, victimProf.silhouetteHeight * 0.5);
+
+  const floors = getStackedWalkableFloorsAtPoint(
+    { x, y },
+    effHeight,
+    state.terrain,
+    ruleset.movement
+  );
+  // Candidate Z preference: match carrier Z (within 1.0") or fall down to highest standable floor <= carrierU.z
+  const sortedFloors = [...floors].sort((a, b) => {
+    const aSame = Math.abs(a - carrierU.z) <= 1.0 + 1e-3 ? 0 : 1;
+    const bSame = Math.abs(b - carrierU.z) <= 1.0 + 1e-3 ? 0 : 1;
+    if (aSame !== bSame) return aSame - bSame;
+    if (a <= carrierU.z + 1.0 + 1e-3 && b <= carrierU.z + 1.0 + 1e-3) {
+      return b - a;
+    }
+    return Math.abs(a - carrierU.z) - Math.abs(b - carrierU.z);
+  });
+
+  if (typeof candidate.z === "number" && Number.isFinite(candidate.z)) {
+    const prefZ = roundCoord(candidate.z);
+    if (!sortedFloors.some((f) => Math.abs(f - prefZ) <= 0.05)) {
+      sortedFloors.unshift(prefZ);
+    }
+  }
+
+  let lastReason = "Blocked by terrain or another model.";
+
+  for (const rawZ of sortedFloors) {
+    const z = roundCoord(rawZ);
+    const dropInches = roundCoord(Math.max(0, carrierU.z - z));
+    if (!allowLedgeFall && dropInches >= ruleset.movement.fallMinDropInches - 1e-4) {
+      lastReason = "Drop exceeds safe release height.";
+      continue;
+    }
+    // Check 3D horizontal/vertical gap to carrier when on same/higher level (note: Purge over a ledge measures horizontally <= 1.0" from carrier edge)
+    if (z > carrierU.z + 1.0 + 1e-3) {
+      const g3 = measureBaseEdgeGap3D(g2, z, carrierU.z);
+      if (g3 > 1.0 + 0.02) {
+        lastReason = "Higher elevation exceeds 1.0\" reach from Sin Eater.";
+        continue;
+      }
+    }
+
+    // Cannot overlap carrier base at matching elevation (Sin Eater is removed AFTER deploying victim if OoA)
+    if (Math.abs(z - carrierU.z) < 2.0 && areBasesOverlapping2D(fp, carrierFp)) {
+      lastReason = `Overlaps [${carrierProf.code}]'s base.`;
+      continue;
+    }
+
+    // Check terrain obstacles (impassable / non-standable barriers / walls)
+    let terrainBlocked = false;
+    for (const piece of state.terrain) {
+      if (piece.points.length < 3) continue;
+      if (piece.tags.some((t) => infTags.has(t))) continue;
+      if (
+        piece.undersideZ !== undefined &&
+        z + effHeight <= piece.undersideZ + 1e-4
+      ) {
+        continue;
+      }
+      const isImp =
+        piece.tags.includes(impassableTag) &&
+        doesImpassableOrBarrierBlockAtZ(piece, z, effHeight, impassableTag);
+      const isBar =
+        isNonStandableBarrierPiece(piece) &&
+        doesPieceSolidMassOverlapUnitZ(piece, z, effHeight);
+      if (!isImp && !isBar) continue;
+      if (
+        pointInPolygon({ x, y }, piece.points) ||
+        areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
+      ) {
+        terrainBlocked = true;
+        lastReason = `Blocked by ${piece.label || "impassable terrain"}.`;
+        break;
+      }
+    }
+    if (terrainBlocked) continue;
+
+    if (!isFootprintCleanAgainstSunkenTrenches(fp, z, state.terrain, trenchTag)) {
+      lastReason = "Cannot straddle sunken trench rim.";
+      continue;
+    }
+
+    // Check overlap with other live on-board models (within 1.0" of enemies IS permitted, only physical overlap is forbidden)
+    let unitBlocked = false;
+    for (const s of ["south", "north"] as const) {
+      for (const other of state.rosters[s].profiles) {
+        if (other.id === carrierId || other.id === victimId) continue;
+        const ou = state.units[other.id];
+        if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+        if (Math.abs(z - ou.z) >= 2.0) continue;
+        if (
+          areBasesOverlapping2D(fp, {
+            center: { x: ou.x, y: ou.y },
+            rot: ou.rot,
+            base: other.base,
+          })
+        ) {
+          unitBlocked = true;
+          lastReason = `Overlaps [${other.code}]'s base.`;
+          break;
+        }
+      }
+      if (unitBlocked) break;
+    }
+    if (unitBlocked) continue;
+
+    return {
+      ok: true,
+      x,
+      y,
+      z,
+      dropInches,
+      gapToCarrierInches: roundCoord(g2),
+      reason: null,
+    };
+  }
+
+  return {
+    ok: false,
+    x,
+    y,
+    z: roundCoord(carrierU.z),
+    dropInches: 0,
+    gapToCarrierInches: roundCoord(g2),
+    reason: lastReason,
+  };
+}
+
+/**
+ * Finds the best legal release placement within `1.0"` of `carrierId` for `victimId`.
+ * When `preferLedgeDrop === true` (e.g. Bot `Purge ACTION` against an enemy), prefers spots
+ * with maximum `>= 3.0"` Fall drop!
+ */
+export function findBestSinEaterReleasePlacement(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  carrierId: string;
+  victimId: string;
+  preferLedgeDrop?: boolean;
+}): SinEaterReleaseCandidateEval | null {
+  const { state, ruleset, carrierId, victimId, preferLedgeDrop = false } = input;
+  const carrierProf = findProfileForEjection(state, carrierId);
+  const carrierU = state.units[carrierId];
+  const victimProf = findProfileForEjection(state, victimId);
+  if (!carrierProf || !carrierU || !victimProf) return null;
+
+  const cRad = Math.max(
+    getBaseRadiiInches(carrierProf.base).rx,
+    getBaseRadiiInches(carrierProf.base).ry
+  );
+  const vRad = Math.max(
+    getBaseRadiiInches(victimProf.base).rx,
+    getBaseRadiiInches(victimProf.base).ry
+  );
+  const minCenterDist = cRad + vRad + 0.04;
+  const maxCenterDist = cRad + vRad + 0.96;
+
+  let best: SinEaterReleaseCandidateEval | null = null;
+  let bestScore = -Infinity;
+
+  const rings = [minCenterDist, (minCenterDist + maxCenterDist) * 0.5, maxCenterDist];
+  const angleSteps = 24;
+
+  for (const dist of rings) {
+    for (let i = 0; i < angleSteps; i++) {
+      const ang = (i / angleSteps) * Math.PI * 2;
+      const cx = carrierU.x + Math.cos(ang) * dist;
+      const cy = carrierU.y + Math.sin(ang) * dist;
+      const ev = evaluateSinEaterReleasePoint({
+        state,
+        ruleset,
+        carrierId,
+        victimId,
+        candidate: { x: cx, y: cy },
+        allowLedgeFall: true,
+      });
+      if (!ev.ok) continue;
+
+      let score = 0;
+      if (preferLedgeDrop) {
+        score += ev.dropInches >= ruleset.movement.fallMinDropInches - 1e-4
+          ? 100 + ev.dropInches * 10
+          : ev.dropInches * 2;
+      } else {
+        // Default safe release (forced OoA ejection or friendly Purge): prefer same-level ground
+        score += ev.dropInches < ruleset.movement.fallMinDropInches ? 50 - ev.dropInches * 5 : -ev.dropInches * 10;
+      }
+      score -= ev.gapToCarrierInches * 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = ev;
+      }
+    }
+  }
+  return best;
+}
+
+export interface SinEaterEjectionOutcome {
+  ok: boolean;
+  ejected: boolean;
+  remainedInside: boolean;
+  victimId: string | null;
+  victimCode: string | null;
+  victimDiedNoRoom: boolean;
+  placedAt: { x: number; y: number; z: number } | null;
+  dropInches: number;
+  fallRollLogEntries: RollLogEntry[];
+  notes: string[];
+  reason?: string;
+}
+
+/**
+ * Releases or forcibly ejects any stowed unit currently inside `carrierId`:
+ * - `mode === "purge"` (`Purge ACTION`): deploys victim `Down` within `1.0"` (allowing ledge-drop Falls
+ *   with immediate `>= 3.0"` Falling Injury); if impossible, victim remains inside carrier; records
+ *   `purged_this_activation:<victimId>` on `draft.activeActivation.appliedTriggers`.
+ * - `mode === "forced_ooa"` (Sin Eater suffered `Out of Action` on the Injury Table — EVEN IF reduced to
+ *   `Down` by `TOUGH` — or was taken `OoA` directly): deploys victim `Down` within `1.0"`; if impossible,
+ *   marks victim `Out of Action` (`"ooa"`).
+ */
+export function ejectStowedUnitFromCarrier(input: {
+  draft: MatchState;
+  ruleset: RulesetConstants;
+  carrierId: string;
+  mode: "forced_ooa" | "purge";
+  preferredPoint?: { x: number; y: number; z?: number } | null;
+  preferLedgeDrop?: boolean;
+  manualFallInjuryDice?: readonly number[] | null;
+  rng: () => number;
+}): SinEaterEjectionOutcome {
+  const {
+    draft,
+    ruleset,
+    carrierId,
+    mode,
+    preferredPoint,
+    preferLedgeDrop = false,
+    manualFallInjuryDice,
+    rng,
+  } = input;
+
+  let victimProf: UnitProfile | null = null;
+  let victimU: UnitState | null = null;
+  for (const s of ["south", "north"] as const) {
+    for (const p of draft.rosters[s].profiles) {
+      const u = draft.units[p.id];
+      if (u && u.stowedInUnitId === carrierId && !isUnitOutOfAction(u, ruleset.statusFlags)) {
+        victimProf = p;
+        victimU = u;
+        break;
+      }
+    }
+    if (victimProf) break;
+  }
+
+  if (!victimProf || !victimU) {
+    return {
+      ok: false,
+      ejected: false,
+      remainedInside: false,
+      victimId: null,
+      victimCode: null,
+      victimDiedNoRoom: false,
+      placedAt: null,
+      dropInches: 0,
+      fallRollLogEntries: [],
+      notes: [],
+      reason: "No devoured model is currently inside this Sin Eater.",
+    };
+  }
+
+  const carrierProf = findProfileForEjection(draft, carrierId);
+  const carrierCode = carrierProf?.code ?? carrierId;
+
+  let chosen: SinEaterReleaseCandidateEval | null = null;
+  if (preferredPoint) {
+    const ev = evaluateSinEaterReleasePoint({
+      state: draft,
+      ruleset,
+      carrierId,
+      victimId: victimProf.id,
+      candidate: preferredPoint,
+      allowLedgeFall: true,
+    });
+    if (ev.ok) {
+      chosen = ev;
+    } else if (mode === "purge") {
+      return {
+        ok: false,
+        ejected: false,
+        remainedInside: true,
+        victimId: victimProf.id,
+        victimCode: victimProf.code,
+        victimDiedNoRoom: false,
+        placedAt: null,
+        dropInches: 0,
+        fallRollLogEntries: [],
+        notes: [],
+        reason: ev.reason ?? 'Invalid Purge placement (must be within 1.0" of Sin Eater).',
+      };
+    }
+  }
+  if (!chosen) {
+    chosen = findBestSinEaterReleasePlacement({
+      state: draft,
+      ruleset,
+      carrierId,
+      victimId: victimProf.id,
+      preferLedgeDrop,
+    });
+  }
+
+  if (!chosen) {
+    if (mode === "purge") {
+      return {
+        ok: false,
+        ejected: false,
+        remainedInside: true,
+        victimId: victimProf.id,
+        victimCode: victimProf.code,
+        victimDiedNoRoom: false,
+        placedAt: null,
+        dropInches: 0,
+        fallRollLogEntries: [],
+        notes: [
+          `Purge blocked: no legal placement within 1.0" of [${carrierCode}] — [${victimProf.code}] remains inside.`,
+        ],
+        reason: `No legal space within 1.0" of [${carrierCode}] — [${victimProf.code}] remains inside.`,
+      };
+    }
+
+    // Forced Ejection on Sin Eater Out of Action with zero legal placement -> victim taken Out of Action!
+    delete victimU.stowedInUnitId;
+    if (!victimU.flags.includes("ooa")) victimU.flags.push("ooa");
+    victimU.flags = victimU.flags.filter((f) => f !== "dug_in");
+    return {
+      ok: true,
+      ejected: true,
+      remainedInside: false,
+      victimId: victimProf.id,
+      victimCode: victimProf.code,
+      victimDiedNoRoom: true,
+      placedAt: null,
+      dropInches: 0,
+      fallRollLogEntries: [],
+      notes: [
+        `[${victimProf.code}] could not be deployed within 1.0" of [${carrierCode}] → taken Out of Action!`,
+      ],
+    };
+  }
+
+  // Deploy victim Down at chosen position
+  delete victimU.stowedInUnitId;
+  victimU.x = chosen.x;
+  victimU.y = chosen.y;
+  victimU.z = chosen.z;
+  if (!victimU.flags.includes("down")) victimU.flags.push("down");
+  victimU.flags = victimU.flags.filter((f) => f !== "dug_in");
+
+  const notes: string[] = [
+    mode === "purge"
+      ? `Purge: [${victimProf.code}] deployed Down within 1.0" of [${carrierCode}] at (${chosen.x.toFixed(1)}, ${chosen.y.toFixed(1)}, Z ${chosen.z.toFixed(1)}").`
+      : `Ejected: [${victimProf.code}] deployed Down within 1.0" of [${carrierCode}]!`,
+  ];
+  const fallRollLogEntries: RollLogEntry[] = [];
+
+  if (mode === "purge" && draft.activeActivation?.unitId === carrierId) {
+    const trigKey = `purged_this_activation:${victimProf.id}`;
+    if (!draft.activeActivation.appliedTriggers.includes(trigKey)) {
+      draft.activeActivation.appliedTriggers.push(trigKey);
+    }
+  }
+
+  // Resolve immediate Falling Injury when deployed over a >= 3.0" ledge/drop
+  if (chosen.dropInches >= ruleset.movement.fallMinDropInches - 1e-4) {
+    const fallRes = executeV1FallingInjury(
+      draft,
+      ruleset,
+      victimProf.id,
+      {
+        dropInches: chosen.dropInches,
+        fallLandingPos: { x: chosen.x, y: chosen.y },
+        fallLandingZ: chosen.z,
+      },
+      {
+        manualInjuryDice: manualFallInjuryDice,
+        rng,
+      }
+    );
+    if (fallRes) {
+      for (const [mk, mv] of Object.entries(fallRes.markerDeltas)) {
+        if (!mv) continue;
+        const max = ruleset.markerTypes.find((m) => m.id === mk)?.max ?? 6;
+        const next = Math.max(0, Math.min(max, Math.round((victimU.markers[mk] ?? 0) + mv)));
+        if (next <= 0) delete victimU.markers[mk];
+        else victimU.markers[mk] = next;
+      }
+      for (const f of fallRes.addFlags) {
+        if (f && !victimU.flags.includes(f)) victimU.flags.push(f);
+      }
+      fallRollLogEntries.push(...fallRes.rollLogEntries);
+      notes.push(...fallRes.notes);
+    }
+  }
+
+  return {
+    ok: true,
+    ejected: true,
+    remainedInside: false,
+    victimId: victimProf.id,
+    victimCode: victimProf.code,
+    victimDiedNoRoom: false,
+    placedAt: { x: chosen.x, y: chosen.y, z: chosen.z },
+    dropInches: chosen.dropInches,
+    fallRollLogEntries,
     notes,
   };
 }
