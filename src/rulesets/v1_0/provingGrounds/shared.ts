@@ -127,7 +127,11 @@ export interface ProvingGroundTourStep {
   followUp?: ProvingGroundTourStepFollowUp;
 }
 
-export type ProvingGroundBenchCategory = "faction" | "scenarios" | "showcase";
+export type ProvingGroundBenchCategory =
+  | "faction"
+  | "scenarios"
+  | "showcase"
+  | "mechanics";
 
 export interface ProvingGroundBenchSpec {
   id: string;

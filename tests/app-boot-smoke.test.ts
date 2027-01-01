@@ -2116,7 +2116,7 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
             { id: "eq_boltrifle", name: "Bolt-Action Rifle" },
             { id: "eq_reinforcedarmour", name: "Reinforced Armour" },
           ],
-          abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
+          abilities: [{ id: "ab_setmine", name: "Set Mine" }],
           upgrades: [],
           advancements: [
             { id: "sk_standfirm", name: "Stand Firm" },
@@ -2197,13 +2197,13 @@ describe("App Boot Smoke — index.html Mount Parity, Synchronous Boot & Single 
         scavRules.textContent.includes("Campaign/Exploration bookkeeping rule"),
         `Expected bookkeeping descriptor on Scavenger, got: ${scavRules.textContent}`
       );
-      const tempRow = abilitySection.querySelector('[data-ds-row-id="ab_temporalassassin"]')!;
+      const tempRow = abilitySection.querySelector('[data-ds-row-id="ab_setmine"]')!;
       tempRow.querySelector(".ds-item-toggle")!.click();
       assert.ok(
         tempRow.querySelector(".ds-item-rules")!.textContent.includes(
           "In-match aura/trigger not automated in v0.1"
         ),
-        "Expected specific in-match descriptor on Temporal Assassin"
+        "Expected specific in-match descriptor on Set Mine"
       );
 
       // Deduplicated Battlekit slot chips: Reinforced Armour shows `[Armour]` ONCE + `[-2 INJURY MODIFIER]`

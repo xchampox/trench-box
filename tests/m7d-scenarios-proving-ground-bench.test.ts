@@ -144,8 +144,8 @@ describe("Milestone M7D — Core Scenarios (8/12) Guided Proving Ground Bench (?
   it("1. registers scenarios_v1_1 (14 steps across 8 contiguous scenario groups) while isolating all 7 faction benches (33/33 factions, 38 groups, 113 steps)", () => {
     const allBenches = listProvingGroundBenches();
     const factionBenches = listFactionProvingGroundBenches();
-    assert.equal(allBenches.length, 9);
-    assert.equal(PROVING_GROUND_BENCHES.length, 9);
+    assert.equal(allBenches.length, 10);
+    assert.equal(PROVING_GROUND_BENCHES.length, 10);
     assert.equal(factionBenches.length, 7);
 
     const scBench = getProvingGroundBench("scenarios_v1_1");

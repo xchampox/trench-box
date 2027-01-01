@@ -52,12 +52,17 @@ import {
 import {
   computeOptimalLoudspeakersDestination,
   evaluateDirectionalForcedMovePath,
+  findBestLegalTargetRingSpot,
+  findBestSecretPathsArrivalSpot,
+  findBestTimeSlipSpot,
   getSilverDiceRemaining,
   resolveValidForcedNextActivation,
   validateHarrowingAssaultDestination,
   validateSkirmisherEvadeDestination,
   type HitSwapCandidate,
 } from "./interruptRules";
+import { unitHasWindAmulet } from "./factions/ironSultanatePassives";
+import { isUnitEquipmentDisabled } from "./loadoutRules";
 import {
   evaluateRendTheWorldLine,
   extractUnitSpecialActions,
@@ -1810,6 +1815,133 @@ export function chooseBotInterruptAction(
     };
   }
 
+  // 19. M8B.4: `Temporal Assassin` — split through time onto a legal 2nd Charge target
+  if (ruleTag === "temporal_assassin_split") {
+    const splitOpt = top.options.find((o) => o.id.startsWith("split:"));
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: splitOpt?.id ?? "standard_charge",
+      },
+      reason: splitOpt
+        ? "Temporal Assassin: split through time onto 2nd target"
+        : "Temporal Assassin: standard single-target Charge",
+    };
+  }
+
+  // 20. M8B.4: `Temporal Assassin` Target-2 <= 1.0" redeploy & `Bow of Alamut` Temporal Slipstream
+  if (
+    ruleTag === "temporal_assassin_redeploy" ||
+    ruleTag === "temporal_slipstream"
+  ) {
+    const unitId = String(payload.assassinId ?? payload.attackerId ?? top.sourceUnitId);
+    const anchorId = String(payload.target2Id ?? payload.targetId ?? "");
+    const spot = anchorId
+      ? findBestLegalTargetRingSpot(state, ruleset, unitId, anchorId, 1.0)
+      : null;
+    if (spot) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_evade",
+          evadeDestination: spot,
+        },
+        reason:
+          ruleTag === "temporal_slipstream"
+            ? "Bow of Alamut: Temporal Slipstream blink within 1\" of target"
+            : "Temporal Assassin: blink within 1\" of Target 2 for 2nd Fight",
+      };
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId:
+          ruleTag === "temporal_slipstream" ? "stay_put" : "skip_redeploy",
+      },
+      reason: "No legal ≤1\" target-ring blink spot — stay put",
+    };
+  }
+
+  // 21. M8B.4: `Time Slip` (standard miss, post-SCATTER pre-BLAST, and Retreat Free Strike)
+  if (ruleTag === "time_slip") {
+    const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+    const avoidPt = (payload.landedPoint as { x: number; y: number } | undefined) ?? null;
+    const spot = findBestTimeSlipSpot(state, ruleset, assassinId, avoidPt);
+    if (spot) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_evade",
+          evadeDestination: spot,
+        },
+        reason: "Time Slip: blink ≤6\" (>1\" from enemies)",
+      };
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "stay_put",
+      },
+      reason: "Time Slip: stay put (no clear ≤6\" spot)",
+    };
+  }
+
+  // 22. M8B.4: `Secret Paths` Turn 2+ 4-edge battlefield arrival (with blocked-edge pass guard)
+  if (ruleTag === "secret_paths_arrival") {
+    const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+    const prof = state.rosters[side].profiles.find((p) => p.id === assassinId);
+    const desc =
+      options?.descriptor ??
+      getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
+    const spot = prof
+      ? findBestSecretPathsArrivalSpot(state, ruleset, desc, prof)
+      : null;
+    if (spot) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_evade",
+          evadeDestination: spot,
+        },
+        reason: `Secret Paths: arrive on battlefield edge at (${spot.x.toFixed(1)}", ${spot.y.toFixed(1)}")`,
+      };
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "cannot_arrive_pass",
+      },
+      reason: "Secret Paths: all edges blocked within 8\" — pass arrival for this Turn",
+    };
+  }
+
+  // 23. M8B.4: `Silahdar` `Rapid Redeployment`
+  if (ruleTag === "rapid_redeploy") {
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "skip_rapid_redeploy",
+      },
+      reason: "Rapid Redeployment: keep deployed positions",
+    };
+  }
+
   return {
     packet: {
       type: "resolve_interrupt",
@@ -2050,6 +2182,26 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     const nonDef = alive.filter((x) => !x.uState.flags.includes("deferred"));
     const pool = nonDef.length > 0 ? nonDef : alive;
     if (pool.length === 0) {
+      // M8B.4: Check ready Turn 2+ off-board Secret Paths reserves before concluding turn
+      const readyReserveId = Object.entries(state.offBoardReserves ?? {}).find(
+        ([uid, entry]) =>
+          Boolean(entry) &&
+          entry.side === side &&
+          !state.units[uid] &&
+          state.turn >= entry.minTurn &&
+          entry.blockedTurn !== state.turn
+      )?.[0];
+      if (readyReserveId) {
+        const rp = state.rosters[side].profiles.find((p) => p.id === readyReserveId);
+        return {
+          packet: {
+            type: "start_activation",
+            side,
+            unitId: readyReserveId,
+          },
+          reason: `Activate [${rp?.code ?? readyReserveId}] from Secret Paths Reserve`,
+        };
+      }
       if (!hasUnactivatedUnitsForSide(state, ruleset, "south") && !hasUnactivatedUnitsForSide(state, ruleset, "north")) {
         return { packet: { type: "begin_morale_phase", side }, reason: "Advance to Morale Phase" };
       }
@@ -2427,6 +2579,46 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
             };
           }
         }
+      }
+    }
+  }
+
+  if (
+    unitHasWindAmulet(profile, ruleset.catalog) &&
+    !isUnitEquipmentDisabled(uState, "eq_windamulet") &&
+    !uState.flags.includes("wind_amulet_spent") &&
+    act.movementSlot === null &&
+    act.moveUsedInches < 1e-4 &&
+    !act.dashAttempted &&
+    !act.shootUsed &&
+    !act.fightUsed &&
+    act.spellsCastIds.length === 0 &&
+    !act.appliedTriggers.some(
+      (t) =>
+        t.startsWith("special_action:") ||
+        t === "first_action_charge" ||
+        t === "first_action_non_charge"
+    )
+  ) {
+    const nearestEnemy = listAliveUnits(
+      state,
+      ruleset,
+      side === "south" ? "north" : "south"
+    ).sort(
+      (a, b) =>
+        distance2D({ x: uState.x, y: uState.y }, { x: a.uState.x, y: a.uState.y }) -
+        distance2D({ x: uState.x, y: uState.y }, { x: b.uState.x, y: b.uState.y })
+    )[0];
+    if (nearestEnemy) {
+      const gap = distance2D(
+        { x: uState.x, y: uState.y },
+        { x: nearestEnemy.uState.x, y: nearestEnemy.uState.y }
+      );
+      if (gap > 6.5 && gap <= 14.0) {
+        return {
+          packet: { type: "use_wind_amulet", side, unitId: profile.id },
+          reason: `[${profile.code}] activates Wind Amulet (+3" Movement)`,
+        };
       }
     }
   }

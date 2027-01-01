@@ -112,6 +112,33 @@ export function nextDeterministicMatchRng(
   return createMulberry32(mixed || 1);
 }
 
+export function isUnitInOffBoardReserve(
+  state: Pick<MatchState, "offBoardReserves"> | null | undefined,
+  unitId: string
+): boolean {
+  return Boolean(state?.offBoardReserves && state.offBoardReserves[unitId]);
+}
+
+export function getSideOffBoardReserveIds(
+  state: Pick<MatchState, "offBoardReserves" | "units"> | null | undefined,
+  side: Side,
+  opts?: { readyAtTurn?: number }
+): string[] {
+  const reserves = state?.offBoardReserves;
+  if (!reserves) return [];
+  const out: string[] = [];
+  for (const [uid, entry] of Object.entries(reserves)) {
+    if (!entry || entry.side !== side) continue;
+    if (state?.units?.[uid]) continue;
+    if (typeof opts?.readyAtTurn === "number") {
+      if (opts.readyAtTurn < entry.minTurn) continue;
+      if (entry.blockedTurn === opts.readyAtTurn) continue;
+    }
+    out.push(uid);
+  }
+  return out;
+}
+
 export function hasUnactivatedUnitsForSide(
   state: MatchState,
   ruleset: RulesetConstants | undefined,
@@ -125,6 +152,12 @@ export function hasUnactivatedUnitsForSide(
     if (!u.flags.includes("activated")) {
       return true;
     }
+  }
+  if (
+    getSideOffBoardReserveIds(state, side, { readyAtTurn: state.turn }).length >
+    0
+  ) {
+    return true;
   }
   return false;
 }
@@ -722,6 +755,25 @@ export function convertStowedUnitsToOoAOnMatchEnd(draft: MatchState): string[] {
     }
     converted.push(uid);
   }
+  if (draft.offBoardReserves) {
+    for (const [uid, entry] of Object.entries(draft.offBoardReserves)) {
+      if (!entry) continue;
+      if (!draft.units[uid]) {
+        draft.units[uid] = {
+          x: 0,
+          y: 0,
+          z: 0,
+          rot: entry.side === "south" ? 0 : 180,
+          markers: {},
+          flags: ["ooa"],
+        };
+      } else if (!draft.units[uid].flags.includes("ooa")) {
+        draft.units[uid].flags.push("ooa");
+      }
+      converted.push(uid);
+    }
+    delete draft.offBoardReserves;
+  }
   return converted;
 }
 
@@ -753,6 +805,20 @@ export function checkImmediateTableWipe(
   if (southAlive > 0 && northAlive > 0) return false;
 
   const isSideShieldedByReinforcements = (side: Side): boolean => {
+    // Rules-agnostic off-board reserves shield their side from premature table-wipe
+    // while they can still arrive on the current or a future turn.
+    const reserves = getSideOffBoardReserveIds(draft, side);
+    if (reserves.length > 0) {
+      const canStillArrive = reserves.some((uid) => {
+        const entry = draft.offBoardReserves?.[uid];
+        if (!entry) return false;
+        if (entry.minTurn > draft.maxTurns) return false;
+        if (draft.turn < draft.maxTurns) return true;
+        return entry.blockedTurn !== draft.turn;
+      });
+      if (canStillArrive) return true;
+    }
+
     const deferEnabled = Boolean(
       descriptor?.deferTableWipeUntilAfterReinforcements ||
         draft.scenarioState?.deferTableWipeUntilAfterReinforcements
@@ -1055,7 +1121,11 @@ export function computeSnapshotStartingMoraleCount(
 ): number {
   let total = 0;
   for (const p of state.rosters[side].profiles) {
-    if (!state.units[p.id] && !isUnitQueuedAsReinforcement(state, p.id)) {
+    if (
+      !state.units[p.id] &&
+      !isUnitQueuedAsReinforcement(state, p.id) &&
+      !isUnitInOffBoardReserve(state, p.id)
+    ) {
       continue;
     }
     const cls = descriptor.classifyDeploymentUnit(state, ruleset, p);
@@ -1387,6 +1457,61 @@ export function queueUnitToReinforcements(
   return { ok: true };
 }
 
+export function setUnitOffBoardReserveDuringDeployment(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor,
+  input: {
+    unitId: string;
+    side: Side;
+    inReserve: boolean;
+    minTurn?: number;
+    label?: string;
+  }
+): { ok: true } | { ok: false; reason: string } {
+  const sc = draft.scenarioState;
+  if (sc && sc.phase !== "deployment") {
+    return {
+      ok: false,
+      reason: "Off-board reserves can only be toggled before deployment completes.",
+    };
+  }
+  const profile = draft.rosters[input.side].profiles.find(
+    (p) => p.id === input.unitId
+  );
+  if (!profile) {
+    return { ok: false, reason: "Unit not found in roster." };
+  }
+  if (draft.units[input.unitId]) {
+    return {
+      ok: false,
+      reason: "Unit is already deployed on the battlefield.",
+    };
+  }
+  if (input.inReserve) {
+    if (!draft.offBoardReserves) {
+      draft.offBoardReserves = {};
+    }
+    draft.offBoardReserves[input.unitId] = {
+      side: input.side,
+      minTurn: Math.max(1, Math.trunc(input.minTurn ?? 2)),
+      label: input.label?.trim() || "Reserve",
+    };
+    if (sc?.deployment) {
+      advanceDeploymentPointerOrComplete(draft, ruleset, descriptor, null);
+    }
+  } else if (draft.offBoardReserves) {
+    delete draft.offBoardReserves[input.unitId];
+    if (Object.keys(draft.offBoardReserves).length === 0) {
+      delete draft.offBoardReserves;
+    }
+    if (sc?.deployment) {
+      advanceDeploymentPointerOrComplete(draft, ruleset, descriptor, null);
+    }
+  }
+  return { ok: true };
+}
+
 export function listUndeployedWaveUnitsForSide(
   state: MatchState,
   ruleset: RulesetConstants,
@@ -1397,6 +1522,7 @@ export function listUndeployedWaveUnitsForSide(
   const remCap = getRemainingInitialDeploymentCapacity(state, side);
   const undeployed = state.rosters[side].profiles.filter((p) => {
     if (state.units[p.id]) return false;
+    if (isUnitInOffBoardReserve(state, p.id)) return false;
     if (isUnitQueuedAsReinforcement(state, p.id)) return false;
     if (
       remCap !== null &&
@@ -4373,6 +4499,19 @@ export function autoDeployRemainingUnits(
 export const REINFORCEMENT_EDGE_CONTACT_TOLERANCE_INCHES = 0.25;
 export const REINFORCEMENT_MIN_ENEMY_GAP_INCHES = 8.0;
 
+export function collectAllBoardEdgeSegments(
+  state: MatchState
+): Array<{ p1: Point2D; p2: Point2D; edge: "south" | "north" | "west" | "east" }> {
+  const W = state.board.width;
+  const H = state.board.height;
+  return [
+    { p1: { x: 0, y: 0 }, p2: { x: W, y: 0 }, edge: "south" },
+    { p1: { x: 0, y: H }, p2: { x: W, y: H }, edge: "north" },
+    { p1: { x: 0, y: 0 }, p2: { x: 0, y: H }, edge: "west" },
+    { p1: { x: W, y: 0 }, p2: { x: W, y: H }, edge: "east" },
+  ];
+}
+
 export function collectDzOuterEdgeSegments(
   state: MatchState,
   side: Side
@@ -4438,7 +4577,8 @@ export function clampPointToReinforcementEdge(
   state: MatchState,
   profile: UnitProfile,
   candidate: Point2D,
-  rotOverride?: number
+  rotOverride?: number,
+  options?: { allFourEdges?: boolean }
 ): Point2D {
   const rot = normalizeDegrees(
     rotOverride ?? (profile.side === "south" ? 0 : 180)
@@ -4447,15 +4587,22 @@ export function clampPointToReinforcementEdge(
   const supY = baseSupportRadiusInWorldDir(rot, profile.base, { x: 0, y: 1 });
   const W = state.board.width;
   const H = state.board.height;
-  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const allFourEdges = Boolean(options?.allFourEdges);
+  const ownDz = allFourEdges
+    ? undefined
+    : state.deploymentZones.find((d) => d.side === profile.side);
   const dzMinX = ownDz ? Math.min(...ownDz.points.map((p) => p.x)) : 0;
   const dzMaxX = ownDz ? Math.max(...ownDz.points.map((p) => p.x)) : W;
-  const dzMinY = ownDz
+  const dzMinY = allFourEdges
+    ? 0
+    : ownDz
     ? Math.min(...ownDz.points.map((p) => p.y))
     : profile.side === "south"
     ? 0
     : H - 6;
-  const dzMaxY = ownDz
+  const dzMaxY = allFourEdges
+    ? H
+    : ownDz
     ? Math.max(...ownDz.points.map((p) => p.y))
     : profile.side === "south"
     ? 6
@@ -4476,7 +4623,10 @@ export function clampPointToReinforcementEdge(
       : roundCoord((dzMinY + dzMaxY) * 0.5);
 
   const projections: Point2D[] = [];
-  for (const seg of collectDzOuterEdgeSegments(state, profile.side)) {
+  const segs = allFourEdges
+    ? collectAllBoardEdgeSegments(state)
+    : collectDzOuterEdgeSegments(state, profile.side);
+  for (const seg of segs) {
     if (seg.edge === "south") projections.push({ x: roundCoord(cx), y: roundCoord(minLegalY) });
     else if (seg.edge === "north") projections.push({ x: roundCoord(cx), y: roundCoord(maxLegalY) });
     else if (seg.edge === "west") projections.push({ x: roundCoord(minLegalX), y: roundCoord(cy) });
@@ -4563,9 +4713,10 @@ function projectPointOntoSegment2D(
 export function computeReinforcementRailAnalysis(
   state: MatchState,
   ruleset: RulesetConstants,
-  descriptor: ScenarioDescriptor,
+  descriptor: ScenarioDescriptor | null | undefined,
   profile: UnitProfile,
-  rotOverride?: number
+  rotOverride?: number,
+  options?: { allFourEdges?: boolean }
 ): ReinforcementRailAnalysis {
   const rot = normalizeDegrees(
     rotOverride ?? (profile.side === "south" ? 0 : 180)
@@ -4576,15 +4727,22 @@ export function computeReinforcementRailAnalysis(
   const unitR = Math.max(uRx, uRy);
   const W = state.board.width;
   const H = state.board.height;
-  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
+  const allFourEdges = Boolean(options?.allFourEdges);
+  const ownDz = allFourEdges
+    ? undefined
+    : state.deploymentZones.find((d) => d.side === profile.side);
   const dzMinX = ownDz ? Math.min(...ownDz.points.map((p) => p.x)) : 0;
   const dzMaxX = ownDz ? Math.max(...ownDz.points.map((p) => p.x)) : W;
-  const dzMinY = ownDz
+  const dzMinY = allFourEdges
+    ? 0
+    : ownDz
     ? Math.min(...ownDz.points.map((p) => p.y))
     : profile.side === "south"
     ? 0
     : H - 6;
-  const dzMaxY = ownDz
+  const dzMaxY = allFourEdges
+    ? H
+    : ownDz
     ? Math.max(...ownDz.points.map((p) => p.y))
     : profile.side === "south"
     ? 6
@@ -4595,7 +4753,9 @@ export function computeReinforcementRailAnalysis(
   const minLegalY = Math.ceil((Math.max(0, dzMinY) + supY) * 1000) / 1000;
   const maxLegalY = Math.floor((Math.min(H, dzMaxY) - supY) * 1000) / 1000;
 
-  const outerSegs = collectDzOuterEdgeSegments(state, profile.side);
+  const outerSegs = allFourEdges
+    ? collectAllBoardEdgeSegments(state)
+    : collectDzOuterEdgeSegments(state, profile.side);
   const oppSide = oppositeSide(profile.side);
 
   // Collect enemy >8.0" exclusion discs within 4.0" of any DZ outer edge segment
@@ -4639,7 +4799,9 @@ export function computeReinforcementRailAnalysis(
   const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
   const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
   const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
-  const selfCls = descriptor.classifyDeploymentUnit(state, ruleset, profile);
+  const selfCls = descriptor
+    ? descriptor.classifyDeploymentUnit(state, ruleset, profile)
+    : { isParanoid: false };
 
   const deployedUnits: Array<{
     profile: UnitProfile;
@@ -4655,8 +4817,10 @@ export function computeReinforcementRailAnalysis(
       const isEnemy = sideKey === oppSide;
       const isParanoid =
         !isEnemy &&
-        (selfCls.isParanoid ||
-          descriptor.classifyDeploymentUnit(state, ruleset, other).isParanoid);
+        Boolean(
+          selfCls.isParanoid ||
+            descriptor?.classifyDeploymentUnit(state, ruleset, other).isParanoid
+        );
       deployedUnits.push({ profile: other, u: ou, isEnemy, isParanoid });
     }
   }
@@ -4910,19 +5074,26 @@ export interface ReinforcementCursorClampResult {
 export function clampReinforcementCursorToLegalRail(
   state: MatchState,
   ruleset: RulesetConstants,
-  descriptor: ScenarioDescriptor,
+  descriptor: ScenarioDescriptor | null | undefined,
   profile: UnitProfile,
   cursorWorld: Point2D,
-  opts?: { rot?: number; refereeOverride?: boolean; analysis?: ReinforcementRailAnalysis }
+  opts?: {
+    rot?: number;
+    refereeOverride?: boolean;
+    analysis?: ReinforcementRailAnalysis;
+    allFourEdges?: boolean;
+  }
 ): ReinforcementCursorClampResult {
   const rot = normalizeDegrees(
     opts?.rot ?? (profile.side === "south" ? 0 : 180)
   );
+  const allFourEdges = Boolean(opts?.allFourEdges);
   const rawRailPt = clampPointToReinforcementEdge(
     state,
     profile,
     cursorWorld,
-    rot
+    rot,
+    { allFourEdges }
   );
 
   if (opts?.refereeOverride) {
@@ -4933,6 +5104,7 @@ export function clampReinforcementCursorToLegalRail(
       rot,
       ignoreTurnOrder: true,
       clampFlushToEdge: true,
+      allFourEdges,
     });
     return {
       x: check.ok ? check.x : rawRailPt.x,
@@ -4954,6 +5126,7 @@ export function clampReinforcementCursorToLegalRail(
     rot,
     ignoreTurnOrder: true,
     clampFlushToEdge: true,
+    allFourEdges,
   });
   if (rawCheck.ok) {
     return {
@@ -4971,7 +5144,9 @@ export function clampReinforcementCursorToLegalRail(
 
   const analysis =
     opts?.analysis ??
-    computeReinforcementRailAnalysis(state, ruleset, descriptor, profile, rot);
+    computeReinforcementRailAnalysis(state, ruleset, descriptor, profile, rot, {
+      allFourEdges,
+    });
 
   if (!analysis.hasAnyLegalSpot || analysis.legalCenterSegments.length === 0) {
     return {
@@ -5014,6 +5189,7 @@ export function clampReinforcementCursorToLegalRail(
         rot,
         ignoreTurnOrder: true,
         clampFlushToEdge: true,
+        allFourEdges,
       });
       if (ev.ok) {
         bestLegal = { x: ev.x, y: ev.y, z: ev.z, dist };
@@ -5089,19 +5265,21 @@ export interface ValidateReinforcementPlacementInput {
   rot?: number;
   ignoreTurnOrder?: boolean;
   clampFlushToEdge?: boolean;
+  allFourEdges?: boolean;
 }
 
 export function validateReinforcementPlacement(
   state: MatchState,
   ruleset: RulesetConstants,
-  descriptor: ScenarioDescriptor,
+  descriptor: ScenarioDescriptor | null | undefined,
   input: ValidateReinforcementPlacementInput
 ):
   | { ok: true; x: number; y: number; z: number; rot: number }
   | { ok: false; reason: string } {
+  const allFourEdges = Boolean(input.allFourEdges);
   const sc = state.scenarioState;
   const tsr = sc?.turnStartReinforcements;
-  if (!sc || sc.phase !== "turn_start_reinforcements" || !tsr) {
+  if (!allFourEdges && (!sc || sc.phase !== "turn_start_reinforcements" || !tsr)) {
     return {
       ok: false,
       reason: "Match is not in the Turn-Start Reinforcements phase.",
@@ -5117,25 +5295,27 @@ export function validateReinforcementPlacement(
   if (state.units[profile.id]) {
     return { ok: false, reason: "Unit is already deployed on the battlefield." };
   }
-  const queued = getQueuedReinforcementIdsForSide(state, profile.side);
-  if (!queued.includes(profile.id)) {
-    return {
-      ok: false,
-      reason: "Unit is not in the Reinforcements queue.",
-    };
-  }
-  if (!input.ignoreTurnOrder) {
-    if (tsr.nextSide !== profile.side) {
+  if (!allFourEdges) {
+    const queued = getQueuedReinforcementIdsForSide(state, profile.side);
+    if (!queued.includes(profile.id)) {
       return {
         ok: false,
-        reason: `It is ${state.rosters[tsr.nextSide].name}'s turn to deploy a Reinforcement.`,
+        reason: "Unit is not in the Reinforcements queue.",
       };
     }
-    if (tsr.deployedThisTurn[profile.side] >= tsr.waveLimit) {
-      return {
-        ok: false,
-        reason: `${state.rosters[profile.side].name} has already deployed the Turn ${state.turn} Reinforcement limit (${tsr.waveLimit}).`,
-      };
+    if (!input.ignoreTurnOrder && tsr) {
+      if (tsr.nextSide !== profile.side) {
+        return {
+          ok: false,
+          reason: `It is ${state.rosters[tsr.nextSide].name}'s turn to deploy a Reinforcement.`,
+        };
+      }
+      if (tsr.deployedThisTurn[profile.side] >= tsr.waveLimit) {
+        return {
+          ok: false,
+          reason: `${state.rosters[profile.side].name} has already deployed the Turn ${state.turn} Reinforcement limit (${tsr.waveLimit}).`,
+        };
+      }
     }
   }
 
@@ -5148,9 +5328,13 @@ export function validateReinforcementPlacement(
   const W = state.board.width;
   const H = state.board.height;
 
-  // Check outer DZ battlefield edge contact within 0.25" tolerance BEFORE optional flush clamp
-  const ownDz = state.deploymentZones.find((d) => d.side === profile.side);
-  const edgeSegs = collectDzOuterEdgeSegments(state, profile.side);
+  // Check outer battlefield edge contact within 0.25" tolerance BEFORE optional flush clamp
+  const ownDz = allFourEdges
+    ? undefined
+    : state.deploymentZones.find((d) => d.side === profile.side);
+  const edgeSegs = allFourEdges
+    ? collectAllBoardEdgeSegments(state)
+    : collectDzOuterEdgeSegments(state, profile.side);
   let touchesOuterDzEdge = false;
   for (const seg of edgeSegs) {
     if (
@@ -5195,14 +5379,17 @@ export function validateReinforcementPlacement(
   if (!touchesOuterDzEdge && !input.clampFlushToEdge) {
     return {
       ok: false,
-      reason:
-        "Reinforcement must be deployed touching an outer battlefield edge of your Deployment Zone.",
+      reason: allFourEdges
+        ? "Unit must arrive in contact with a battlefield edge."
+        : "Reinforcement must be deployed touching an outer battlefield edge of your Deployment Zone.",
     };
   }
 
   const center =
     input.clampFlushToEdge !== false
-      ? clampPointToReinforcementEdge(state, profile, rawCenter, rot)
+      ? clampPointToReinforcementEdge(state, profile, rawCenter, rot, {
+          allFourEdges,
+        })
       : rawCenter;
 
   if (
@@ -5276,7 +5463,9 @@ export function validateReinforcementPlacement(
   }
 
   // Non-overlap with deployed models + > 8.0" from all deployed non-OoA enemy models
-  const cls = descriptor.classifyDeploymentUnit(state, ruleset, profile);
+  const cls = descriptor
+    ? descriptor.classifyDeploymentUnit(state, ruleset, profile)
+    : { isParanoid: false };
   const oppSide = oppositeSide(profile.side);
   for (const sideKey of ["south", "north"] as const) {
     for (const other of state.rosters[sideKey].profiles) {
@@ -5310,7 +5499,9 @@ export function validateReinforcementPlacement(
           };
         }
       } else {
-        const otherCls = descriptor.classifyDeploymentUnit(state, ruleset, other);
+        const otherCls = descriptor
+          ? descriptor.classifyDeploymentUnit(state, ruleset, other)
+          : { isParanoid: false };
         if (cls.isParanoid || otherCls.isParanoid) {
           const gap2D = measureBaseEdgeGap2D(footprint, {
             center: { x: ou.x, y: ou.y },
@@ -6776,6 +6967,38 @@ export function buildScenarioCanvasOverlaySpec(
             ? `✓ Reinforce [${profile.code}] (Edge, >8")`
             : `✗ ${clampedRes.reason ?? "No legal DZ edge slot"}`,
         };
+      }
+    }
+  } else {
+    const topInt =
+      state.interruptStack && state.interruptStack.length > 0
+        ? state.interruptStack[state.interruptStack.length - 1]
+        : null;
+    if (topInt?.evadeSpec?.edgeArrival) {
+      const arrivalProfile = findProfile(topInt.evadeSpec.evadeUnitId);
+      if (arrivalProfile) {
+        const segs = collectAllBoardEdgeSegments(state);
+        const railAnalysis = computeReinforcementRailAnalysis(
+          state,
+          ruleset,
+          descriptor,
+          arrivalProfile,
+          undefined,
+          { allFourEdges: true }
+        );
+        exclusionDiscs.push(...railAnalysis.exclusionDiscs);
+        reinforcementEdgeBands.push({
+          side: arrivalProfile.side,
+          segments: segs.map((s) => ({ p1: s.p1, p2: s.p2 })),
+          legalSegments: railAnalysis.legalSegments.map((s) => ({
+            p1: s.p1,
+            p2: s.p2,
+          })),
+          blockedSegments: railAnalysis.blockedSegments.map((s) => ({
+            p1: s.p1,
+            p2: s.p2,
+          })),
+        });
       }
     }
   }

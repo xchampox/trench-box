@@ -28,6 +28,7 @@ import {
   peekInterruptFrame,
   popInterruptFrame,
   pushInterruptFrame,
+  pushSimultaneousInterruptFrames,
   replaceTopInterruptFrame,
 } from "../../engine/interruptStack";
 import {
@@ -41,6 +42,7 @@ import {
   chooseFirstActivationSide,
   chooseSimultaneousMoraleOrder,
   commitScenarioPostDeployChoice,
+  computeReinforcementRailAnalysis,
   deployReinforcementUnit,
   deployUnitFromBench,
   getAwaitingSide,
@@ -58,7 +60,9 @@ import {
   rollD6WithRng,
   sanitizeLedgeDropOffLanding,
   scoreTurnObjectivesAndAdvance,
+  setUnitOffBoardReserveDuringDeployment,
   swapDeploymentZoneSides,
+  validateDeploymentPlacement,
   type ScenarioDescriptor,
 } from "../../engine/matchLoop";
 import type {
@@ -165,11 +169,16 @@ import {
   buildHerodicPressDownInterruptFrame,
   buildLoudspeakersMoveFrame,
   buildOracleBeastCloakInterruptFrame,
+  buildRapidRedeployPickUnitFrame,
+  buildRapidRedeployPlaceFrame,
   buildRendTheWorldPairInterruptFrame,
+  buildSecretPathsArrivalFrame,
   buildSerpentMoonInterruptFrame,
   buildSkirmisherDecideFrame,
   buildSkirmisherRepositionFrame,
   buildTalismanInterruptFrame,
+  buildTemporalAssassinSplitFrame,
+  buildTimeSlipInterruptFrame,
   buildTooProudToFallInterruptFrame,
   canOfferEyeOfGodReroll,
   canOfferOracleBeastCloakInterrupt,
@@ -181,13 +190,19 @@ import {
   consumeSilverDieForSide,
   didEyeOfGodRerollTriggerOne,
   evaluateDirectionalForcedMovePath,
+  findBestLegalTargetRingSpot,
+  findBestSecretPathsArrivalSpot,
+  findBestTimeSlipSpot,
   findNearestVisibleEnemyForUnit,
   isUnitEligibleForTurnHijack,
   pruneStaleForcedNextActivation,
   syncPieceOfSilverPoolOnUnitOoA,
   validateHarrowingAssaultDestination,
   validateLoudspeakersMoveDestination,
+  validateSecretPathsArrivalDestination,
   validateSkirmisherEvadeDestination,
+  validateTargetRingRedeployDestination,
+  validateTimeSlipDestination,
   type UnspentTalismanSpec,
 } from "./interruptRules";
 import {
@@ -240,8 +255,16 @@ import {
   findPinningEnemyLionOfJabir,
   isIronSultanateSpecialActionId,
   unitHasAlInbiqKit,
+  unitHasCartographyAndGeometry,
+  unitHasElixirOfAlKhidr,
+  unitHasHashashinLeaf,
   unitHasIronWallKalkan,
+  unitHasRapidRedeployment,
   unitHasSchoolOfMedicine,
+  unitHasSecretPaths,
+  unitHasTemporalAssassin,
+  unitHasTimeSlip,
+  unitHasWindAmulet,
   type IronSultanateSpecialActionId,
 } from "./factions/ironSultanatePassives";
 import {
@@ -350,6 +373,7 @@ import {
 } from "./specialActions";
 import {
   computeUnitWeregildAndStats,
+  isUnitEquipmentDisabled,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
@@ -458,7 +482,12 @@ export type MatchActionPacket =
       useMartyrdomPills?: boolean;
       useHolySmoke?: boolean;
       useHolyWater?: boolean;
+      useHashashinLeaf?: boolean;
+      useElixirOfAlKhidr?: boolean;
     }
+  | { type: "toggle_secret_paths_reserve"; side: Side; unitId: string; inReserve: boolean }
+  | { type: "select_cartography_infiltrators"; side: Side; unitIds: string[] }
+  | { type: "use_wind_amulet"; side: Side; unitId: string }
   | { type: "queue_reinforcement"; side: Side; unitId: string }
   | { type: "auto_deploy_remaining"; side: Side }
   | {
@@ -540,6 +569,7 @@ export type MatchActionPacket =
       unitId: string;
       targetUnitId?: string;
       targetUnitIds?: string[];
+      temporalSecondTargetId?: string | null;
       manualBonusRoll?: number;
       usePieceOfSilver?: boolean;
       useFlowerOfLytos?: boolean;
@@ -2612,6 +2642,9 @@ function cloneMatchStateForAction(
     resolvedInterruptDedupKeys: state.resolvedInterruptDedupKeys
       ? [...state.resolvedInterruptDedupKeys]
       : undefined,
+    offBoardReserves: state.offBoardReserves
+      ? structuredClone(state.offBoardReserves)
+      : undefined,
     matchConfig: state.matchConfig ? { ...state.matchConfig } : state.matchConfig,
     scenarioState: state.scenarioState ? structuredClone(state.scenarioState) : state.scenarioState,
     vp: { ...state.vp },
@@ -3433,6 +3466,7 @@ export function applyMatchAction(
     }
 
     case "deploy_unit": {
+      const prevWave = draft.scenarioState?.deployment?.wave;
       const depProf = findProfile(draft, cleanPacket.unitId);
       const res = deployUnitFromBench(draft, ruleset, descriptor, cleanPacket);
       if (res.ok && depProf && draft.units[depProf.id]) {
@@ -3447,6 +3481,61 @@ export function applyMatchAction(
           const flag = useWater ? "holy_water_lalibela" : "holy_water_declined";
           if (!du.flags.includes(flag)) du.flags.push(flag);
         }
+        if (unitHasHashashinLeaf(depProf, ruleset.catalog)) {
+          const useLeaf = cleanPacket.useHashashinLeaf ?? true;
+          const flag = useLeaf ? "hashashin_leaf_active" : "hashashin_leaf_declined";
+          if (!du.flags.includes(flag)) du.flags.push(flag);
+        }
+        if (unitHasElixirOfAlKhidr(depProf, ruleset.catalog)) {
+          const depKws = resolveEffectiveUnitKeywords(
+            draft,
+            ruleset.catalog,
+            resolveUnitEffectiveFactionId(draft, ruleset.catalog, depProf),
+            depProf
+          );
+          if (!depKws.has("ARTIFICIAL")) {
+            const useElixir = cleanPacket.useElixirOfAlKhidr ?? true;
+            const flag = useElixir ? "elixir_active" : "elixir_declined";
+            if (!du.flags.includes(flag)) du.flags.push(flag);
+          }
+        }
+      }
+      if (res.ok && prevWave === "standard" && draft.scenarioState?.deployment?.wave !== "standard") {
+        // Silahdar `Rapid Redeployment` (Defenders of the Iron Wall p. 19): after both warbands finish standard deployment, before Infiltrators
+        const rrFrames: import("../../engine/types").EngineInterruptFrame[] = [];
+        for (const rrSide of ["south", "north"] as const) {
+          const sil = draft.rosters[rrSide].profiles.find((sp) => {
+            const su = draft.units[sp.id];
+            return Boolean(
+              su &&
+                !isUnitNonBlocking(su, ruleset.statusFlags) &&
+                unitHasRapidRedeployment(sp, ruleset.catalog)
+            );
+          });
+          if (!sil) continue;
+          const eligibleUnits = draft.rosters[rrSide].profiles
+            .filter((fp) => {
+              const fu = draft.units[fp.id];
+              return Boolean(fu && !isUnitNonBlocking(fu, ruleset.statusFlags));
+            })
+            .map((fp) => ({ id: fp.id, code: fp.code, name: fp.name }));
+          if (eligibleUnits.length === 0) continue;
+          rrFrames.push(
+            buildRapidRedeployPickUnitFrame({
+              frameId: makeReactionId(draft, `int_rr_${rrSide}`),
+              dedupKey: `rapid_redeploy:${rrSide}`,
+              silahdarProfile: sil,
+              eligibleUnits,
+            })
+          );
+        }
+        if (rrFrames.length > 0) {
+          pushSimultaneousInterruptFrames(
+            draft,
+            rrFrames,
+            draft.scenarioState?.deployment?.firstStandardSide ?? "south"
+          );
+        }
       }
       if (res.ok && draft.scenarioState?.phase === "initiative") {
         if (applyCourtStartOfTurnTicksToDraft(draft, ruleset) > 0) {
@@ -3454,6 +3543,145 @@ export function applyMatchAction(
         }
       }
       return res.ok ? succeed(`Deployed ${cleanPacket.unitId}.`) : fail(res.reason);
+    }
+
+    case "toggle_secret_paths_reserve": {
+      const spProf = findProfile(draft, cleanPacket.unitId);
+      if (!spProf || spProf.side !== cleanPacket.side) {
+        return fail("Secret Paths unit not found on side.");
+      }
+      if (!unitHasSecretPaths(spProf, ruleset.catalog)) {
+        return fail(`[${spProf.code}] does not have the Secret Paths ability.`);
+      }
+      const res = setUnitOffBoardReserveDuringDeployment(draft, ruleset, descriptor, {
+        unitId: spProf.id,
+        side: spProf.side,
+        inReserve: cleanPacket.inReserve,
+        minTurn: 2,
+        label: "Secret Paths",
+      });
+      if (!res.ok) return fail(res.reason);
+      return succeed(
+        cleanPacket.inReserve
+          ? `🌑 [${spProf.code}] held in Secret Paths Reserve (arrives Turn 2+ on any edge >8" from enemies).`
+          : `[${spProf.code}] removed from Secret Paths Reserve.`
+      );
+    }
+
+    case "select_cartography_infiltrators": {
+      if (draft.scenarioState && draft.scenarioState.phase !== "deployment") {
+        return fail("Cartography & Geometry must be declared before deployment finishes.");
+      }
+      const hasAlch = draft.rosters[cleanPacket.side].profiles.some((ap) =>
+        unitHasCartographyAndGeometry(ap, ruleset.catalog)
+      );
+      if (!hasAlch) {
+        return fail("No Jabirean Alchemist with Cartography & Geometry on this side.");
+      }
+      const uniqueIds = Array.from(new Set(cleanPacket.unitIds)).slice(0, 2);
+      for (const uid of uniqueIds) {
+        const tp = draft.rosters[cleanPacket.side].profiles.find((p) => p.id === uid);
+        if (!tp) return fail(`Unit "${uid}" not found in roster.`);
+        const maxMm =
+          tp.base.kind === "round"
+            ? tp.base.mm
+            : Math.max(tp.base.widthMm, tp.base.lengthMm);
+        if (maxMm > 32 + 1e-3) {
+          return fail(
+            `Cartography & Geometry: [${tp.code}] base (${maxMm}mm) exceeds 32mm limit.`
+          );
+        }
+      }
+      if (draft.scenarioState) {
+        if (!draft.scenarioState.customData) {
+          draft.scenarioState.customData = {};
+        }
+        const prevMap =
+          ((draft.scenarioState.customData as Record<string, unknown>)
+            .cartographyInfiltratorIds as Record<string, string[]> | undefined) ??
+          {};
+        (draft.scenarioState.customData as Record<string, unknown>).cartographyInfiltratorIds = {
+          ...prevMap,
+          [cleanPacket.side]: uniqueIds,
+        };
+      }
+      for (const uid of uniqueIds) {
+        const u = draft.units[uid];
+        if (u && !u.flags.includes("cartography_infiltrator")) {
+          u.flags.push("cartography_infiltrator");
+        }
+      }
+      const codes = uniqueIds
+        .map((id) => `[${findProfile(draft, id)?.code ?? id}]`)
+        .join(", ");
+      return succeed(
+        uniqueIds.length > 0
+          ? `🧭 Cartography & Geometry granted INFILTRATOR to ${codes}.`
+          : "🧭 Cartography & Geometry selection cleared."
+      );
+    }
+
+    case "use_wind_amulet": {
+      const act = draft.activeActivation;
+      if (!act || act.unitId !== cleanPacket.unitId) {
+        return fail("Unit is not currently active.");
+      }
+      const p = findProfile(draft, act.unitId);
+      const u = draft.units[act.unitId];
+      if (!p || !u || p.side !== cleanPacket.side) {
+        return fail("Active unit state missing.");
+      }
+      if (
+        !unitHasWindAmulet(p, ruleset.catalog) ||
+        isUnitEquipmentDisabled(u, "eq_windamulet")
+      ) {
+        return fail(`[${p.code}] does not have an active Wind Amulet.`);
+      }
+      if (u.flags.includes("wind_amulet_spent")) {
+        return fail("Wind Amulet has already been used this game.");
+      }
+      const anyActionTaken =
+        act.movementSlot !== null ||
+        act.moveUsedInches > 1e-4 ||
+        act.dashAttempted ||
+        act.shootUsed ||
+        act.fightUsed ||
+        act.spellsCastIds.length > 0 ||
+        act.appliedTriggers.some(
+          (t) =>
+            t.startsWith("special_action:") ||
+            t === "first_action_charge" ||
+            t === "first_action_non_charge"
+        );
+      if (anyActionTaken && !act.refereeOverride) {
+        return fail(
+          "Wind Amulet (Gusts of Wind) must be declared before taking any ACTIONS this Activation."
+        );
+      }
+      u.flags.push("wind_amulet_spent");
+      if (!act.appliedTriggers.includes("wind_amulet_active")) {
+        act.appliedTriggers.push("wind_amulet_active");
+      }
+      act.moveAllowanceInches = computeStandardMoveAllowance(
+        p,
+        act.stoodUpFromDown,
+        u.flags.includes("down") && act.downDecision !== "stood_half" && act.downDecision !== "stood_free",
+        ruleset.catalog,
+        draft,
+        ruleset
+      );
+      act.dashAllowanceInches = computeDashMoveAllowance(
+        p,
+        ruleset,
+        act.stoodUpFromDown,
+        draft.rosters[p.side].faction,
+        u.flags.includes("down") && act.downDecision !== "stood_half" && act.downDecision !== "stood_free",
+        draft
+      );
+      hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+      return succeed(
+        `🌪 [${p.code}] activated Wind Amulet (Gusts of Wind) — +3" Movement Characteristic (${act.moveAllowanceInches}") for this Activation!`
+      );
     }
 
     case "select_scenario_post_deploy": {
@@ -3504,6 +3732,24 @@ export function applyMatchAction(
           !du.flags.includes("holy_water_lalibela")
         ) {
           du.flags.push("holy_water_lalibela");
+        }
+        if (
+          unitHasHashashinLeaf(dp, ruleset.catalog) &&
+          !du.flags.includes("hashashin_leaf_active")
+        ) {
+          du.flags.push("hashashin_leaf_active");
+        }
+        if (
+          unitHasElixirOfAlKhidr(dp, ruleset.catalog) &&
+          !du.flags.includes("elixir_active") &&
+          !resolveEffectiveUnitKeywords(
+            draft,
+            ruleset.catalog,
+            resolveUnitEffectiveFactionId(draft, ruleset.catalog, dp),
+            dp
+          ).has("ARTIFICIAL")
+        ) {
+          du.flags.push("elixir_active");
         }
       }
       if (placed.length > 0 && (draft.scenarioState?.phase as string) === "initiative") {
@@ -3622,6 +3868,46 @@ export function applyMatchAction(
     case "start_activation": {
       if (draft.scenarioState?.phase !== "activation" || draft.activeActivation) return fail("Cannot start activation.");
       const p = findProfile(draft, cleanPacket.unitId);
+      const reserveEntry = draft.offBoardReserves?.[cleanPacket.unitId];
+      if (p && p.side === cleanPacket.side && reserveEntry && !draft.units[cleanPacket.unitId]) {
+        if (draft.turn < reserveEntry.minTurn) {
+          return fail(
+            `${reserveEntry.label}: [${p.code}] cannot Activate until Turn ${reserveEntry.minTurn}.`
+          );
+        }
+        if (reserveEntry.blockedTurn === draft.turn) {
+          return fail(
+            `${reserveEntry.label}: [${p.code}] already passed arrival this Turn (all edges blocked).`
+          );
+        }
+        const forcedLockRes = pruneStaleForcedNextActivation(draft, ruleset);
+        if (forcedLockRes && (forcedLockRes.unitId !== p.id || forcedLockRes.side !== p.side)) {
+          const lockedP = findProfile(draft, forcedLockRes.unitId);
+          return fail(
+            `Turn order locked (${forcedLockRes.reason ?? "Forced Activation"}): must Activate [${lockedP?.code ?? forcedLockRes.unitId}] next.`
+          );
+        }
+        const railAnalysis = computeReinforcementRailAnalysis(
+          draft,
+          ruleset,
+          descriptor,
+          p,
+          undefined,
+          { allFourEdges: true }
+        );
+        const arrivalFrame = buildSecretPathsArrivalFrame({
+          frameId: makeReactionId(draft, "int_sp_arrive"),
+          dedupKey: `secret_paths_arrival:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+          assassinProfile: p,
+          hasAnyLegalEdgeSpot: railAnalysis.hasAnyLegalSpot,
+        });
+        pushInterruptFrame(draft, arrivalFrame);
+        return succeed(
+          railAnalysis.hasAnyLegalSpot
+            ? `🌑 [${p.code}] emerging from Secret Paths — pick any battlefield edge >8" from enemies!`
+            : `🌑 [${p.code}] Secret Paths: all edges currently blocked within 8" of enemies — pass arrival for Turn ${draft.turn}.`
+        );
+      }
       const u = draft.units[cleanPacket.unitId];
       if (!p || !u || p.side !== cleanPacket.side || isUnitNonBlocking(u, ruleset.statusFlags) || u.flags.includes("activated")) {
         return fail("Unit is unavailable for activation.");
@@ -4452,6 +4738,54 @@ export function applyMatchAction(
         }
       }
 
+      // M8B.4: `Temporal Assassin` (Sultanate p. 13):
+      // After determining Charge Bonus for an Assassin/Master Assassin that has not yet fought,
+      // offer splitting through time to pick a 2nd enemy target within 12" & LoS (neither target interposes).
+      if (
+        unitHasTemporalAssassin(p, ruleset.catalog) &&
+        !act.fightUsed &&
+        tgtProf
+      ) {
+        const splitCandidates = evaluateChargeTargetCandidates(draft, ruleset, p.id, {
+          nonInterposingTargetIds: [requestedTargetId],
+        }).filter((c) => c.eligible && c.targetId !== requestedTargetId);
+
+        if (cleanPacket.temporalSecondTargetId) {
+          const picked2 = splitCandidates.find(
+            (c) => c.targetId === cleanPacket.temporalSecondTargetId
+          );
+          if (!picked2) {
+            return fail(
+              `Temporal Assassin 2nd target "${cleanPacket.temporalSecondTargetId}" is not a legal Charge target.`
+            );
+          }
+          act.appliedTriggers.push(`temporal_assassin_target2:${picked2.targetId}`);
+          act.chargeTargetIds = [requestedTargetId, picked2.targetId];
+        } else if (
+          cleanPacket.temporalSecondTargetId === undefined &&
+          splitCandidates.length > 0
+        ) {
+          const taFrame = buildTemporalAssassinSplitFrame({
+            frameId: makeReactionId(draft, "int_ta_split"),
+            dedupKey: `temporal_assassin_split:${draft.turn}:${p.id}:${requestedTargetId}:${draft.rngCursor ?? 0}`,
+            assassinProfile: p,
+            primaryTargetProfile: tgtProf,
+            chargeAllowanceInches: act.moveAllowanceInches,
+            secondTargetCandidates: splitCandidates.map((c) => ({
+              targetId: c.targetId,
+              code: c.code,
+              name: c.name,
+              gap3D: c.gap3D,
+            })),
+          });
+          if (pushInterruptFrame(draft, taFrame)) {
+            return succeed(
+              `⏳ [${p.code}] rolled Charge reach ${act.moveAllowanceInches}"${silverTag} → [${tgtCode}] — Temporal Assassin split available!`
+            );
+          }
+        }
+      }
+
       // Rulebook p. 27: `SKIRMISHER` pre-charge D3" Evade interrupt before charger moves
       if (tgtProf && canUnitSkirmisherEvade(draft, ruleset, tgtProf.id)) {
         const skirmFrame = buildSkirmisherDecideFrame({
@@ -4672,10 +5006,16 @@ export function applyMatchAction(
           ignoreDifficultTerrain: execMoveEval.ignoresDifficultTerrain,
           autoSnapZ: true, clampToMove: true,
           terrain: effectiveMoveTerrain, movementRules: ruleset.movement, blockers, board: draft.board,
-          enemyEngagementBuffer: mode === "retreat" ? undefined : {
-            opposingSide: oppositeSide(p.side), bufferInches: ruleset.movement.meleeRangeInches,
-            exemptUnitIds: moveExemptEnemyIds,
-          },
+          enemyEngagementBuffer:
+            mode === "retreat" ||
+            (mode === "dash" &&
+              act.appliedTriggers.includes("slashing_attack_active"))
+              ? undefined
+              : {
+                  opposingSide: oppositeSide(p.side),
+                  bufferInches: ruleset.movement.meleeRangeInches,
+                  exemptUnitIds: moveExemptEnemyIds,
+                },
         });
 
       const usedBefore = mode === "dash" ? act.dashUsedInches : act.moveUsedInches;
@@ -4784,7 +5124,7 @@ export function applyMatchAction(
         }
       }
 
-      // Rulebook p. 17: Dash can never be used to leave <=1" engagement (Retreat)
+      // Rulebook p. 17: Dash can never be used to leave <=1" engagement (except Assassin's Dagger Slashing Attack)
       if (mode === "dash") {
         const landedDashEval = evaluateMove(draft, p.id, {
           ruleset,
@@ -4792,8 +5132,18 @@ export function applyMatchAction(
           fromPoseOverride: prevPos,
           toPoseOverride: { x: u.x, y: u.y, z: u.z, rot: u.rot },
         });
-        if (landedDashEval.dashLeavesEngagementBlocked) {
+        if (
+          landedDashEval.dashLeavesEngagementBlocked &&
+          !act.appliedTriggers.includes("slashing_attack_active")
+        ) {
           return fail('Dash cannot be used to leave ≤1" engagement (use Retreat instead).');
+        }
+        if (
+          landedDashEval.isEngagedAtStart &&
+          act.appliedTriggers.includes("slashing_attack_active") &&
+          landedDashEval.dashBlockedReason
+        ) {
+          return fail(landedDashEval.dashBlockedReason);
         }
       }
 
@@ -4823,6 +5173,15 @@ export function applyMatchAction(
             chargeSucceededNow = g3 <= ruleset.movement.meleeRangeInches + 1e-4;
           }
           act.chargeSucceeded = chargeSucceededNow;
+          if (!chargeSucceededNow) {
+            // Failed Charge: cancel any pending Temporal Assassin split and lock Fight
+            act.appliedTriggers = act.appliedTriggers.filter(
+              (t) =>
+                !t.startsWith("temporal_assassin_target2:") &&
+                !t.startsWith("temporal_assassin_phase2:")
+            );
+            act.fightUsed = true;
+          }
           if (chargeSucceededNow && lockedChargeRes && lockedChargeRes.engagedEnemyIds.length > 0) {
             act.chargeTargetIds = Array.from(
               new Set([declaredChargeId, ...lockedChargeRes.engagedEnemyIds])
@@ -10756,6 +11115,44 @@ export function applyMatchAction(
         }
 
         nextPayload.currentIndex += 1;
+
+        // M8B.4: `Time Slip` on failed Retreat Free Strike (Sultanate p. 13):
+        // If defender accepts & redeploys <= 6" (>1" from all enemies), retreat ends immediately!
+        const fsLog = fsRes.plan?.combatLogEntry;
+        const strikerProf = findProfile(draft, activeStrike.strikerId);
+        if (
+          fsLog &&
+          fsLog.actionOutcome === "FAIL" &&
+          (fsLog.actionDice?.length ?? 0) > 0 &&
+          strikerProf &&
+          !isUnitNonBlocking(retU, ruleset.statusFlags) &&
+          unitHasTimeSlip(retP, ruleset.catalog)
+        ) {
+          // Keep remaining retreat context in pendingReaction so declining Time Slip resumes cleanly
+          draft.pendingReaction = {
+            id: pending.reactionId,
+            kind: "retreat_free_strike",
+            awaitingSide: pending.awaitingSide,
+            actorUnitId:
+              nextPayload.strikesQueue[nextPayload.currentIndex]?.strikerId ??
+              activeStrike.strikerId,
+            targetUnitId: pending.retreatingUnitId,
+            payload: nextPayload as unknown as Record<string, unknown>,
+          };
+          const tsFsFrame = buildTimeSlipInterruptFrame({
+            frameId: makeReactionId(draft, "int_ts_fs"),
+            dedupKey: `time_slip_fs:${draft.turn}:${activeStrike.strikerId}:${retP.id}:${nextPayload.currentIndex}:${draft.rngCursor ?? 0}`,
+            assassinProfile: retP,
+            attackerProfile: strikerProf,
+            weaponLabel: `${activeStrike.weaponLabel} (Retreat Free Strike)`,
+            isRetreatFreeStrike: true,
+          });
+          if (pushInterruptFrame(draft, tsFsFrame)) {
+            return succeed(
+              `⏳ [${activeStrike.strikerCode}] missed Retreat Free Strike — [${retP.code}] Time Slip available (redeploying ends Retreat immediately)!`
+            );
+          }
+        }
       }
 
       // Advance past any dead strikers before checking if queue is complete
@@ -12746,6 +13143,533 @@ export function applyMatchAction(
         return succeed(
           `⚡ [${actorProf?.code ?? actorId}] Rend the World assigned: ${parts.join(", ")}.`
         );
+      }
+
+      // M8B.4: `Temporal Assassin` — Pick 2nd Charge Target vs Standard Charge
+      if (ruleTag === "temporal_assassin_split") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+        const primaryTargetId = String(payload.primaryTargetId ?? "");
+        const act = draft.activeActivation;
+        const assassinProf = findProfile(draft, assassinId);
+        const primaryProf = findProfile(draft, primaryTargetId);
+        let note = `[${assassinProf?.code ?? assassinId}] declined Temporal Assassin split — standard Charge → [${primaryProf?.code ?? primaryTargetId}].`;
+        if (
+          cleanPacket.optionId.startsWith("split:") &&
+          act &&
+          act.unitId === assassinId
+        ) {
+          const secondTargetId = cleanPacket.optionId.slice("split:".length);
+          const secondProf = findProfile(draft, secondTargetId);
+          if (secondProf) {
+            act.appliedTriggers = act.appliedTriggers.filter(
+              (t) => !t.startsWith("temporal_assassin_target2:")
+            );
+            act.appliedTriggers.push(`temporal_assassin_target2:${secondTargetId}`);
+            act.chargeTargetIds = Array.from(
+              new Set([primaryTargetId, secondTargetId])
+            );
+            note = `⏳ [${assassinProf?.code ?? assassinId}] split through time! Charge [${primaryProf?.code ?? primaryTargetId}] → Fight 1 → blink ≤1" to [${secondProf.code}] → Fight 2.`;
+          }
+        }
+        // After Temporal Assassin split decision, check SKIRMISHER Evade on primary target
+        if (
+          primaryProf &&
+          assassinProf &&
+          act &&
+          canUnitSkirmisherEvade(draft, ruleset, primaryProf.id)
+        ) {
+          const skirmFrame = buildSkirmisherDecideFrame({
+            frameId: makeReactionId(draft, "int_skirm"),
+            dedupKey: `skirmisher_evade:${draft.turn}:${assassinProf.id}:${primaryProf.id}:${draft.rngCursor ?? 0}`,
+            chargerProfile: assassinProf,
+            targetProfile: primaryProf,
+            chargeAllowanceInches: act.moveAllowanceInches,
+          });
+          if (pushInterruptFrame(draft, skirmFrame)) {
+            return succeed(`${note} [${primaryProf.code}] SKIRMISHER Evade available!`);
+          }
+        }
+        return succeed(note);
+      }
+
+      // M8B.4: `Temporal Assassin` — Redeploy <= 1.0" of Target 2 and unlock 2nd Fight ACTION
+      if (ruleTag === "temporal_assassin_redeploy") {
+        const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+        const target2Id = String(payload.target2Id ?? "");
+        const weaponId = String(payload.weaponId ?? "");
+        const weaponSlotKey = String(payload.weaponSlotKey ?? "");
+        const assassinProf = findProfile(draft, assassinId);
+        const assassinU = draft.units[assassinId];
+        const target2Prof = findProfile(draft, target2Id);
+        const act = draft.activeActivation;
+
+        if (
+          cleanPacket.optionId === "skip_redeploy" ||
+          !assassinProf ||
+          !assassinU ||
+          !target2Prof ||
+          !draft.units[target2Id] ||
+          isUnitNonBlocking(draft.units[target2Id], ruleset.statusFlags)
+        ) {
+          popInterruptFrame(draft, { recordDedup: true });
+          if (act && act.unitId === assassinId) {
+            if (!act.appliedTriggers.includes("temporal_assassin_completed")) {
+              act.appliedTriggers.push("temporal_assassin_completed");
+            }
+            act.fightUsed = true;
+          }
+          return succeed(
+            `[${assassinProf?.code ?? assassinId}] skipped Temporal Assassin 2nd timeline — Fight locked.`
+          );
+        }
+
+        const dest =
+          cleanPacket.evadeDestination ??
+          findBestLegalTargetRingSpot(draft, ruleset, assassinId, target2Id, 1.0);
+        if (!dest) {
+          popInterruptFrame(draft, { recordDedup: true });
+          if (act && act.unitId === assassinId) {
+            if (!act.appliedTriggers.includes("temporal_assassin_completed")) {
+              act.appliedTriggers.push("temporal_assassin_completed");
+            }
+            act.fightUsed = true;
+          }
+          return succeed(
+            `[${assassinProf.code}] has no legal ≤1" space around [${target2Prof.code}] — 2nd Fight skipped.`
+          );
+        }
+        const check = validateTargetRingRedeployDestination(
+          draft,
+          ruleset,
+          assassinId,
+          target2Id,
+          dest,
+          1.0
+        );
+        if (!check.ok) {
+          return fail(check.reason ?? "Illegal Temporal Assassin redeploy destination.");
+        }
+        popInterruptFrame(draft, { recordDedup: true });
+        assassinU.x = check.x;
+        assassinU.y = check.y;
+        assassinU.z = check.z;
+        assassinU.rot = check.rot;
+        if (act && act.unitId === assassinId) {
+          act.fightUsed = false;
+          act.fightWeaponsUsed = [];
+          act.appliedTriggers = act.appliedTriggers.filter(
+            (t) => !t.startsWith("temporal_assassin_phase2:")
+          );
+          act.appliedTriggers.push(`temporal_assassin_phase2:${target2Id}`);
+          if (weaponId && !act.appliedTriggers.some((t) => t.startsWith("temporal_assassin_weapon:"))) {
+            act.appliedTriggers.push(`temporal_assassin_weapon:${weaponId}`);
+          }
+          if (weaponSlotKey && !act.appliedTriggers.some((t) => t.startsWith("temporal_assassin_weapon_slot:"))) {
+            act.appliedTriggers.push(`temporal_assassin_weapon_slot:${weaponSlotKey}`);
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `⏳ [${assassinProf.code}] blinked within 1" of [${target2Prof.code}] (${check.x.toFixed(
+            1
+          )}", ${check.y.toFixed(1)}") — resolve 2nd Fight ACTION!`
+        );
+      }
+
+      // M8B.4: `Bow of Alamut` (`Temporal Slipstream`) — Optional <= 1.0" blink to wounded surviving target
+      if (ruleTag === "temporal_slipstream") {
+        const attackerId = String(payload.attackerId ?? top.sourceUnitId);
+        const targetId = String(payload.targetId ?? "");
+        const atkProf = findProfile(draft, attackerId);
+        const atkU = draft.units[attackerId];
+        const tgtProf = findProfile(draft, targetId);
+        if (cleanPacket.optionId === "stay_put" || !atkProf || !atkU || !tgtProf) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return succeed(
+            `[${atkProf?.code ?? attackerId}] declined Temporal Slipstream and stayed put.`
+          );
+        }
+        const dest =
+          cleanPacket.evadeDestination ??
+          findBestLegalTargetRingSpot(draft, ruleset, attackerId, targetId, 1.0);
+        if (!dest) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return succeed(
+            `[${atkProf.code}] has no legal ≤1" space around [${tgtProf.code}] — stayed put.`
+          );
+        }
+        const check = validateTargetRingRedeployDestination(
+          draft,
+          ruleset,
+          attackerId,
+          targetId,
+          dest,
+          1.0
+        );
+        if (!check.ok) {
+          return fail(check.reason ?? "Illegal Temporal Slipstream destination.");
+        }
+        popInterruptFrame(draft, { recordDedup: true });
+        atkU.x = check.x;
+        atkU.y = check.y;
+        atkU.z = check.z;
+        atkU.rot = check.rot;
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `🏹 [${atkProf.code}] rode Temporal Slipstream to within 1" of [${tgtProf.code}] (${check.x.toFixed(
+            1
+          )}", ${check.y.toFixed(1)}")!`
+        );
+      }
+
+      // M8B.4: `Time Slip` (Standard Miss & Retreat Free Strike Miss)
+      if (ruleTag === "time_slip") {
+        const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+        const isRetreatFs = Boolean(payload.isRetreatFreeStrike);
+        const assassinProf = findProfile(draft, assassinId);
+        const assassinU = draft.units[assassinId];
+
+        if (cleanPacket.optionId === "stay_put" || !assassinProf || !assassinU) {
+          popInterruptFrame(draft, { recordDedup: true });
+          // If declined during interactive Retreat Free Strikes and 0 strikes remain, complete the staged Retreat!
+          if (isRetreatFs) {
+            const pendingFs = getPendingRetreatFreeStrike(draft);
+            if (pendingFs && pendingFs.currentIndex >= pendingFs.strikesQueue.length) {
+              draft.pendingReaction = null;
+              const act = draft.activeActivation;
+              if (assassinU && assassinProf) {
+                const prevPos = { x: assassinU.x, y: assassinU.y, z: assassinU.z };
+                const destRot = normalizeDegrees(pendingFs.destination.rot ?? assassinU.rot);
+                const maxRemain =
+                  act && act.unitId === assassinProf.id
+                    ? Math.max(0.05, act.moveAllowanceInches - act.moveUsedInches)
+                    : Math.max(
+                        0.05,
+                        computeStandardMoveAllowance(
+                          assassinProf,
+                          false,
+                          assassinU.flags.includes("down"),
+                          ruleset.catalog,
+                          draft,
+                          ruleset
+                        )
+                      );
+                const evalPath = evaluateMovePath3D({
+                  rawPoints: [
+                    { x: assassinU.x, y: assassinU.y },
+                    { x: pendingFs.destination.x, y: pendingFs.destination.y },
+                  ],
+                  startZ: assassinU.z,
+                  rot: destRot,
+                  base: assassinProf.base,
+                  effHeight: getEffectiveSilhouetteHeight(
+                    assassinProf,
+                    assassinU,
+                    ruleset.statusFlags
+                  ),
+                  maxMove: maxRemain,
+                  effectiveMoveCharacteristic: maxRemain,
+                  preferClimbDown: pendingFs.preferClimbDown,
+                  fly: assassinProf.fly,
+                  autoSnapZ: true,
+                  clampToMove: true,
+                  terrain: buildEffectiveMoveTerrainForUnit(draft, assassinProf, ruleset),
+                  movementRules: ruleset.movement,
+                  blockers: buildActiveBlockers(draft, ruleset, assassinProf.id),
+                  board: draft.board,
+                });
+                assassinU.x = roundCoord(evalPath.landingPos.x);
+                assassinU.y = roundCoord(evalPath.landingPos.y);
+                assassinU.z = roundCoord(evalPath.landingZ);
+                assassinU.rot = destRot;
+                snapNonOverlappingSafe(draft, ruleset, assassinProf.id, prevPos);
+                if (act && act.unitId === assassinProf.id) {
+                  act.movementSlot = "retreat";
+                  act.moveUsedInches = roundCoord(
+                    Math.min(
+                      act.moveAllowanceInches,
+                      act.moveUsedInches + Math.max(0.01, evalPath.clampedEffectiveDist)
+                    )
+                  );
+                }
+              }
+              return succeed(
+                `[${assassinProf?.code ?? assassinId}] declined Time Slip and completed Retreat.`
+              );
+            }
+          }
+          return succeed(
+            `[${assassinProf?.code ?? assassinId}] declined Time Slip and stayed put.`
+          );
+        }
+
+        const dest =
+          cleanPacket.evadeDestination ??
+          findBestTimeSlipSpot(draft, ruleset, assassinId);
+        if (!dest) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return succeed(
+            `[${assassinProf.code}] has no legal Time Slip spot (>1" from enemies) — stayed put.`
+          );
+        }
+        const check = validateTimeSlipDestination(draft, ruleset, assassinId, dest);
+        if (!check.ok) {
+          return fail(check.reason ?? "Illegal Time Slip destination.");
+        }
+        popInterruptFrame(draft, { recordDedup: true });
+        assassinU.x = check.x;
+        assassinU.y = check.y;
+        assassinU.z = check.z;
+        assassinU.rot = check.rot;
+        if (isRetreatFs) {
+          // Sultanate p. 13: Time Slip on a Retreat Free Strike immediately ends the Retreat move!
+          draft.pendingReaction = null;
+          const act = draft.activeActivation;
+          if (act && act.unitId === assassinId) {
+            act.movementSlot = "retreat";
+            act.moveUsedInches = act.moveAllowanceInches;
+            act.moveActionClosed = true;
+            if (
+              !act.appliedTriggers.includes("first_action_charge") &&
+              !act.appliedTriggers.includes("first_action_non_charge")
+            ) {
+              act.appliedTriggers.push("first_action_non_charge");
+            }
+          }
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          isRetreatFs
+            ? `⏳ [${assassinProf.code}] Time Slipped ${check.centerDistInches.toFixed(
+                1
+              )}" to (${check.x.toFixed(1)}", ${check.y.toFixed(
+                1
+              )}") — Retreat move ended immediately (remaining Free Strikes canceled)!`
+            : `⏳ [${assassinProf.code}] Time Slipped ${check.centerDistInches.toFixed(
+                1
+              )}" to (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")!`
+        );
+      }
+
+      // M8B.4: `Secret Paths` Turn 2+ 4-Edge Battlefield Arrival
+      if (ruleTag === "secret_paths_arrival") {
+        const assassinId = String(payload.assassinId ?? top.sourceUnitId);
+        const assassinProf = findProfile(draft, assassinId);
+        const reserveEntry = draft.offBoardReserves?.[assassinId];
+        if (!assassinProf || !reserveEntry) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return fail("Secret Paths Assassin reserve entry missing.");
+        }
+        if (cleanPacket.optionId === "cannot_arrive_pass") {
+          popInterruptFrame(draft, { recordDedup: true });
+          reserveEntry.blockedTurn = draft.turn;
+          if (draft.scenarioState?.phase === "activation") {
+            const opp = oppositeSide(assassinProf.side);
+            if (hasUnactivatedUnitsForSide(draft, ruleset, opp)) {
+              draft.activeSide = opp;
+            }
+          }
+          return succeed(
+            `🌑 [${assassinProf.code}] could not arrive via Secret Paths on Turn ${draft.turn} (all edges blocked >8") — remains in reserve.`
+          );
+        }
+
+        const dest =
+          cleanPacket.evadeDestination ??
+          findBestSecretPathsArrivalSpot(draft, ruleset, descriptor, assassinProf);
+        if (!dest) {
+          popInterruptFrame(draft, { recordDedup: true });
+          reserveEntry.blockedTurn = draft.turn;
+          return succeed(
+            `🌑 [${assassinProf.code}] has 0 legal edge spots on Turn ${draft.turn} — remains in Secret Paths reserve.`
+          );
+        }
+        const check = validateSecretPathsArrivalDestination(
+          draft,
+          ruleset,
+          descriptor,
+          assassinId,
+          dest
+        );
+        if (!check.ok) {
+          return fail(check.reason ?? "Illegal Secret Paths arrival position.");
+        }
+        popInterruptFrame(draft, { recordDedup: true });
+        if (draft.offBoardReserves) {
+          delete draft.offBoardReserves[assassinId];
+          if (Object.keys(draft.offBoardReserves).length === 0) {
+            delete draft.offBoardReserves;
+          }
+        }
+        const cls = descriptor.classifyDeploymentUnit(draft, ruleset, assassinProf);
+        const initFlags: string[] = [];
+        if (unitHasHashashinLeaf(assassinProf, ruleset.catalog)) {
+          initFlags.push("hashashin_leaf_active");
+        }
+        if (
+          unitHasElixirOfAlKhidr(assassinProf, ruleset.catalog) &&
+          !resolveEffectiveUnitKeywords(
+            draft,
+            ruleset.catalog,
+            resolveUnitEffectiveFactionId(draft, ruleset.catalog, assassinProf),
+            assassinProf
+          ).has("ARTIFICIAL")
+        ) {
+          initFlags.push("elixir_active");
+        }
+        draft.units[assassinId] = {
+          x: check.x,
+          y: check.y,
+          z: check.z,
+          rot: check.rot,
+          markers: { ...(cls.initialMarkers ?? {}) },
+          flags: initFlags,
+          ...(Object.keys(cls.boundAmmunitionMap).length > 0
+            ? { boundAmmunition: { ...cls.boundAmmunitionMap } }
+            : {}),
+        };
+        // Immediately start the Assassin's normal Activation!
+        const bannerTag = findOpposingBannerOfDesertWindBearer(draft, ruleset, assassinId)
+          ? "banner_desert_wind_sandstorm"
+          : "banner_desert_wind_clear";
+        draft.activeActivation = {
+          unitId: assassinId,
+          beganActivationDown: false,
+          refereeOverride: false,
+          downDecision: "stood_free",
+          stoodUpFromDown: false,
+          movementSlot: null,
+          moveAllowanceInches: computeStandardMoveAllowance(
+            assassinProf,
+            false,
+            false,
+            ruleset.catalog,
+            draft,
+            ruleset
+          ),
+          moveUsedInches: 0,
+          moveActionClosed: false,
+          moveStartPose: { x: check.x, y: check.y, rot: check.rot },
+          declaredChargeTargetId: null,
+          chargeSucceeded: null,
+          chargeTargetIds: [],
+          chargeBonusRoll: null,
+          dashAttempted: false,
+          dashPassed: false,
+          dashFailedEndPending: false,
+          dashAllowanceInches: computeDashMoveAllowance(
+            assassinProf,
+            ruleset,
+            false,
+            draft.rosters[assassinProf.side].faction,
+            false,
+            draft
+          ),
+          dashUsedInches: 0,
+          dashActionClosed: false,
+          dashStartPose: null,
+          activeDragMode: "idle",
+          shootUsed: false,
+          shootWasAssault: false,
+          shootWasHeavy: false,
+          fightUsed: false,
+          fightWeaponsUsed: [],
+          spellsCastIds: [],
+          taediumRiskyPending: false,
+          divingChargeBonusPending: false,
+          appliedTriggers: [bannerTag, "secret_paths_arrived"],
+        };
+        if (draft.scenarioState?.sideFirstActivationTaken) {
+          draft.scenarioState.sideFirstActivationTaken[assassinProf.side] = true;
+        }
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        return succeed(
+          `🌑 [${assassinProf.code}] emerged from Secret Paths at (${check.x.toFixed(
+            1
+          )}", ${check.y.toFixed(1)}") — Activation started!`
+        );
+      }
+
+      // M8B.4: `Silahdar` `Rapid Redeployment` (Defenders of the Iron Wall p. 19)
+      if (ruleTag === "rapid_redeploy") {
+        const phase = String(payload.phase ?? "pick_unit");
+        const silahdarId = String(payload.silahdarId ?? top.actorUnitId ?? "");
+        const silahdarProf = findProfile(draft, silahdarId);
+        if (cleanPacket.optionId === "skip_rapid_redeploy" || !silahdarProf) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return succeed("Skipped Silahdar Rapid Redeployment.");
+        }
+        if (phase === "pick_unit" && cleanPacket.optionId.startsWith("pick:")) {
+          const pickedId = cleanPacket.optionId.slice("pick:".length);
+          const pickedProf = findProfile(draft, pickedId);
+          if (!pickedProf || !draft.units[pickedId]) {
+            return fail("Selected Rapid Redeployment model is not deployed.");
+          }
+          replaceTopInterruptFrame(
+            draft,
+            buildRapidRedeployPlaceFrame({
+              frameId: top.frameId,
+              dedupKey: top.dedupKey,
+              silahdarProfile: silahdarProf,
+              targetProfile: pickedProf,
+            })
+          );
+          return succeed(
+            `🔁 Rapid Redeployment: pick a new Deployment Zone spot for [${pickedProf.code}].`
+          );
+        }
+        if (phase === "place") {
+          const targetUnitId = String(payload.targetUnitId ?? top.sourceUnitId);
+          const targetProf = findProfile(draft, targetUnitId);
+          const targetU = draft.units[targetUnitId];
+          if (!targetProf || !targetU) {
+            popInterruptFrame(draft, { recordDedup: true });
+            return fail("Rapid Redeployment target unit missing.");
+          }
+          const dest = cleanPacket.evadeDestination;
+          if (!dest) {
+            popInterruptFrame(draft, { recordDedup: true });
+            return succeed(`[${targetProf.code}] kept its current position.`);
+          }
+          // Temporarily remove unit to validate standard DZ placement at new spot
+          const savedU = structuredClone(targetU);
+          delete draft.units[targetUnitId];
+          const prevWave = draft.scenarioState?.deployment?.wave;
+          if (draft.scenarioState?.deployment) {
+            draft.scenarioState.deployment.wave = "standard";
+          }
+          const check = validateDeploymentPlacement(draft, ruleset, descriptor, {
+            unitId: targetUnitId,
+            x: dest.x,
+            y: dest.y,
+            z: dest.z,
+            rot: dest.rot ?? savedU.rot,
+            ignoreTurnOrder: true,
+            useNormalFallback: true,
+          });
+          if (draft.scenarioState?.deployment && prevWave) {
+            draft.scenarioState.deployment.wave = prevWave;
+          }
+          if (!check.ok) {
+            draft.units[targetUnitId] = savedU;
+            return fail(check.reason);
+          }
+          popInterruptFrame(draft, { recordDedup: true });
+          draft.units[targetUnitId] = {
+            ...savedU,
+            x: roundCoord(dest.x),
+            y: roundCoord(dest.y),
+            z: roundCoord(check.z),
+            rot: roundCoord(check.rot),
+          };
+          hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+          return succeed(
+            `🔁 Rapid Redeployment moved [${targetProf.code}] to (${roundCoord(
+              dest.x
+            ).toFixed(1)}", ${roundCoord(dest.y).toFixed(1)}").`
+          );
+        }
       }
 
       popInterruptFrame(draft, { recordDedup: true });

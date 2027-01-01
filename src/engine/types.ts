@@ -604,6 +604,10 @@ export interface EngineInterruptEvadeSpec {
   forbidEnemyEngagementZone: boolean;
   minEnemyClearanceInches: number;
   mode?: string;
+  anchorUnitId?: string | null;
+  maxCenterToCenterInches?: number | null;
+  edgeArrival?: boolean;
+  deployAnywhereInScenarioMode?: boolean;
 }
 
 export interface EngineInterruptForcedMoveSpec {
@@ -680,6 +684,13 @@ export interface JointActivationState {
   preActivationSnapshots?: Record<string, JointActivationUnitResetSnapshot>;
 }
 
+export interface OffBoardReserveEntry {
+  side: Side;
+  minTurn: number;
+  label: string;
+  blockedTurn?: number | null;
+}
+
 export interface MatchState {
   schemaVersion: 1;
   rulesetId: string;
@@ -698,6 +709,7 @@ export interface MatchState {
   pendingReaction?: PendingMatchReaction | null;
   interruptStack?: EngineInterruptFrame[];
   resolvedInterruptDedupKeys?: string[];
+  offBoardReserves?: Record<string, OffBoardReserveEntry>;
   matchConfig?: MatchConfig | null;
   scenarioState?: ScenarioRuntimeState | null;
   rngCursor?: number;

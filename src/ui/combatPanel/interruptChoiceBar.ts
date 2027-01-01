@@ -9,12 +9,16 @@ import {
   evaluatePetalsBlastShiftPoint,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
+  getScenarioDescriptor,
   getSilverDiceRemaining,
   resolveSideController,
   sinAllocationMapToDeductions,
   validateHarrowingAssaultDestination,
   validateLoudspeakersMoveDestination,
+  validateSecretPathsArrivalDestination,
   validateSkirmisherEvadeDestination,
+  validateTargetRingRedeployDestination,
+  validateTimeSlipDestination,
 } from "../../rulesets/v1_0";
 import {
   bindSinDonorChipEvents,
@@ -233,6 +237,72 @@ export function renderPendingInterruptBar(
         : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
             check.reason ?? "Illegal Loudspeakers spot"
           )}</span>`;
+    } else if (evadeMode === "time_slip") {
+      const check = validateTimeSlipDestination(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">⏳ Time Slip ${check.centerDistInches.toFixed(
+            1
+          )}" → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? "Illegal Time Slip spot"
+          )}</span>`;
+    } else if (
+      evadeMode === "temporal_assassin_redeploy" ||
+      evadeMode === "temporal_slipstream"
+    ) {
+      const anchorId = String(
+        frame.evadeSpec!.anchorUnitId ??
+          payload.target2Id ??
+          payload.targetId ??
+          ""
+      );
+      const check = validateTargetRingRedeployDestination(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        anchorId,
+        intState.stagedEvadeDest,
+        1.0
+      );
+      evadeDestValid = check.ok;
+      const icon = evadeMode === "temporal_slipstream" ? "🏹" : "⏳";
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">${icon} Blink (${check.gapInches.toFixed(
+            2
+          )}" from target) → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? 'Must redeploy within 1.0" of target'
+          )}</span>`;
+    } else if (evadeMode === "secret_paths_arrival") {
+      const desc = getScenarioDescriptor(
+        state.matchConfig?.scenarioId ?? "claim_no_mans_land"
+      );
+      const check = validateSecretPathsArrivalDestination(
+        state,
+        ruleset,
+        desc,
+        frame.evadeSpec!.evadeUnitId,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">🌑 Edge Arrival → (${check.x.toFixed(
+            1
+          )}", ${check.y.toFixed(1)}")</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? 'Must arrive on a battlefield edge >8" from enemies'
+          )}</span>`;
+    } else if (evadeMode === "rapid_redeploy") {
+      evadeDestValid = true;
+      evadeStatusHtml = `<span class="cbt-int-evade-pill is-valid">🔁 Staged Redeploy → (${intState.stagedEvadeDest.x.toFixed(
+        1
+      )}", ${intState.stagedEvadeDest.y.toFixed(1)}")</span>`;
     } else {
       const check = validateSkirmisherEvadeDestination(
         state,
@@ -258,6 +328,23 @@ export function renderPendingInterruptBar(
           )}] up to 3" (0 Free Strikes, may enter ≤1" of enemies)</span>`
         : evadeMode === "loudspeakers"
         ? `<span class="cbt-int-evade-pill">📢 Click Auto-Advance or pick a 3" destination for [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}]</span>`
+        : evadeMode === "time_slip"
+        ? `<span class="cbt-int-evade-pill">⏳ Click ≤6.0" center-to-center (>1" from all enemies) to Time Slip [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}]</span>`
+        : evadeMode === "temporal_assassin_redeploy" ||
+          evadeMode === "temporal_slipstream"
+        ? `<span class="cbt-int-evade-pill">⏳ Click within 1.0" of the highlighted target to blink [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}]</span>`
+        : evadeMode === "secret_paths_arrival"
+        ? `<span class="cbt-int-evade-pill">🌑 Click any green battlefield edge (>8" from enemies) to deploy [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}]</span>`
+        : evadeMode === "rapid_redeploy"
+        ? `<span class="cbt-int-evade-pill">🔁 Click a legal Deployment Zone spot to redeploy [${escapeHtml(
             sourceProf?.code ?? frame.sourceUnitId
           )}]</span>`
         : `<span class="cbt-int-evade-pill">💨 Click or drag [${escapeHtml(

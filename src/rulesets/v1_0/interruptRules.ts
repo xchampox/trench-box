@@ -1,18 +1,31 @@
 import {
+  areBaseAndPolygonOverlapping2D,
+  areBasesOverlapping2D,
+  baseSupportRadiusInWorldDir,
   collectMatchStateUnitLoSOccluders,
   computeLoS25D,
   computeUnitToPointLoS25D,
+  doesImpassableOrBarrierBlockAtZ,
+  doesPieceSolidMassOverlapUnitZ,
   evaluateMovePath3D,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
   getTerrainFloorAtPoint,
+  isNonStandableBarrierPiece,
   isUnitNonBlocking,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
+  normalizeDegrees,
   pointInPolygon,
   roundCoord,
   type UnitFootprint3D,
 } from "../../engine/geometry";
+import {
+  computeReinforcementRailAnalysis,
+  isFootprintCleanAgainstSunkenTrenches,
+  validateReinforcementPlacement,
+  type ScenarioDescriptor,
+} from "../../engine/matchLoop";
 import {
   hasResolvedInterruptDedupKey,
   peekInterruptFrame,
@@ -91,7 +104,13 @@ export type InterruptRuleTag =
   | "astragaloi_bet"
   | "naamahrite_scourge"
   | "rend_the_world_pair"
-  | "herodic_press_down";
+  | "herodic_press_down"
+  | "temporal_assassin_split"
+  | "temporal_assassin_redeploy"
+  | "time_slip"
+  | "temporal_slipstream"
+  | "secret_paths_arrival"
+  | "rapid_redeploy";
 
 export type HitSwapRuleKind =
   | "bodyguard"
@@ -3016,6 +3035,833 @@ export function buildRendTheWorldPairInterruptFrame(input: {
       rolledDice: [...rolledDice],
       touchedModels: touchedModels.map((m) => ({ ...m })),
       optimalPairings: optimalPairings.map((p) => ({ ...p })),
+    },
+  };
+}
+
+/* ============================================================================
+ * M8B.4 — Assassins of Alamut & Iron Sultanate Timeline / Teleport Interrupts
+ * ========================================================================== */
+
+function validateStandableRedeployPose(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitProfile: UnitProfile,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): { ok: true; x: number; y: number; z: number; rot: number } | { ok: false; reason: string } {
+  const rot = normalizeDegrees(
+    typeof dest.rot === "number"
+      ? dest.rot
+      : state.units[unitProfile.id]?.rot ?? (unitProfile.side === "south" ? 0 : 180)
+  );
+  const center: Point2D = { x: roundCoord(dest.x), y: roundCoord(dest.y) };
+  const supX = baseSupportRadiusInWorldDir(rot, unitProfile.base, { x: 1, y: 0 });
+  const supY = baseSupportRadiusInWorldDir(rot, unitProfile.base, { x: 0, y: 1 });
+  if (
+    center.x < supX - 1e-3 ||
+    center.x > state.board.width - supX + 1e-3 ||
+    center.y < supY - 1e-3 ||
+    center.y > state.board.height - supY + 1e-3
+  ) {
+    return { ok: false, reason: "Destination extends outside the battlefield edge." };
+  }
+
+  const impassableTag = ruleset.movement.impassableTag || "impassable";
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const z =
+    typeof dest.z === "number" && Number.isFinite(dest.z)
+      ? roundCoord(dest.z)
+      : roundCoord(getTerrainFloorAtPoint(center, state.terrain, impassableTag));
+  const footprint = { center, rot, base: unitProfile.base };
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  const freeStep = ruleset.movement.freeStepUpMaxInches ?? 1.0;
+  const slopeTags = ruleset.movement.slopeTags ?? ["slope", "ramp"];
+  const effHeight = state.units[unitProfile.id]
+    ? getEffectiveSilhouetteHeight(unitProfile, state.units[unitProfile.id]!, ruleset.statusFlags)
+    : unitProfile.silhouetteHeight;
+
+  for (const piece of state.terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infTags.has(t))) continue;
+    if (
+      piece.undersideZ !== undefined &&
+      z + effHeight <= piece.undersideZ + 1e-4
+    ) {
+      continue;
+    }
+    const isImp =
+      piece.tags.includes(impassableTag) &&
+      doesImpassableOrBarrierBlockAtZ(piece, z, effHeight, impassableTag);
+    const isBar =
+      isNonStandableBarrierPiece(piece) &&
+      doesPieceSolidMassOverlapUnitZ(piece, z, effHeight);
+    const isSheer =
+      piece.floorZ > z + freeStep + 1e-4 &&
+      !piece.tags.some((t) => slopeTags.includes(t)) &&
+      !piece.tags.includes("ladder");
+    if (!isImp && !isBar && !isSheer) continue;
+    if (
+      pointInPolygon(center, piece.points) ||
+      areBaseAndPolygonOverlapping2D(footprint, piece.points, 1e-3)
+    ) {
+      return {
+        ok: false,
+        reason: `Destination clips impassable/solid terrain (${piece.label}).`,
+      };
+    }
+  }
+
+  if (!isFootprintCleanAgainstSunkenTrenches(footprint, z, state.terrain, trenchTag)) {
+    return { ok: false, reason: "Destination straddles a sunken trench wall." };
+  }
+
+  for (const sideKey of ["south", "north"] as const) {
+    for (const other of state.rosters[sideKey].profiles) {
+      if (other.id === unitProfile.id) continue;
+      const ou = state.units[other.id];
+      if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+      if (
+        Math.abs(z - ou.z) < 2.0 &&
+        areBasesOverlapping2D(footprint, {
+          center: { x: ou.x, y: ou.y },
+          rot: ou.rot,
+          base: other.base,
+        })
+      ) {
+        return { ok: false, reason: `Destination overlaps [${other.code}].` };
+      }
+    }
+  }
+
+  return { ok: true, x: center.x, y: center.y, z, rot };
+}
+
+/**
+ * Shared validator for `Temporal Assassin` (Target 2 redeploy) and `Bow of Alamut`
+ * (*Temporal Slipstream*): legal standable non-overlapping pose within `<= 1.0"` of `anchorUnitId`.
+ */
+export function validateTargetRingRedeployDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  anchorUnitId: string,
+  dest: { x: number; y: number; z?: number; rot?: number },
+  maxGapInches = 1.0
+): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  gapInches: number;
+  reason: string | null;
+} {
+  const profile = findProfileById(state, unitId);
+  const anchorProf = findProfileById(state, anchorUnitId);
+  const anchorState = state.units[anchorUnitId];
+  if (!profile || !anchorProf || !anchorState || isUnitNonBlocking(anchorState, ruleset.statusFlags)) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      gapInches: 99,
+      reason: "Anchor model is no longer active on the battlefield.",
+    };
+  }
+  const stand = validateStandableRedeployPose(state, ruleset, profile, dest);
+  if (!stand.ok) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      gapInches: 99,
+      reason: stand.reason,
+    };
+  }
+  const gap2D = measureBaseEdgeGap2D(
+    { center: { x: stand.x, y: stand.y }, rot: stand.rot, base: profile.base },
+    { center: { x: anchorState.x, y: anchorState.y }, rot: anchorState.rot, base: anchorProf.base }
+  ).gap2D;
+  const gap3D = roundCoord(measureBaseEdgeGap3D(gap2D, stand.z, anchorState.z));
+  if (gap3D > maxGapInches + 1e-3) {
+    return {
+      ok: false,
+      x: stand.x,
+      y: stand.y,
+      z: stand.z,
+      rot: stand.rot,
+      gapInches: gap3D,
+      reason: `Must redeploy within ${maxGapInches.toFixed(1)}" of [${anchorProf.code}] (currently ${gap3D.toFixed(2)}").`,
+    };
+  }
+  return {
+    ok: true,
+    x: stand.x,
+    y: stand.y,
+    z: stand.z,
+    rot: stand.rot,
+    gapInches: gap3D,
+    reason: null,
+  };
+}
+
+export function findBestLegalTargetRingSpot(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  anchorUnitId: string,
+  maxGapInches = 1.0
+): { x: number; y: number; z: number; rot: number } | null {
+  const profile = findProfileById(state, unitId);
+  const uState = state.units[unitId];
+  const anchorProf = findProfileById(state, anchorUnitId);
+  const anchorState = state.units[anchorUnitId];
+  if (!profile || !anchorProf || !anchorState || isUnitNonBlocking(anchorState, ruleset.statusFlags)) {
+    return null;
+  }
+  const uR = Math.max(getBaseRadiiInches(profile.base).rx, getBaseRadiiInches(profile.base).ry);
+  const aR = Math.max(getBaseRadiiInches(anchorProf.base).rx, getBaseRadiiInches(anchorProf.base).ry);
+  const baseAngle = uState
+    ? Math.atan2(uState.y - anchorState.y, uState.x - anchorState.x)
+    : profile.side === "south"
+    ? -Math.PI * 0.5
+    : Math.PI * 0.5;
+  const ringOffsets = [0.05, 0.35, 0.7, 0.92];
+  for (const offset of ringOffsets) {
+    const r = uR + aR + Math.min(maxGapInches - 0.02, offset);
+    for (let k = 0; k < 24; k++) {
+      const step = k === 0 ? 0 : k % 2 === 1 ? Math.ceil(k / 2) : -Math.ceil(k / 2);
+      const ang = baseAngle + (step * Math.PI * 2) / 24;
+      const cx = roundCoord(anchorState.x + Math.cos(ang) * r);
+      const cy = roundCoord(anchorState.y + Math.sin(ang) * r);
+      const check = validateTargetRingRedeployDestination(
+        state,
+        ruleset,
+        unitId,
+        anchorUnitId,
+        { x: cx, y: cy, z: anchorState.z, rot: uState?.rot },
+        maxGapInches
+      );
+      if (check.ok) {
+        return { x: check.x, y: check.y, z: check.z, rot: check.rot };
+      }
+      const checkAutoZ = validateTargetRingRedeployDestination(
+        state,
+        ruleset,
+        unitId,
+        anchorUnitId,
+        { x: cx, y: cy, rot: uState?.rot },
+        maxGapInches
+      );
+      if (checkAutoZ.ok) {
+        return { x: checkAutoZ.x, y: checkAutoZ.y, z: checkAutoZ.z, rot: checkAutoZ.rot };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * `Time Slip` (Sultanate p. 13):
+ * Legal standable non-overlapping pose within `<= 6.0"` center-to-center of current
+ * position and strictly `> 1.0"` away from all live enemy models.
+ */
+export function validateTimeSlipDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  assassinId: string,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  centerDistInches: number;
+  reason: string | null;
+} {
+  const profile = findProfileById(state, assassinId);
+  const uState = state.units[assassinId];
+  if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      centerDistInches: 99,
+      reason: "Assassin is no longer active on the battlefield.",
+    };
+  }
+  const stand = validateStandableRedeployPose(state, ruleset, profile, dest);
+  if (!stand.ok) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      centerDistInches: 99,
+      reason: stand.reason,
+    };
+  }
+  const centerDist = roundCoord(Math.hypot(stand.x - uState.x, stand.y - uState.y));
+  if (centerDist > 6.0 + 1e-3) {
+    return {
+      ok: false,
+      x: stand.x,
+      y: stand.y,
+      z: stand.z,
+      rot: stand.rot,
+      centerDistInches: centerDist,
+      reason: `Time Slip must finish ≤6.0" center-to-center (currently ${centerDist.toFixed(2)}").`,
+    };
+  }
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: stand.x, y: stand.y }, rot: stand.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, stand.z, eu.z);
+    if (g3 <= meleeRange + 1e-3) {
+      return {
+        ok: false,
+        x: stand.x,
+        y: stand.y,
+        z: stand.z,
+        rot: stand.rot,
+        centerDistInches: centerDist,
+        reason: `Time Slip must finish >1.0" from [${enemy.code}] (currently ${g3.toFixed(2)}").`,
+      };
+    }
+  }
+  return {
+    ok: true,
+    x: stand.x,
+    y: stand.y,
+    z: stand.z,
+    rot: stand.rot,
+    centerDistInches: centerDist,
+    reason: null,
+  };
+}
+
+export function findBestTimeSlipSpot(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  assassinId: string,
+  avoidPoint?: { x: number; y: number } | null
+): { x: number; y: number; z: number; rot: number } | null {
+  const profile = findProfileById(state, assassinId);
+  const uState = state.units[assassinId];
+  if (!profile || !uState || isUnitNonBlocking(uState, ruleset.statusFlags)) return null;
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const awayFrom = avoidPoint ?? (() => {
+    let best: { x: number; y: number; d: number } | null = null;
+    for (const ep of state.rosters[enemySide].profiles) {
+      const eu = state.units[ep.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const d = Math.hypot(eu.x - uState.x, eu.y - uState.y);
+      if (!best || d < best.d) best = { x: eu.x, y: eu.y, d };
+    }
+    return best ? { x: best.x, y: best.y } : { x: uState.x, y: profile.side === "south" ? uState.y + 4 : uState.y - 4 };
+  })();
+
+  const baseAngle = Math.atan2(uState.y - awayFrom.y, uState.x - awayFrom.x);
+  let bestSpot: { x: number; y: number; z: number; rot: number; score: number } | null = null;
+  for (const r of [5.8, 4.5, 3.2, 2.0]) {
+    for (let k = 0; k < 24; k++) {
+      const ang = baseAngle + (k * Math.PI * 2) / 24;
+      const cx = roundCoord(uState.x + Math.cos(ang) * r);
+      const cy = roundCoord(uState.y + Math.sin(ang) * r);
+      const ev = validateTimeSlipDestination(state, ruleset, assassinId, {
+        x: cx,
+        y: cy,
+        rot: uState.rot,
+      });
+      if (!ev.ok) continue;
+      const distFromAvoid = Math.hypot(ev.x - awayFrom.x, ev.y - awayFrom.y);
+      const score = distFromAvoid + ev.centerDistInches * 0.25;
+      if (!bestSpot || score > bestSpot.score) {
+        bestSpot = { x: ev.x, y: ev.y, z: ev.z, rot: ev.rot, score };
+      }
+    }
+    if (bestSpot) break;
+  }
+  return bestSpot
+    ? { x: bestSpot.x, y: bestSpot.y, z: bestSpot.z, rot: bestSpot.rot }
+    : null;
+}
+
+export function buildTemporalAssassinSplitFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  assassinProfile: UnitProfile;
+  primaryTargetProfile: UnitProfile;
+  chargeAllowanceInches: number;
+  secondTargetCandidates: ReadonlyArray<{
+    targetId: string;
+    code: string;
+    name: string;
+    gap3D: number;
+  }>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    assassinProfile,
+    primaryTargetProfile,
+    chargeAllowanceInches,
+    secondTargetCandidates,
+  } = input;
+  const options: EngineInterruptOption[] = secondTargetCandidates.map((c) => ({
+    id: `split:${c.targetId}`,
+    label: `⏳ Split Through Time → [${primaryTargetProfile.code}] then [${c.code}]`,
+    detail: `Charge [${primaryTargetProfile.code}] (${chargeAllowanceInches.toFixed(
+      1
+    )}" reach), Fight with 1 Melee Weapon, blink ≤1" to [${c.code}] (${c.gap3D.toFixed(
+      1
+    )}" away) & Fight again.`,
+    tone: "primary",
+    highlightUnitId: c.targetId,
+  }));
+  options.push({
+    id: "standard_charge",
+    label: `Standard Single-Target Charge → [${primaryTargetProfile.code}]`,
+    detail: "Decline Temporal Assassin split and Charge normally.",
+    tone: "secondary",
+    highlightUnitId: primaryTargetProfile.id,
+  });
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: assassinProfile.side,
+    sourceUnitId: assassinProfile.id,
+    actorUnitId: assassinProfile.id,
+    dedupKey,
+    title: `Temporal Assassin — Split Through Time? ([${assassinProfile.code}])`,
+    summary: `Rolled Charge reach ${chargeAllowanceInches.toFixed(
+      1
+    )}" vs [${primaryTargetProfile.code}]. Pick a 2nd enemy within 12" & LoS to strike in parallel timelines (neither target interposes), or Charge normally.`,
+    options,
+    payload: {
+      rule: "temporal_assassin_split" satisfies InterruptRuleTag,
+      assassinId: assassinProfile.id,
+      primaryTargetId: primaryTargetProfile.id,
+      chargeAllowanceInches,
+      secondTargetIds: secondTargetCandidates.map((c) => c.targetId),
+    },
+  };
+}
+
+export function buildTemporalAssassinRedeployFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  assassinProfile: UnitProfile;
+  target2Profile: UnitProfile;
+  weaponId: string;
+  weaponSlotKey?: string;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, assassinProfile, target2Profile, weaponId, weaponSlotKey } = input;
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: assassinProfile.side,
+    sourceUnitId: assassinProfile.id,
+    actorUnitId: assassinProfile.id,
+    dedupKey,
+    title: `Temporal Assassin — Blink to [${target2Profile.code}] (≤1")`,
+    summary: `Click within 1.0" of [${target2Profile.code}] ${target2Profile.name} to redeploy [${assassinProfile.code}] and resolve the 2nd Fight ACTION with the same Melee Weapon.`,
+    options: [
+      {
+        id: "confirm_evade",
+        label: `⏳ Blink to ≤1" of [${target2Profile.code}] & Fight`,
+        detail: "Redeploy within 1.0\" of Target 2 and immediately unlock the 2nd Fight ACTION.",
+        tone: "primary",
+        highlightUnitId: target2Profile.id,
+      },
+      {
+        id: "skip_redeploy",
+        label: "Skip 2nd Timeline",
+        detail: "Remain in current position and lock Fight for this Activation.",
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: assassinProfile.id,
+      rolledAllowanceInches: 1.0,
+      forbidEnemyEngagementZone: false,
+      minEnemyClearanceInches: 0,
+      mode: "temporal_assassin_redeploy",
+      anchorUnitId: target2Profile.id,
+    },
+    payload: {
+      rule: "temporal_assassin_redeploy" satisfies InterruptRuleTag,
+      assassinId: assassinProfile.id,
+      target2Id: target2Profile.id,
+      weaponId,
+      weaponSlotKey: weaponSlotKey ?? "",
+    },
+  };
+}
+
+export function buildTemporalSlipstreamFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  attackerProfile: UnitProfile;
+  targetProfile: UnitProfile;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, attackerProfile, targetProfile } = input;
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: attackerProfile.side,
+    sourceUnitId: attackerProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Bow of Alamut — Temporal Slipstream (≤1" of [${targetProfile.code}])`,
+    summary: `Blood placed on surviving [${targetProfile.code}]! Click a legal spot within 1.0" of [${targetProfile.code}] to blink through the slipstream, or Stay Put.`,
+    options: [
+      {
+        id: "confirm_evade",
+        label: `🏹 Slipstream Blink (≤1" of [${targetProfile.code}])`,
+        detail: "Redeploy within 1.0\" of the wounded target ignoring distance and obstacles.",
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "stay_put",
+        label: "Stay Put",
+        detail: "Keep current firing position.",
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: attackerProfile.id,
+      rolledAllowanceInches: 1.0,
+      forbidEnemyEngagementZone: false,
+      minEnemyClearanceInches: 0,
+      mode: "temporal_slipstream",
+      anchorUnitId: targetProfile.id,
+    },
+    payload: {
+      rule: "temporal_slipstream" satisfies InterruptRuleTag,
+      attackerId: attackerProfile.id,
+      targetId: targetProfile.id,
+    },
+  };
+}
+
+export function buildTimeSlipInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  assassinProfile: UnitProfile;
+  attackerProfile: UnitProfile;
+  weaponLabel: string;
+  isRetreatFreeStrike?: boolean;
+  isPostScatter?: boolean;
+  payload?: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    assassinProfile,
+    attackerProfile,
+    weaponLabel,
+    isRetreatFreeStrike,
+    isPostScatter,
+    payload,
+  } = input;
+  const contextNote = isPostScatter
+    ? " Attack scattered — blink ≤6\" (>1\" from all enemies) BEFORE BLAST hits are determined!"
+    : isRetreatFreeStrike
+    ? " Failed Retreat Free Strike — blinking ≤6\" (>1\" from all enemies) immediately ends the retreat move!"
+    : " Click a legal spot ≤6.0\" center-to-center (>1.0\" from all enemies) or Stay Put.";
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: assassinProfile.side,
+    sourceUnitId: assassinProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Time Slip — [${assassinProfile.code}] ${assassinProfile.name}`,
+    summary: `[${attackerProfile.code}] missed [${assassinProfile.code}] with ${weaponLabel}.${contextNote}`,
+    options: [
+      {
+        id: "confirm_evade",
+        label: '⏳ Time Slip (Redeploy ≤6")',
+        detail: isRetreatFreeStrike
+          ? 'Blink ≤6.0" (>1" from all enemies) and end the retreat move immediately.'
+          : 'Blink ≤6.0" center-to-center (>1.0" from all enemies; 0 Free Strikes).',
+        tone: "primary",
+        highlightUnitId: assassinProfile.id,
+      },
+      {
+        id: "stay_put",
+        label: "Stay Put",
+        detail: isPostScatter
+          ? "Remain in place and resolve BLAST hits normally."
+          : isRetreatFreeStrike
+          ? "Continue the staged retreat normally."
+          : "Decline Time Slip and remain in place.",
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: assassinProfile.id,
+      rolledAllowanceInches: 6.0,
+      maxCenterToCenterInches: 6.0,
+      forbidEnemyEngagementZone: true,
+      minEnemyClearanceInches: 1.0,
+      mode: "time_slip",
+    },
+    payload: {
+      ...(payload ?? {}),
+      rule: "time_slip" satisfies InterruptRuleTag,
+      assassinId: assassinProfile.id,
+      attackerId: attackerProfile.id,
+      isRetreatFreeStrike: Boolean(isRetreatFreeStrike),
+      isPostScatter: Boolean(isPostScatter),
+    },
+  };
+}
+
+export function validateSecretPathsArrivalDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor | null | undefined,
+  assassinId: string,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  reason: string | null;
+} {
+  const res = validateReinforcementPlacement(state, ruleset, descriptor, {
+    unitId: assassinId,
+    x: dest.x,
+    y: dest.y,
+    z: dest.z,
+    rot: dest.rot,
+    ignoreTurnOrder: true,
+    clampFlushToEdge: true,
+    allFourEdges: true,
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      reason: res.reason,
+    };
+  }
+  return {
+    ok: true,
+    x: res.x,
+    y: res.y,
+    z: res.z,
+    rot: res.rot,
+    reason: null,
+  };
+}
+
+export function findBestSecretPathsArrivalSpot(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  descriptor: ScenarioDescriptor | null | undefined,
+  assassinProfile: UnitProfile
+): { x: number; y: number; z: number; rot: number } | null {
+  const analysis = computeReinforcementRailAnalysis(
+    state,
+    ruleset,
+    descriptor,
+    assassinProfile,
+    undefined,
+    { allFourEdges: true }
+  );
+  if (!analysis.hasAnyLegalSpot || analysis.legalCenterSegments.length === 0) {
+    return null;
+  }
+  const rot = assassinProfile.side === "south" ? 0 : 180;
+  // Prefer forward/flank edges (West/East or enemy edge) with largest clearance
+  const sortedSegs = [...analysis.legalCenterSegments].sort((a, b) => {
+    const lenA = Math.hypot(a.p2.x - a.p1.x, a.p2.y - a.p1.y);
+    const lenB = Math.hypot(b.p2.x - b.p1.x, b.p2.y - b.p1.y);
+    return lenB - lenA;
+  });
+  for (const seg of sortedSegs) {
+    const mid = {
+      x: roundCoord((seg.p1.x + seg.p2.x) * 0.5),
+      y: roundCoord((seg.p1.y + seg.p2.y) * 0.5),
+    };
+    const ev = validateSecretPathsArrivalDestination(
+      state,
+      ruleset,
+      descriptor,
+      assassinProfile.id,
+      { x: mid.x, y: mid.y, rot }
+    );
+    if (ev.ok) return { x: ev.x, y: ev.y, z: ev.z, rot: ev.rot };
+    const evStart = validateSecretPathsArrivalDestination(
+      state,
+      ruleset,
+      descriptor,
+      assassinProfile.id,
+      { x: seg.p1.x, y: seg.p1.y, rot }
+    );
+    if (evStart.ok) return { x: evStart.x, y: evStart.y, z: evStart.z, rot: evStart.rot };
+  }
+  return null;
+}
+
+export function buildSecretPathsArrivalFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  assassinProfile: UnitProfile;
+  hasAnyLegalEdgeSpot: boolean;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, assassinProfile, hasAnyLegalEdgeSpot } = input;
+  const options: EngineInterruptOption[] = [];
+  if (hasAnyLegalEdgeSpot) {
+    options.push({
+      id: "confirm_evade",
+      label: '🌑 Arrive on Battlefield Edge (>8" from Enemies)',
+      detail:
+        "Deploy in contact with any legal N/S/E/W edge (>8.0\" from all enemies) and continue Activation normally.",
+      tone: "primary",
+      highlightUnitId: assassinProfile.id,
+    });
+  } else {
+    options.push({
+      id: "cannot_arrive_pass",
+      label: "Cannot Arrive (All Edges Blocked)",
+      detail:
+        "No battlefield edge point is >8.0\" from all enemies right now. Remain in Secret Paths reserve until next Turn.",
+      tone: "secondary",
+    });
+  }
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: assassinProfile.side,
+    sourceUnitId: assassinProfile.id,
+    actorUnitId: assassinProfile.id,
+    dedupKey,
+    title: `Secret Paths Arrival — [${assassinProfile.code}] ${assassinProfile.name}`,
+    summary: hasAnyLegalEdgeSpot
+      ? `Click any green battlefield edge segment (North/South/East/West, >8.0" from all enemies) to deploy [${assassinProfile.code}] and immediately begin its Activation.`
+      : `All 4 battlefield edges are currently blocked within 8.0" of enemy models. Pass arrival for this Turn to remain in reserve.`,
+    options,
+    evadeSpec: {
+      evadeUnitId: assassinProfile.id,
+      rolledAllowanceInches: hasAnyLegalEdgeSpot ? 99 : null,
+      forbidEnemyEngagementZone: true,
+      minEnemyClearanceInches: 8.0,
+      mode: "secret_paths_arrival",
+      edgeArrival: true,
+    },
+    payload: {
+      rule: "secret_paths_arrival" satisfies InterruptRuleTag,
+      assassinId: assassinProfile.id,
+      hasAnyLegalEdgeSpot,
+    },
+  };
+}
+
+export function buildRapidRedeployPickUnitFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  silahdarProfile: UnitProfile;
+  eligibleUnits: ReadonlyArray<{ id: string; code: string; name: string }>;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, silahdarProfile, eligibleUnits } = input;
+  const options: EngineInterruptOption[] = eligibleUnits.map((u) => ({
+    id: `pick:${u.id}`,
+    label: `🔁 Redeploy [${u.code}] ${u.name}`,
+    detail: `Move [${u.code}] to any legal standard deployment spot before Infiltrators deploy.`,
+    tone: "primary",
+    highlightUnitId: u.id,
+  }));
+  options.push({
+    id: "skip_rapid_redeploy",
+    label: "Skip Rapid Redeployment",
+    detail: "Keep all models in their current deployed positions.",
+    tone: "secondary",
+  });
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: silahdarProfile.side,
+    sourceUnitId: silahdarProfile.id,
+    actorUnitId: silahdarProfile.id,
+    dedupKey,
+    title: `Silahdar Rapid Redeployment — [${silahdarProfile.code}]`,
+    summary:
+      "Both warbands finished standard deployment (before Infiltrators). Pick 1 friendly model to redeploy inside your Deployment Zone, or Skip.",
+    options,
+    payload: {
+      rule: "rapid_redeploy" satisfies InterruptRuleTag,
+      phase: "pick_unit",
+      silahdarId: silahdarProfile.id,
+    },
+  };
+}
+
+export function buildRapidRedeployPlaceFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  silahdarProfile: UnitProfile;
+  targetProfile: UnitProfile;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, silahdarProfile, targetProfile } = input;
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: silahdarProfile.side,
+    sourceUnitId: targetProfile.id,
+    actorUnitId: silahdarProfile.id,
+    dedupKey,
+    title: `Rapid Redeployment — Place [${targetProfile.code}]`,
+    summary: `Click any legal spot in your Deployment Zone to redeploy [${targetProfile.code}] ${targetProfile.name}, or Cancel.`,
+    options: [
+      {
+        id: "confirm_evade",
+        label: `✓ Confirm Redeploy [${targetProfile.code}]`,
+        tone: "primary",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "skip_rapid_redeploy",
+        label: "Keep Current Position",
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: targetProfile.id,
+      rolledAllowanceInches: 99,
+      forbidEnemyEngagementZone: false,
+      minEnemyClearanceInches: 0,
+      mode: "rapid_redeploy",
+      deployAnywhereInScenarioMode: true,
+    },
+    payload: {
+      rule: "rapid_redeploy" satisfies InterruptRuleTag,
+      phase: "place",
+      silahdarId: silahdarProfile.id,
+      targetUnitId: targetProfile.id,
     },
   };
 }

@@ -59,16 +59,22 @@ import {
   buildPetalsOfBloodRosesDecideFrame,
   buildPetalsOfBloodRosesPlaceFrame,
   buildTalismanInterruptFrame,
+  buildTemporalAssassinRedeployFrame,
+  buildTemporalSlipstreamFrame,
+  buildTimeSlipInterruptFrame,
   canOfferEyeOfGodReroll,
   canOfferTalismanActivationSave,
   collectHitSwapCandidates,
   consumeSilverDieForSide,
   didEyeOfGodRerollTriggerOne,
   evaluatePetalsBlastShiftPoint,
+  findBestLegalTargetRingSpot,
   findBestPetalsBlastShiftPoint,
+  findBestTimeSlipSpot,
   sortBlastHitUnitIdsForCadreOfFlesh,
   syncPieceOfSilverPoolOnUnitOoA,
   unitHasBlackGrailShield,
+  validateTimeSlipDestination,
   type HitSwapCandidate,
   type UnspentTalismanSpec,
 } from "../interruptRules";
@@ -85,11 +91,15 @@ import {
   computeChargeMoveAllowance,
   computeDashMoveAllowance,
   computeStandardMoveAllowance,
+  getTemporalAssassinActivationState,
   resolveEffectiveUnitMoveCharacteristic,
   spellUsesCastSpellAction,
   unitHasUnholyTrinket,
   validateSinDeductions,
 } from "../activationRules";
+import {
+  unitHasTimeSlip,
+} from "../factions/ironSultanatePassives";
 import {
   computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
@@ -350,6 +360,7 @@ export interface PendingCombatLedgeFallPayload {
   attackerSelfIncapacitated: boolean;
   bloodMagicCastSpent: boolean;
   extraAppliedTriggerKeys: string[];
+  bloodPlacedTargetIds?: string[];
   deferredPostDamage?: Omit<
     PendingCombatPostDamagePayload,
     | "finalization"
@@ -378,6 +389,7 @@ export interface PendingCombatPostDamagePayload {
   attackerSelfIncapacitated: boolean;
   bloodMagicCastSpent: boolean;
   extraAppliedTriggerKeys: string[];
+  bloodPlacedTargetIds?: string[];
 }
 
 export interface MultiStepCombatResult {
@@ -1041,6 +1053,101 @@ export function validateScatterCandidatePoint(input: {
   };
 }
 
+function collectBlastHitsAroundPoint(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  attackerSide: Side;
+  point: { x: number; y: number; z: number };
+  blastRadiusInches: number;
+  blastIgnoresLoS: boolean;
+}): BlastTargetHit[] {
+  const { state, ruleset, attackerSide, point, blastRadiusInches, blastIgnoresLoS } = input;
+  const infTags = ruleset.los?.infiniteHeightTags ?? ["smoke"];
+  const allUnits = listAllBoardUnits(state);
+  const xy = { x: point.x, y: point.y };
+  const z = point.z;
+  const hitMap = new Map<string, BlastTargetHit>();
+  const blastedEnemies: Array<{ profile: UnitProfile; state: UnitState }> = [];
+
+  for (const u of allUnits) {
+    if (isUnitNonBlocking(u.state, ruleset.statusFlags)) continue;
+    const ptLoS = computePointToUnitLoS25D({
+      originPoint: point,
+      targetProfile: u.profile,
+      targetState: u.state,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: infTags,
+    });
+    if (ptLoS.gap3D > blastRadiusInches + 1e-4) continue;
+    if (!blastIgnoresLoS && ptLoS.status === "BLOCKED") continue;
+
+    const landedOnBase =
+      pointInBase(xy, { x: u.state.x, y: u.state.y }, u.state.rot, u.profile.base) &&
+      Math.abs(u.state.z - z) <= 0.5;
+
+    hitMap.set(u.profile.id, {
+      unitId: u.profile.id,
+      side: u.profile.side,
+      isPrimaryTarget: false,
+      isFriendlyToAttacker: u.profile.side === attackerSide,
+      isMeleeChainSplash: false,
+      getsDirectOrScatterBaseHitBonus: landedOnBase,
+      distanceFromCenter3D: ptLoS.gap3D,
+    });
+    if (u.profile.side !== attackerSide) {
+      blastedEnemies.push(u);
+    }
+  }
+
+  if (blastedEnemies.length > 0) {
+    const meleeRange = ruleset.movement.meleeRangeInches;
+    for (const u of allUnits) {
+      if (u.profile.side !== attackerSide) continue;
+      if (hitMap.has(u.profile.id)) continue;
+      if (isUnitNonBlocking(u.state, ruleset.statusFlags)) continue;
+
+      let withinMelee = false;
+      for (const enemy of blastedEnemies) {
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: u.state.x, y: u.state.y }, rot: u.state.rot, base: u.profile.base },
+          { center: { x: enemy.state.x, y: enemy.state.y }, rot: enemy.state.rot, base: enemy.profile.base }
+        ).gap2D;
+        if (measureBaseEdgeGap3D(g2, u.state.z, enemy.state.z) <= meleeRange + 1e-4) {
+          withinMelee = true;
+          break;
+        }
+      }
+      if (withinMelee) {
+        const ptLoS = computePointToUnitLoS25D({
+          originPoint: point,
+          targetProfile: u.profile,
+          targetState: u.state,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: infTags,
+        });
+        hitMap.set(u.profile.id, {
+          unitId: u.profile.id,
+          side: u.profile.side,
+          isPrimaryTarget: false,
+          isFriendlyToAttacker: true,
+          isMeleeChainSplash: true,
+          getsDirectOrScatterBaseHitBonus: false,
+          distanceFromCenter3D: ptLoS.gap3D,
+        });
+      }
+    }
+  }
+
+  return [...hitMap.values()].sort(
+    (a, b) =>
+      Number(a.isFriendlyToAttacker) - Number(b.isFriendlyToAttacker) ||
+      a.distanceFromCenter3D - b.distanceFromCenter3D ||
+      a.unitId.localeCompare(b.unitId)
+  );
+}
+
 /**
  * Samples the full 360° scatter ring at 5° increments plus exact bearings to every unit
  * intersecting the `d"` ring, producing contiguous legal/blocked arcs for canvas rendering
@@ -1643,6 +1750,7 @@ function finalizeDeferredCombatSubAttack(input: {
   bloodMagicCastSpent: boolean;
   extraAppliedTriggerKeys?: readonly string[];
   hitTargetIds?: readonly string[];
+  bloodPlacedTargetIds?: readonly string[];
   skipTalismanPrompt?: boolean;
 }): {
   endedAttackerActivation: boolean;
@@ -1658,6 +1766,7 @@ function finalizeDeferredCombatSubAttack(input: {
     bloodMagicCastSpent,
     extraAppliedTriggerKeys,
     hitTargetIds,
+    bloodPlacedTargetIds,
     skipTalismanPrompt = false,
   } = input;
 
@@ -2133,6 +2242,60 @@ function finalizeDeferredCombatSubAttack(input: {
         }
       }
     }
+
+    // 5. M8B.4: `Assassin's Dagger` (`Slashing Attack`, Sultanate p. 8)
+    const bloodTargets = bloodPlacedTargetIds ?? [];
+    if (
+      !isOutOfActivationCmd &&
+      fin.sourceId.toLowerCase() === "eq_assassinsdagger" &&
+      bloodTargets.length > 0 &&
+      draft.activeActivation?.unitId === attackerProf.id &&
+      !draft.activeActivation.appliedTriggers.includes("slashing_attack_active")
+    ) {
+      draft.activeActivation.appliedTriggers.push("slashing_attack_active");
+    }
+
+    // 6. M8B.4: `Bow of Alamut` (`Temporal Slipstream`, Sultanate p. 18)
+    if (
+      fin.sourceId.toLowerCase() === "eq_bowofalamut" &&
+      bloodTargets.length > 0 &&
+      !endedAttackerActivation
+    ) {
+      const atkU = draft.units[attackerProf.id];
+      const survivingBloodTargetId = bloodTargets.find((tid) => {
+        const tp = findUnitProfile(draft, tid);
+        const tu = draft.units[tid];
+        return Boolean(
+          tp &&
+            tu &&
+            tp.side !== attackerProf.side &&
+            !isUnitNonBlocking(tu, ruleset.statusFlags)
+        );
+      });
+      if (
+        atkU &&
+        !isUnitNonBlocking(atkU, ruleset.statusFlags) &&
+        survivingBloodTargetId &&
+        findBestLegalTargetRingSpot(
+          draft,
+          ruleset,
+          attackerProf.id,
+          survivingBloodTargetId,
+          1.0
+        )
+      ) {
+        const targetProf = findUnitProfile(draft, survivingBloodTargetId)!;
+        pushInterruptFrame(
+          draft,
+          buildTemporalSlipstreamFrame({
+            frameId: makeId("int_slipstream", draft),
+            dedupKey: `temporal_slipstream:${draft.turn}:${attackerProf.id}:${survivingBloodTargetId}:${draft.rngCursor ?? 0}`,
+            attackerProfile: attackerProf,
+            targetProfile: targetProf,
+          })
+        );
+      }
+    }
   }
 
   checkImmediateTableWipe(draft, ruleset);
@@ -2141,6 +2304,76 @@ function finalizeDeferredCombatSubAttack(input: {
     !endedAttackerActivation &&
     !endsReason &&
     fin.subAttackIndex < fin.subAttackTotal;
+
+  // M8B.4: `Temporal Assassin` (Sultanate p. 13) Fight 1 -> Target-2 <= 1.0" Redeploy -> Fight 2 -> Lockout
+  if (
+    attackerProf &&
+    fin.isMeleeAttack &&
+    !isOutOfActivationCmd &&
+    draft.activeActivation?.unitId === fin.attackerId
+  ) {
+    const actRef = draft.activeActivation;
+    const temporalSt = getTemporalAssassinActivationState(actRef);
+    if (temporalSt.active && !temporalSt.phase2Active) {
+      if (!temporalSt.weaponId) {
+        actRef.appliedTriggers.push(`temporal_assassin_weapon:${fin.sourceId}`);
+      }
+      if (!temporalSt.weaponSlotKey && fin.weaponSlotKey) {
+        actRef.appliedTriggers.push(
+          `temporal_assassin_weapon_slot:${fin.weaponSlotKey}`
+        );
+      }
+      if (!nextSubAttackRecommended) {
+        const atkU = draft.units[attackerProf.id];
+        const target2Id = temporalSt.target2Id;
+        const target2Prof = target2Id ? findUnitProfile(draft, target2Id) : undefined;
+        const target2U = target2Id ? draft.units[target2Id] : undefined;
+        const canRedeployToTarget2 = Boolean(
+          !endedAttackerActivation &&
+            !endsReason &&
+            atkU &&
+            !isUnitNonBlocking(atkU, ruleset.statusFlags) &&
+            !atkU.flags.includes("down") &&
+            target2Prof &&
+            target2U &&
+            !isUnitNonBlocking(target2U, ruleset.statusFlags) &&
+            findBestLegalTargetRingSpot(
+              draft,
+              ruleset,
+              attackerProf.id,
+              target2Prof.id,
+              1.0
+            )
+        );
+        if (canRedeployToTarget2 && target2Prof) {
+          pushInterruptFrame(
+            draft,
+            buildTemporalAssassinRedeployFrame({
+              frameId: makeId("int_ta_redep", draft),
+              dedupKey: `temporal_assassin_redeploy:${draft.turn}:${attackerProf.id}:${target2Prof.id}:${draft.rngCursor ?? 0}`,
+              assassinProfile: attackerProf,
+              target2Profile: target2Prof,
+              weaponId: temporalSt.weaponId ?? fin.sourceId,
+              weaponSlotKey: temporalSt.weaponSlotKey ?? fin.weaponSlotKey,
+            })
+          );
+        } else {
+          if (!actRef.appliedTriggers.includes("temporal_assassin_completed")) {
+            actRef.appliedTriggers.push("temporal_assassin_completed");
+          }
+          actRef.fightUsed = true;
+        }
+      }
+    } else if (temporalSt.phase2Active && !nextSubAttackRecommended) {
+      actRef.appliedTriggers = actRef.appliedTriggers.filter(
+        (t) => !t.startsWith("temporal_assassin_phase2:")
+      );
+      if (!actRef.appliedTriggers.includes("temporal_assassin_completed")) {
+        actRef.appliedTriggers.push("temporal_assassin_completed");
+      }
+      actRef.fightUsed = true;
+    }
+  }
 
   if (draft.activeActivation?.unitId === fin.attackerId) {
     clearAutomaticSequenceTriggers(draft.activeActivation.appliedTriggers);
@@ -2668,6 +2901,10 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     };
   }
 
+  const bloodPlacedTargetIds = plan.unitDeltas
+    .filter((d) => d.unitId !== fin.attackerId && (d.markerDeltas.blood ?? 0) > 0)
+    .map((d) => d.unitId);
+
   // Step 3 check: pause ONLY for human attacker with an optional Post-Damage choice
   if (
     attackerController === "human" &&
@@ -2698,6 +2935,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
       attackerSelfIncapacitated,
       bloodMagicCastSpent: Boolean(plan.bloodMagicCastSpent),
       extraAppliedTriggerKeys: plan.appliedActivationTriggerKeys ?? [],
+      bloodPlacedTargetIds,
     };
     draft.pendingReaction = {
       id: makeId("rx_post", draft),
@@ -2749,6 +2987,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     bloodMagicCastSpent: Boolean(plan.bloodMagicCastSpent),
     extraAppliedTriggerKeys: plan.appliedActivationTriggerKeys,
     hitTargetIds: plan.targetInjuries.map((t) => t.targetProfile.id),
+    bloodPlacedTargetIds,
   });
 
   if (finalRes.endsReason) {
@@ -4262,12 +4501,36 @@ export function startMultiStepCombatSubAttack(
             mode: "action",
           })
         : `${actionRoll.keptSum} on 2D6`;
+    // M8B.4: `Time Slip` (Sultanate p. 13) on failed opponent Ranged/Melee Attack Success Roll
+    let timeSlipPrompted = false;
+    if (
+      effectiveTargetUnit &&
+      effectiveTargetUnit.profile.side !== attackerProfile.side &&
+      !isUnitNonBlocking(draft.units[effectiveTargetUnit.profile.id], ruleset.statusFlags) &&
+      unitHasTimeSlip(effectiveTargetUnit.profile, ruleset.catalog) &&
+      actionRoll.allDice.length > 0 &&
+      !input.autoDrainSteps
+    ) {
+      const tsFrame = buildTimeSlipInterruptFrame({
+        frameId: makeId("int_timeslip", draft),
+        dedupKey: `time_slip:${draft.turn}:${attackerId}:${effectiveTargetUnit.profile.id}:s${subIdx}:${draft.rngCursor ?? 0}`,
+        assassinProfile: effectiveTargetUnit.profile,
+        attackerProfile,
+        weaponLabel: action.shortLabel,
+      });
+      if (pushInterruptFrame(draft, tsFrame)) {
+        timeSlipPrompted = true;
+      }
+    }
+
     return {
       ok: true,
       state: draft,
-      stage: finalRes.talismanPrompted ? "interrupt" : "done",
+      stage: finalRes.talismanPrompted || timeSlipPrompted ? "interrupt" : "done",
       toastMessage: finalRes.talismanPrompted
         ? `✨ ${action.shortLabel}${subTag}: Failed Risky Roll (${missFace}) — Talisman available to keep Activation!`
+        : timeSlipPrompted
+        ? `⏳ ${action.shortLabel}${subTag}: Missed (${missFace}) — [${effectiveTargetUnit!.profile.code}] Time Slip available!`
         : riskyEnded
         ? `⚠ ${action.shortLabel}${subTag}: Failed Risky Roll (${missFace} — ${finalRes.endsReason} — Activation ends)`
         : `${action.shortLabel}${subTag}: Missed (${missFace} — Activation continues)`,
@@ -4850,9 +5113,67 @@ function proceedFromLandedScatter(input: {
     manualInjuryDice?: readonly number[] | null;
   };
   autoDrainSteps?: boolean;
+  skipPostScatterTimeSlip?: boolean;
   rng?: () => number;
 }): MultiStepCombatResult {
   const { draft, ruleset, action, fin, scatterDistance, candidate } = input;
+
+  // M8B.4: `Time Slip` SCATTER ordering (Sultanate p. 13)
+  if (
+    !input.skipPostScatterTimeSlip &&
+    !input.autoDrainSteps &&
+    fin.effectiveTargetUnitId
+  ) {
+    const origTargetProf = findUnitProfile(draft, fin.effectiveTargetUnitId);
+    const origTargetU = draft.units[fin.effectiveTargetUnitId];
+    const atkProf = findUnitProfile(draft, fin.attackerId);
+    if (
+      origTargetProf &&
+      origTargetU &&
+      atkProf &&
+      origTargetProf.side !== atkProf.side &&
+      !isUnitNonBlocking(origTargetU, ruleset.statusFlags) &&
+      unitHasTimeSlip(origTargetProf, ruleset.catalog)
+    ) {
+      const blastRadius = action.parsed.blastRadiusInches ?? 0;
+      const tsScatterFrame = buildTimeSlipInterruptFrame({
+        frameId: makeId("int_ts_scat", draft),
+        dedupKey: `time_slip_scatter:${draft.turn}:${fin.attackerId}:${origTargetProf.id}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+        assassinProfile: origTargetProf,
+        attackerProfile: atkProf,
+        weaponLabel: fin.shortLabel,
+        isPostScatter: true,
+        payload: {
+          contextKind: "combat_post_scatter_time_slip",
+          fin,
+          action,
+          scatterDistance,
+          landedPoint: candidate.point,
+          angleDeg: candidate.angleDeg,
+          blastRadiusInches: blastRadius,
+          blastIgnoresLoS: Boolean(action.isDemonicAuraGrenade),
+          botScatterVisual: input.botScatterVisual ?? null,
+          step2Overrides: input.step2Overrides ?? null,
+        },
+      });
+      if (pushInterruptFrame(draft, tsScatterFrame)) {
+        return {
+          ok: true,
+          state: draft,
+          stage: "interrupt",
+          toastMessage: `⏳ Scattered ${scatterDistance}" to (${candidate.point.x.toFixed(
+            1
+          )}", ${candidate.point.y.toFixed(1)}") — [${origTargetProf.code}] Time Slip before BLAST hits!`,
+          toastTone: "warn",
+          nextSubAttackRecommended: false,
+          subAttackIndex: fin.subAttackIndex,
+          subAttackTotal: fin.subAttackTotal,
+          endedAttackerActivation: false,
+          botScatterVisual: input.botScatterVisual ?? null,
+        };
+      }
+    }
+  }
 
   const blastOutcome: ResolvedBlastOutcome = {
     blastOccurred: true,
@@ -5753,6 +6074,7 @@ export function resolveMultiStepCombatLedgeFall(input: {
     bloodMagicCastSpent: p.bloodMagicCastSpent,
     extraAppliedTriggerKeys: p.extraAppliedTriggerKeys,
     hitTargetIds: logEntry?.targets.map((t) => t.unitId) ?? [],
+    bloodPlacedTargetIds: p.bloodPlacedTargetIds,
   });
 
   if (logEntry && finalRes.endsReason) {
@@ -6065,6 +6387,7 @@ export function resolveMultiStepCombatPostDamage(input: {
     bloodMagicCastSpent: p.bloodMagicCastSpent,
     extraAppliedTriggerKeys: p.extraAppliedTriggerKeys,
     hitTargetIds: logEntry?.targets.map((t) => t.unitId) ?? [],
+    bloodPlacedTargetIds: p.bloodPlacedTargetIds,
   });
 
   if (logEntry && finalRes.endsReason) {
@@ -6103,6 +6426,7 @@ export function isCombatOwnedInterruptFrame(
     ctx === "combat_step1_eye_of_god" ||
     ctx === "combat_ledge_eye_of_god" ||
     ctx === "combat_petals_of_blood_roses" ||
+    ctx === "combat_post_scatter_time_slip" ||
     ctx === "combat_hit_swap" ||
     ctx === "combat_naamahrite_scourge" ||
     ctx === "combat_talisman"
@@ -7399,6 +7723,88 @@ export function resolveCombatInterruptFrame(input: {
       subAttackIndex: fin.subAttackIndex,
       subAttackTotal: fin.subAttackTotal,
       endedAttackerActivation: finalRes.endedAttackerActivation,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5b. `Time Slip` Post-SCATTER / Pre-BLAST Continuation (`M8B.4`)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_post_scatter_time_slip") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const fin = payload.fin as DeferredCombatFinalizationContext;
+    const action = payload.action as UnitCombatActionOption;
+    const scatterDistance = Number(payload.scatterDistance ?? 1);
+    const landedPoint = payload.landedPoint as { x: number; y: number; z: number };
+    const angleDeg = Number(payload.angleDeg ?? 0);
+    const blastRadiusInches = Number(payload.blastRadiusInches ?? 0);
+    const blastIgnoresLoS = Boolean(payload.blastIgnoresLoS);
+    const assassinId = String(payload.assassinId ?? fin.effectiveTargetUnitId ?? "");
+    const assassinProf = findUnitProfile(draft, assassinId);
+    const assassinU = draft.units[assassinId];
+    let slipNote = "";
+
+    if (input.optionId === "confirm_evade" && assassinProf && assassinU) {
+      const targetDest =
+        input.shiftPoint ??
+        findBestTimeSlipSpot(draft, input.ruleset, assassinId, landedPoint);
+      if (targetDest) {
+        const val = validateTimeSlipDestination(draft, input.ruleset, assassinId, targetDest);
+        if (!val.ok) {
+          return {
+            ok: false,
+            reason: val.reason ?? "Illegal Time Slip destination.",
+            state: input.state,
+            stage: "interrupt",
+            toastMessage: val.reason ?? "Illegal Time Slip destination.",
+            toastTone: "error",
+            nextSubAttackRecommended: false,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            endedAttackerActivation: false,
+          };
+        }
+        assassinU.x = val.x;
+        assassinU.y = val.y;
+        assassinU.z = val.z;
+        assassinU.rot = val.rot;
+        slipNote = `⏳ [${assassinProf.code}] Time Slipped to (${val.x.toFixed(1)}", ${val.y.toFixed(1)}") before BLAST • `;
+      }
+    }
+
+    const refreshedHits = collectBlastHitsAroundPoint({
+      state: draft,
+      ruleset: input.ruleset,
+      attackerSide: fin.attackerSide,
+      point: landedPoint,
+      blastRadiusInches,
+      blastIgnoresLoS,
+    });
+    const refreshedCand: EvaluatedScatterCandidate = {
+      angleDeg,
+      point: landedPoint,
+      legal: true,
+      reason: null,
+      hits: refreshedHits,
+    };
+    const res = proceedFromLandedScatter({
+      draft,
+      ruleset: input.ruleset,
+      action,
+      fin,
+      scatterDistance,
+      candidate: refreshedCand,
+      botScatterVisual:
+        (payload.botScatterVisual as TransientBotScatterVisual | null) ?? null,
+      step2Overrides:
+        (payload.step2Overrides as Parameters<typeof proceedFromLandedScatter>[0]["step2Overrides"]) ??
+        undefined,
+      autoDrainSteps: input.autoDrainSteps,
+      skipPostScatterTimeSlip: true,
+      rng,
+    });
+    return {
+      ...res,
+      toastMessage: slipNote ? `${slipNote}${res.toastMessage}` : res.toastMessage,
     };
   }
 

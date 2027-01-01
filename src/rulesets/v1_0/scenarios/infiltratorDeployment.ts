@@ -39,6 +39,10 @@ import type {
   UnitProfile,
 } from "../../../engine/types";
 import { collectUnitTraitTokens } from "../activationRules";
+import {
+  unitHasHallucinogenDisguise,
+  unitHasSapperForwardPositions,
+} from "../factions/ironSultanatePassives";
 import { findBlockingEnemyGuardianForInfiltrator, unitHasGuardianTraining } from "../factions/mercenariesPassives";
 import { unitHasRedBrigadeGuardDog } from "../factions/newAntiochPassives";
 import {
@@ -61,14 +65,10 @@ export function buildSpecialInfiltratorConstraints(
   ruleset: RulesetConstants,
   deployerProfile: UnitProfile
 ): SpecialInfiltratorConstraints {
-  const depTokens = collectUnitTraitTokens(
+  const hasHallucinogenDisguise = unitHasHallucinogenDisguise(
     deployerProfile,
-    ruleset.catalog,
-    state.rosters[deployerProfile.side].faction
+    ruleset.catalog
   );
-  const hasHallucinogenDisguise =
-    depTokens.ids.has("ab_hallucinogendisguise") ||
-    depTokens.names.has("hallucinogen disguise");
 
   const oppSide = oppositeSide(deployerProfile.side);
   const enemyRepelZones: SpecialInfiltratorConstraints["enemyRepelZones"] = [];
@@ -78,20 +78,20 @@ export function buildSpecialInfiltratorConstraints(
     if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
 
     let minGap = 8.0;
-    const hasBinoculars = unitHasBinoculars(ep, ruleset.catalog);
-    if (hasBinoculars) minGap = Math.max(minGap, 16.0);
-    const isGuardianCompanion = unitHasGuardianTraining(ep, ruleset.catalog);
-    if (isGuardianCompanion) minGap = Math.max(minGap, 12.0);
-    const isRedBrigadeGuardDog = unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
-    if (isRedBrigadeGuardDog) minGap = Math.max(minGap, 16.0);
+    if (!hasHallucinogenDisguise) {
+      const hasBinoculars = unitHasBinoculars(ep, ruleset.catalog);
+      if (hasBinoculars) minGap = Math.max(minGap, 16.0);
+      const isGuardianCompanion = unitHasGuardianTraining(ep, ruleset.catalog);
+      if (isGuardianCompanion) minGap = Math.max(minGap, 12.0);
+      const isRedBrigadeGuardDog = unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
+      if (isRedBrigadeGuardDog) minGap = Math.max(minGap, 16.0);
+    }
 
+    const isAntiInfil = !hasHallucinogenDisguise && minGap > 8.0;
     enemyRepelZones.push({
       unitId: ep.id,
       minGapInches: minGap,
-      checkLoS:
-        isRedBrigadeGuardDog || hasBinoculars || isGuardianCompanion
-          ? false
-          : !hasHallucinogenDisguise,
+      checkLoS: isAntiInfil ? false : !hasHallucinogenDisguise,
     });
   }
 
@@ -99,6 +99,35 @@ export function buildSpecialInfiltratorConstraints(
     ignoreEnemyLoS: hasHallucinogenDisguise,
     enemyRepelZones,
   };
+}
+
+/**
+ * Sultanate Sapper `Forward Positions` (Sultanate p. 14):
+ * Returns `true` when `footprint` touches a terrain piece with physical height >= 0.5"
+ * above ground (explicitly excluding sunken `-2.0"` trenches and infinite-height smoke).
+ */
+export function isFootprintTouchingForwardPositionsTerrain(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  footprint: { center: Point2D; rot: number; base: UnitProfile["base"] }
+): boolean {
+  const trenchTag = ruleset.movement.trenchTag || "trench";
+  const infTags = new Set(ruleset.los?.infiniteHeightTags ?? ["smoke"]);
+  for (const piece of state.terrain) {
+    if (piece.points.length < 3) continue;
+    if (piece.tags.some((t) => infTags.has(t))) continue;
+    // Exclude sunken trench floors (floorZ < -0.05 or trenchTag with no above-ground >= 0.5" structure)
+    if (piece.floorZ < -0.05 || (piece.tags.includes(trenchTag) && piece.blockingZ < 0.5 - 1e-4)) {
+      continue;
+    }
+    const physicalHeightAboveGround = Math.max(piece.floorZ, piece.blockingZ);
+    if (physicalHeightAboveGround < 0.5 - 1e-4) continue;
+    const dist = measureBaseRimDistanceToPolygon2D(footprint, piece.points);
+    if (dist <= 0.06) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /* ============================================================================
@@ -315,6 +344,94 @@ export function evaluateInfiltratorDeployment(
       tier: "own_dz",
       deployedViaSpecialInfiltrator: false,
       statusPillText: "✓ Own DZ",
+    };
+  }
+
+  const hasHallucinogenDisguise = unitHasHallucinogenDisguise(
+    profile,
+    ruleset.catalog
+  );
+  const effTokens = collectUnitTraitTokens(
+    profile,
+    ruleset.catalog,
+    state.rosters[profile.side].faction
+  );
+  const hasInfiltratorKw =
+    (profile.keywords ?? []).some((k) => k.trim().toUpperCase() === "INFILTRATOR") ||
+    effTokens.ids.has("up_infiltrator") ||
+    effTokens.ids.has("ab_assassinacolytes") ||
+    Boolean(
+      (
+        state.scenarioState?.customData as
+          | { cartographyInfiltratorIds?: Record<string, string[]> }
+          | undefined
+      )?.cartographyInfiltratorIds?.[profile.side]?.includes(profile.id)
+    );
+  const isSapperForwardPositionsOnly =
+    unitHasSapperForwardPositions(profile, ruleset.catalog) &&
+    !hasInfiltratorKw &&
+    !hasHallucinogenDisguise;
+
+  // 5b. `Hallucinogen Disguise` (Assassins of Alamut p. 17):
+  // Deploying via INFILTRATOR ignores ALL other Infiltrator restrictions (enemy LoS,
+  // Guard Dogs, Binoculars, Guardian, +6" band, Objective/terrain buffers) — ONLY >= 8.0" from enemies!
+  if (hasHallucinogenDisguise) {
+    const oppSide = oppositeSide(profile.side);
+    for (const enemyProf of state.rosters[oppSide].profiles) {
+      const eu = state.units[enemyProf.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+      const gap2D = measureBaseEdgeGap2D(footprint, {
+        center: { x: eu.x, y: eu.y },
+        rot: eu.rot,
+        base: enemyProf.base,
+      }).gap2D;
+      const gap3D = measureBaseEdgeGap3D(gap2D, z, eu.z);
+      if (gap3D < 8.0 - 1e-6) {
+        return illegal(
+          `Hallucinogen Disguise must deploy ≥8.0" from enemy [${enemyProf.code}] (${gap3D.toFixed(1)}").`,
+          `✗ <8" from [${enemyProf.code}]`
+        );
+      }
+    }
+    return {
+      ok: true,
+      z,
+      rot,
+      tier: "special_board_wide",
+      deployedViaSpecialInfiltrator: true,
+      statusPillText: '✓ Hallucinogen Disguise (≥8")',
+    };
+  }
+
+  // 5c. `Sultanate Sapper` `Forward Positions` (Sultanate p. 14):
+  // Up to 6.0" outside Own DZ AND in contact with a terrain piece >= 0.5" high above ground.
+  if (isSapperForwardPositionsOnly) {
+    const inSapperBand = isBaseWhollyWithinExpandedZoneBand(
+      footprint,
+      ownDz,
+      6.0,
+      state.board,
+      enemyDz
+    );
+    if (!inSapperBand) {
+      return illegal(
+        'Forward Positions: Sultanate Sapper must deploy within Own DZ or up to 6" outside Own DZ.',
+        '✗ Outside +6" DZ'
+      );
+    }
+    if (!isFootprintTouchingForwardPositionsTerrain(state, ruleset, footprint)) {
+      return illegal(
+        'Forward Positions: Outside Own DZ, Sultanate Sapper must touch terrain ≥0.5" high.',
+        '✗ Must Touch ≥0.5" Terrain'
+      );
+    }
+    return {
+      ok: true,
+      z,
+      rot,
+      tier: "normal_dz_plus_6",
+      deployedViaSpecialInfiltrator: false,
+      statusPillText: '✓ Forward Positions (+6" Terrain)',
     };
   }
 
@@ -543,8 +660,12 @@ export function findBestSpecialInfiltratorPlacement(
         )
       : [];
 
-  // 1. If special_allowed, deterministically scan covert midfield & objective-adjacent spots first!
-  if (infilMode === "special") {
+  const hasHallucinogenDisguise = unitHasHallucinogenDisguise(
+    profile,
+    ruleset.catalog
+  );
+  // 1. If special_allowed (or Hallucinogen Disguise), deterministically scan covert midfield & objective-adjacent spots first!
+  if (infilMode === "special" || hasHallucinogenDisguise) {
     const midCandidates: Point2D[] = [];
     // Rings just outside Objective buffers (or near midfield if 0 objectives)
     const ringRadius = objBuf > 0 ? objBuf + 1.25 : 2.5;
@@ -744,14 +865,20 @@ function collectInternalInfiltratorExclusions(
   profile: UnitProfile,
   opts?: CollectInfiltratorExclusionDiscsOptions
 ): InternalExclusionConstraint[] {
+  const hasHallucinogenDisguise = unitHasHallucinogenDisguise(
+    profile,
+    ruleset.catalog
+  );
   const mode =
     opts?.infiltratorMode ??
     state.scenarioState?.deployment?.infiltratorMode ??
     "normal";
   const useNormalFallback =
-    opts?.useNormalFallback ??
-    (mode === "normal" || state.scenarioState?.deployment?.wave === "standard");
-  const isSpecialBoardWide = mode === "special" && !useNormalFallback;
+    !hasHallucinogenDisguise &&
+    (opts?.useNormalFallback ??
+      (mode === "normal" || state.scenarioState?.deployment?.wave === "standard"));
+  const isSpecialBoardWide =
+    hasHallucinogenDisguise || (mode === "special" && !useNormalFallback);
 
   const { rx: uRx, ry: uRy } = getBaseRadiiInches(profile.base);
   const unitR = Math.max(uRx, uRy);
@@ -765,9 +892,11 @@ function collectInternalInfiltratorExclusions(
     const { rx: eRx, ry: eRy } = getBaseRadiiInches(ep.base);
     const enemyR = Math.max(eRx, eRy);
 
-    const hasBino = unitHasBinoculars(ep, ruleset.catalog);
-    const hasGuardDog = unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
-    const hasGuardian = unitHasGuardianTraining(ep, ruleset.catalog);
+    const hasBino = !hasHallucinogenDisguise && unitHasBinoculars(ep, ruleset.catalog);
+    const hasGuardDog =
+      !hasHallucinogenDisguise && unitHasRedBrigadeGuardDog(ep, ruleset.catalog);
+    const hasGuardian =
+      !hasHallucinogenDisguise && unitHasGuardianTraining(ep, ruleset.catalog);
 
     let antiAura = 0;
     if (hasBino || hasGuardDog) antiAura = Math.max(antiAura, 16.0);
@@ -810,7 +939,7 @@ function collectInternalInfiltratorExclusions(
     }
   }
 
-  if (isSpecialBoardWide) {
+  if (isSpecialBoardWide && !hasHallucinogenDisguise) {
     const objBuf = opts?.specialObjectiveBufferInches ?? 0;
     if (objBuf > 0) {
       for (const g of collectObjectiveGroups(state)) {
@@ -954,20 +1083,26 @@ export function clampInfiltratorDeploymentCursor(
     };
   }
 
+  const hasHallucinogenDisguise = unitHasHallucinogenDisguise(
+    profile,
+    ruleset.catalog
+  );
   const infiltratorMode: InfiltratorDeploymentMode =
     input.infiltratorMode ??
     state.scenarioState?.deployment?.infiltratorMode ??
     "normal";
   const useNormalFallback =
-    input.useNormalFallback ??
-    (infiltratorMode === "normal" ||
-      state.scenarioState?.deployment?.wave === "standard");
+    !hasHallucinogenDisguise &&
+    (input.useNormalFallback ??
+      (infiltratorMode === "normal" ||
+        state.scenarioState?.deployment?.wave === "standard"));
   const bandInches =
     input.infiltratorBandInches ??
     state.scenarioState?.deployment?.infiltratorBandInches ??
     6.0;
   const allowAnywhereOnBoard =
-    infiltratorMode === "special" && !useNormalFallback;
+    hasHallucinogenDisguise ||
+    (infiltratorMode === "special" && !useNormalFallback);
 
   const boardClamped = clampPointToDeploymentBounds(
     state,

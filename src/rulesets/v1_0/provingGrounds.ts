@@ -20,6 +20,11 @@ import {
   buildIronSultanate5eBenchState,
 } from "./provingGrounds/ironSultanate";
 import {
+  MECHANICS_8B_CHECKLIST,
+  MECHANICS_8B_TOUR_STEPS,
+  buildMechanics8bInitialBenchState,
+} from "./provingGrounds/mechanics8b";
+import {
   MERCENARIES_5I_CHECKLIST,
   MERCENARIES_5I_TOUR_STEPS,
   buildMercenaries5iBenchState,
@@ -146,6 +151,16 @@ export const PROVING_GROUND_BENCHES: readonly ProvingGroundBenchSpec[] = [
     checklist: [...FX_SHOWCASE_7F_CHECKLIST],
     tourSteps: FX_SHOWCASE_7F_TOUR_STEPS,
     buildState: buildFxShowcase7fInitialBenchState,
+  },
+  {
+    id: "mechanics_v0_2",
+    title: "⚙ v0.2 Tactical Mechanics",
+    subtitle:
+      '12 Per-Step Micro-Dioramas • FIRETEAM, 3D Ramp Knockback, SKIRMISHER Evade, Hit-Swaps, Black Grail Shield & Othismos, Turn Hijacks, Out-of-Activation Commands, Martyrdom, Goetic Grimoire, Sin Eater & Assassins of Alamut',
+    benchCategory: "mechanics",
+    checklist: [...MECHANICS_8B_CHECKLIST],
+    tourSteps: MECHANICS_8B_TOUR_STEPS,
+    buildState: buildMechanics8bInitialBenchState,
   },
 ];
 

@@ -85,6 +85,17 @@ export const PAID_UNIT_ENTRY_UPGRADES: readonly UnitEntryUpgradeDef[] = [
     forBaseModelIds: ["md_azeb"],
   },
   {
+    id: "ab_assassinacolytes",
+    name: "Assassin Acolytes",
+    cost: 10,
+    currency: "ducats",
+    addedKeywords: ["INFILTRATOR"],
+    rulesText:
+      "Up to 3 Azebs in an Assassins of Alamut Warband may gain the INFILTRATOR Keyword for +10 Ducats each.",
+    forBaseModelIds: ["md_azeb"],
+    requiredFactionId: "fc_ironsultanate_fv_assassinsofalamut",
+  },
+  {
     id: "ab_maddeningbuzzing",
     name: "Maddening Buzzing",
     cost: 10,
@@ -1418,7 +1429,8 @@ export function resolveUnitToughStatus(
 
   const hasElixir =
     (eqIds.has("eq_elixirofalkhidr") || eqNames.has("elixir of al khidr")) &&
-    !flags.includes("elixir_declined");
+    !flags.includes("elixir_declined") &&
+    !isUnitEquipmentDisabled(resolvedState, "eq_elixirofalkhidr");
   if (hasElixir) pushSource("Elixir of Al-Khidr");
 
   const hasMassiveSize =
@@ -1716,6 +1728,7 @@ export function resolveEffectiveUnitKeywords(
       })),
   ];
   let hasElixirOfAlKhidr = false;
+  let hasHashashinLeaf = false;
   for (const eq of allEquipTokens) {
     if (
       eq.id === "eq_lockofsamsonshair" ||
@@ -1803,6 +1816,9 @@ export function resolveEffectiveUnitKeywords(
     }
     if (eq.id === "eq_elixirofalkhidr" || eq.norm === "elixir of al khidr") {
       hasElixirOfAlKhidr = true;
+    }
+    if (eq.id === "eq_hashashinleaf" || eq.norm === "hashashin leaf") {
+      hasHashashinLeaf = true;
     }
   }
   for (const abRef of [
@@ -2007,12 +2023,39 @@ export function resolveEffectiveUnitKeywords(
   }
 
   // Elixir of Al-Khidr (House of Wisdom p. 26): grants TOUGH unless ARTIFICIAL or declined
+  const unitStForKeywords = state?.units?.[profile.id];
   if (
     hasElixirOfAlKhidr &&
     !out.has("ARTIFICIAL") &&
-    !(state?.units?.[profile.id]?.flags ?? []).includes("elixir_declined")
+    !(unitStForKeywords?.flags ?? []).includes("elixir_declined") &&
+    !isUnitEquipmentDisabled(unitStForKeywords, "eq_elixirofalkhidr")
   ) {
     out.add("TOUGH");
+  }
+
+  // Hashashin Leaf (Assassins of Alamut p. 18): consumable deployment activation granting STRONG
+  if (
+    (hasHashashinLeaf &&
+      !(unitStForKeywords?.flags ?? []).includes("hashashin_leaf_declined") &&
+      ((unitStForKeywords?.flags ?? []).includes("hashashin_leaf_active") ||
+        !isUnitEquipmentDisabled(unitStForKeywords, "eq_hashashinleaf"))) ||
+    (unitStForKeywords?.flags ?? []).includes("hashashin_leaf_active")
+  ) {
+    out.add("STRONG");
+  }
+
+  // Cartography & Geometry (House of Wisdom p. 22): pre-battle INFILTRATOR grant for up to 2 <= 32mm models
+  const cartoIds = (
+    state?.scenarioState?.customData as
+      | { cartographyInfiltratorIds?: Record<string, string[]> }
+      | undefined
+  )?.cartographyInfiltratorIds;
+  const sideCarto = cartoIds?.[profile.side];
+  if (
+    (Array.isArray(sideCarto) && sideCarto.includes(profile.id)) ||
+    (unitStForKeywords?.flags ?? []).includes("cartography_infiltrator")
+  ) {
+    out.add("INFILTRATOR");
   }
 
   // Body of Gold -> adds GOLEM and removes TOUGH; GOLEM never has TOUGH (Rulebook v1.1 / Shroud of Balak p. 42)
@@ -2432,6 +2475,60 @@ export function resolveMergedFactionArmouryEntries(
     }
   }
 
+  // Ensure v1.1 Iron Sultanate subfaction Battlekit tables (Sultanate pp. 18, 20-21, 26)
+  // are present in merged faction armouries even if omitted from raw subfaction armoury delta arrays.
+  const ensureCatalogItem = (itemId: string): void => {
+    if (map.has(itemId)) return;
+    const eq = catalog.equipment[itemId];
+    if (!eq) return;
+    map.set(itemId, {
+      itemId: eq.id,
+      name: eq.name,
+      category: eq.category,
+      cost: eq.cost ?? null,
+      currency: eq.currency ?? null,
+      limit: eq.limit ?? null,
+      stipulations: eq.stipulations ?? [],
+    });
+  };
+  if (chain.includes("fc_ironsultanate_fv_defendersoftheironwall")) {
+    ensureCatalogItem("eq_ironwallkalkan");
+    ensureCatalogItem("eq_bannerofdesertwind");
+    ensureCatalogItem("eq_mobilesultanategrandcannon");
+  }
+  if (chain.includes("fc_ironsultanate_fv_assassinsofalamut")) {
+    ensureCatalogItem("eq_bowofalamut");
+    ensureCatalogItem("eq_goldenkhanjar");
+    ensureCatalogItem("eq_hashashinleaf");
+  }
+  if (chain.includes("fc_ironsultanate_fv_houseofwisdom")) {
+    ensureCatalogItem("eq_elixirofalkhidr");
+    ensureCatalogItem("eq_fireshield");
+  }
+  if (chain.includes("fc_courtofthesevenheadedserpent_fv_thesilkbedofsloth")) {
+    ensureCatalogItem("eq_iscariotsrope");
+  }
+  if (chain.includes("fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy")) {
+    ensureCatalogItem("eq_brandofmoloch");
+  }
+  if (chain.includes("fc_trenchpilgrim") && !map.has("eq_martyrdomdevice")) {
+    const eq = catalog.equipment["eq_martyrdomdevice"];
+    if (eq) {
+      map.set("eq_martyrdomdevice", {
+        itemId: eq.id,
+        name: eq.name,
+        category: eq.category,
+        cost: eq.cost ?? 25,
+        currency: eq.currency ?? "ducats",
+        limit: eq.limit ?? null,
+        stipulations:
+          eq.stipulations && eq.stipulations.length > 0
+            ? eq.stipulations
+            : ["Ecclesiastic Prisoners only"],
+      });
+    }
+  }
+
   return [...map.values()];
 }
 
@@ -2597,8 +2694,15 @@ export function evaluateStipulationEligibility(input: {
       };
     }
 
-    // Iron Sultanate Battlekit restrictions (v1.1 Compendium pp. 15-19, 25)
+    // Iron Sultanate Battlekit restrictions (v1.1 Compendium pp. 15-19, 25-26)
     const rawMid = profile.modelId?.trim().toLowerCase() ?? "";
+    if (lowerItemId === "eq_elixirofalkhidr" && unitKeywords.has("ARTIFICIAL")) {
+      return {
+        eligible: false,
+        reason:
+          "Elixir of Al-Khidr cannot be used by models with the ARTIFICIAL Keyword.",
+      };
+    }
     if (
       factionId === "fc_ironsultanate_fv_defendersoftheironwall" &&
       (lowerItemId === "eq_cloakofalamut" || lowerItemId === "eq_windamulet")
@@ -4109,6 +4213,63 @@ export function validateUnitLoadout(input: {
       violations.push(
         `Exceeds ${standardHandsMax} Melee hands (${meleeHandsUsed}/${standardHandsMax} hands used).`
       );
+    }
+  }
+
+  // Art of Assassination (Assassins of Alamut p. 17):
+  // Max 1 Art of Assassination ability per Assassin/Master Assassin, and no duplicate across the Warband.
+  const ART_OF_ASSASSINATION_IDS = new Set([
+    "up_hallucinogendisguise",
+    "up_mirageoftime",
+    "up_secretpaths",
+    "up_thunderboltofalamut",
+  ]);
+  const unitArtIds = Array.from(
+    new Set(
+      [
+        ...(profile.loadout?.upgrades ?? []).map((u) => u.id.trim().toLowerCase()),
+        ...(profile.purchasedUpgrades ?? []).map((u) => u.trim().toLowerCase()),
+      ].filter((id) => ART_OF_ASSASSINATION_IDS.has(id))
+    )
+  );
+  if (unitArtIds.length > 0) {
+    const artBaseId = resolveBaseArchetypeModelId(catalog, profile);
+    const rawMidLow = (profile.modelId ?? "").trim().toLowerCase();
+    const isAssassinModel =
+      artBaseId === "md_sultanateassassin" ||
+      artBaseId === "md_masterassassin" ||
+      rawMidLow === "md_sultanateassassin" ||
+      rawMidLow === "md_masterassassin" ||
+      rawMidLow === "md_sultanateassassin_mv_masterassassin";
+    if (!isAssassinModel) {
+      violations.push(
+        "Art of Assassination abilities can only be taken by a Sultanate Assassin or Master Assassin."
+      );
+    }
+    if (unitArtIds.length > 1) {
+      violations.push(
+        `Each Assassin may have at most 1 Art of Assassination ability (has ${unitArtIds.length}).`
+      );
+    }
+    if (state) {
+      const sideProfiles = state.rosters[profile.side]?.profiles ?? [];
+      for (const artId of unitArtIds) {
+        const dup = sideProfiles.find(
+          (other) =>
+            other.id !== profile.id &&
+            ((other.loadout?.upgrades ?? []).some(
+              (u) => u.id.trim().toLowerCase() === artId
+            ) ||
+              (other.purchasedUpgrades ?? []).some(
+                (u) => u.trim().toLowerCase() === artId
+              ))
+        );
+        if (dup) {
+          violations.push(
+            `Art of Assassination ability "${artId}" is already taken by [${dup.code}] (must be unique across the Warband).`
+          );
+        }
+      }
     }
   }
 
@@ -5895,6 +6056,48 @@ export function validateWarbandRoster(input: {
         );
       }
       seenFtUnit.add(p.id);
+    }
+  }
+
+  // Iron Sultanate Variant Roster Validations (Assassins of Alamut p. 17)
+  if (factionId === "fc_ironsultanate_fv_assassinsofalamut") {
+    const ART_OF_ASSASSINATION_IDS = [
+      "up_hallucinogendisguise",
+      "up_mirageoftime",
+      "up_secretpaths",
+      "up_thunderboltofalamut",
+    ];
+    const seenArt = new Map<string, string>();
+    let acolyteAzebCount = 0;
+    for (const p of profiles) {
+      const pUpIds = new Set([
+        ...(p.loadout?.upgrades ?? []).map((u) => u.id.trim().toLowerCase()),
+        ...(p.purchasedUpgrades ?? []).map((u) => u.trim().toLowerCase()),
+      ]);
+      for (const artId of ART_OF_ASSASSINATION_IDS) {
+        if (!pUpIds.has(artId)) continue;
+        const prevCode = seenArt.get(artId);
+        if (prevCode) {
+          rosterViolations.push(
+            `Art of Assassination "${artId}" cannot be duplicated across [${prevCode}] and [${p.code}].`
+          );
+        } else {
+          seenArt.set(artId, p.code);
+        }
+      }
+      if (
+        resolveBaseArchetypeModelId(catalog, p) === "md_azeb" &&
+        (pUpIds.has("ab_assassinacolytes") ||
+          pUpIds.has("up_infiltrator") ||
+          (p.keywords ?? []).some((k) => k.trim().toUpperCase() === "INFILTRATOR"))
+      ) {
+        acolyteAzebCount += 1;
+      }
+    }
+    if (acolyteAzebCount > 3) {
+      rosterViolations.push(
+        `Assassin Acolytes allows at most 3 Azebs with INFILTRATOR (found ${acolyteAzebCount}).`
+      );
     }
   }
 

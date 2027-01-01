@@ -1369,8 +1369,8 @@ describe("Pass M6D: Shared evaluateMove / evaluateAttack Parity & Declarative TC
         }
         assert.equal(
           totalNonBookkeepingNotices,
-          133,
-          "3-set Allowlist campaign notice count must remain 133 post-M8B.3a Unified Goetic Grimoire & Goetic Warlock promotion"
+          115,
+          "3-set Allowlist campaign notice count must remain 115 post-M8B.4 Assassins of Alamut & Sultanate promotion"
         );
       }
     }

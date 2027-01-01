@@ -646,11 +646,11 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
       expectedQuip: string;
     }> = [
       {
-        label: "Alamut Temporal Assassin",
+        label: "Sultanate Set Mine (M8C.1 dynamic-terrain parked)",
         factionId: "fc_ironsultanate_fv_assassinsofalamut",
         loadout: {
           ...emptyLoadout,
-          abilities: [{ id: "ab_temporalassassin", name: "Temporal Assassin" }],
+          abilities: [{ id: "ab_setmine", name: "Set Mine" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.sultanate_assassins,
       },

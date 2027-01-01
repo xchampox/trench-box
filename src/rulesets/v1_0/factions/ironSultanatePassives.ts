@@ -76,6 +76,7 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "up_alchemicalformulae_startlingspeed",
   "up_alchemicalformulae_hypnoticeyes",
   "up_alchemicalformulae_elementalresistance",
+  "up_alchemicalformulae_enslavedmind",
   "up_philosophypoetryandtheology",
   "ab_philosophypoetryandtheology",
   "up_schoolofmedicine",
@@ -83,6 +84,8 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "up_alchemicalformulae_secretsoftakwin",
   "up_secretsoftakwin",
   "ab_secretsoftakwin",
+  "up_cartographyandgeometry",
+  "ab_cartographyandgeometry",
   "ab_lightskirmishers",
   "up_lightskirmishers",
   "up_skirmisher",
@@ -91,6 +94,22 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "ab_whirlingdervishes",
   "up_mirageoftime",
   "up_thunderboltofalamut",
+  "up_hallucinogendisguise",
+  "ab_hallucinogendisguise",
+  "up_secretpaths",
+  "ab_secretpaths",
+  "ab_temporalassassin",
+  "ab_timeslip",
+  "eq_bowofalamut",
+  "ab_temporalslipstream",
+  "eq_assassinsdagger",
+  "ab_slashingattack",
+  "eq_windamulet",
+  "eq_hashashinleaf",
+  "eq_elixirofalkhidr",
+  "ab_rapidredeployment",
+  "ab_forwardpositions",
+  "rl_killingsquad",
 ];
 
 export type IronSultanateSpecialActionId =
@@ -116,7 +135,6 @@ export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
   "up_alchemicalformulae_inhumanstrength",
   "up_alchemicalformulae_terrifyingappearance",
   "up_alchemicalformulae_sealofsolomon",
-  "up_alchemicalformulae_enslavedmind",
   "up_alchemicalformulae_humanhands",
   "up_alchemicalformulae_massivesize",
   "up_alchemicalformulae_wings",
@@ -133,7 +151,6 @@ export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
   "rl_sipahi",
   "rl_alamutalone",
   "rl_flockofassassins",
-  "rl_killingsquad",
   "rl_masterassassin",
 ];
 
@@ -783,6 +800,160 @@ export function unitHasThunderboltOfAlamut(
   catalog?: RulesetCatalog
 ): boolean {
   return hasToken(profile, catalog, ["up_thunderboltofalamut"], ["thunderbolt of alamut"]);
+}
+
+export function unitIsSultanateAssassinOrMaster(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const raw = normId(profile.modelId ?? "");
+  if (
+    raw === "md_sultanateassassin" ||
+    raw === "md_masterassassin" ||
+    raw === "md_sultanateassassin_mv_masterassassin"
+  ) {
+    return true;
+  }
+  if (catalog) {
+    const base = resolveBaseArchetypeModelId(catalog, profile);
+    if (base === "md_sultanateassassin" || base === "md_masterassassin") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function unitHasTemporalAssassin(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitIsSultanateAssassinOrMaster(profile, catalog) ||
+    hasToken(profile, catalog, ["ab_temporalassassin"], ["temporal assassin"])
+  );
+}
+
+export function unitHasTimeSlip(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitIsSultanateAssassinOrMaster(profile, catalog) ||
+    hasToken(profile, catalog, ["ab_timeslip"], ["time slip"])
+  );
+}
+
+export function unitHasBowOfAlamut(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_bowofalamut", "ab_temporalslipstream"],
+    ["bow of alamut", "temporal slipstream"]
+  );
+}
+
+export function unitHasAssassinsDagger(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_assassinsdagger", "ab_slashingattack"],
+    ["assassin s dagger", "assassins dagger", "slashing attack"]
+  );
+}
+
+export function unitHasHallucinogenDisguise(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_hallucinogendisguise", "ab_hallucinogendisguise"],
+    ["hallucinogen disguise"]
+  );
+}
+
+export function unitHasSecretPaths(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_secretpaths", "ab_secretpaths"],
+    ["secret paths"]
+  );
+}
+
+export function unitHasWindAmulet(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(profile, catalog, ["eq_windamulet"], ["wind amulet"]);
+}
+
+export function unitHasHashashinLeaf(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(profile, catalog, ["eq_hashashinleaf"], ["hashashin leaf"]);
+}
+
+export function unitHasElixirOfAlKhidr(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(profile, catalog, ["eq_elixirofalkhidr"], ["elixir of al khidr"]);
+}
+
+export function unitHasCartographyAndGeometry(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_cartographyandgeometry", "ab_cartographyandgeometry"],
+    ["cartography and geometry", "cartography geometry"]
+  );
+}
+
+export function unitHasRapidRedeployment(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitIsSilahdar(profile) ||
+    hasToken(profile, catalog, ["ab_rapidredeployment"], ["rapid redeployment"])
+  );
+}
+
+export function unitHasSapperForwardPositions(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitIsSultanateSapper(profile, catalog) ||
+    hasToken(profile, catalog, ["ab_forwardpositions"], ["forward positions"])
+  );
+}
+
+export function unitHasEnslavedMind(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["up_alchemicalformulae_enslavedmind"],
+    ["enslaved mind"]
+  );
 }
 
 // Defenders of the Iron Wall

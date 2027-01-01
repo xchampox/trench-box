@@ -149,6 +149,7 @@ export function buildProgressFingerprint(state: MatchState): string {
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
     `${ja ? `${ja.unitIds.join(",")}:${ja.endedUnitIds.join(",")}:${JSON.stringify(ja.hitsInflictedByUnitId)}` : ""}|` +
     `${(state.interruptStack ?? []).map((f) => `${f.frameId}:${f.kind}:${f.controllerSide}:${f.evadeSpec?.rolledAllowanceInches ?? ""}:${f.forcedMoveSpec?.maxInches ?? ""}`).join(";")}|` +
+    `${state.offBoardReserves ? Object.entries(state.offBoardReserves).sort(([a], [b]) => a.localeCompare(b)).map(([id, r]) => `${id}:${r.side}:${r.minTurn}:${r.blockedTurn ?? ""}`).join(";") : ""}|` +
     `${state.forcedNextActivation ? `${state.forcedNextActivation.side}:${state.forcedNextActivation.unitId}:${state.forcedNextActivation.resumeSideAfter ?? ""}` : ""}|` +
     `${state.forcedFirstMoveCompulsion ? `${state.forcedFirstMoveCompulsion.targetSide}:${state.forcedFirstMoveCompulsion.towardsUnitId}:${state.forcedFirstMoveCompulsion.turn}` : ""}|` +
     `${Object.entries(state.units).filter(([, u]) => (u.disabledEquipmentIds?.length ?? 0) > 0).sort(([a], [b]) => a.localeCompare(b)).map(([id, u]) => `${id}:${u.disabledEquipmentIds!.join(",")}`).join(";")}|` +

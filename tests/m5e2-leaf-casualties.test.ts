@@ -216,7 +216,7 @@ describe("Milestone 5E.2 — Leaf Casualties & Strict All-or-Nothing Allowlist A
       assert.equal(IRON_SULTANATE_CAMPAIGN_IDS.includes(campId), true);
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(campId), true);
     }
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_rapidredeployment"), false, "ab_rapidredeployment stays ⚠ v0.1");
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_rapidredeployment"), true, "ab_rapidredeployment promoted in M8B.4");
   });
 
   it("2. Iron Sultanate: Additional Arm 2-weapon Shoot (including AUTOMATIC), Banner of Desert Wind 12\" -1\" Move (undo-safe), Martial Prowess, and Prize Specimens", () => {

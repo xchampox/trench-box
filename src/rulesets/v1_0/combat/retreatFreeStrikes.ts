@@ -464,6 +464,15 @@ export function collectEligibleRetreatFreeStrikes(input: {
       strikesQueue: [],
     };
   }
+  if (
+    state.activeActivation?.unitId === retreatingUnitId &&
+    state.activeActivation.appliedTriggers.includes("slashing_attack_active")
+  ) {
+    return {
+      exemptReason: "Slashing Attack (Assassin's Dagger — no Free Strikes)",
+      strikesQueue: [],
+    };
+  }
 
   const engagedEnemies = getEngagedOpposingUnits(
     state,

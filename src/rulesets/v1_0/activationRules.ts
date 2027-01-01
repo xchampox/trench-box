@@ -1894,17 +1894,32 @@ export function resolveEffectiveUnitMoveCharacteristic(
     (hasFlyReplacement &&
       (Math.abs(profile.move - rawCatalogBase) < 0.01 ||
         (!hasLegWound && profile.move < charBaseInches)));
-  const effectiveMoveCharacteristicInches = atUnbakedBaseline
+  let effectiveMoveCharacteristicInches = atUnbakedBaseline
     ? Math.max(0, roundCoord(charBaseInches + charDelta))
     : roundCoord(Math.max(0, profile.move));
+
+  // Wind Amulet (`Gusts of Wind`, Sultanate p. 10): +3" Movement Characteristic for the rest of the Activation
+  if (
+    state?.activeActivation?.unitId === profile.id &&
+    state.activeActivation.appliedTriggers.includes("wind_amulet_active")
+  ) {
+    effectiveMoveCharacteristicInches = roundCoord(
+      effectiveMoveCharacteristicInches + 3
+    );
+    modifiers.push({ label: 'Wind Amulet (+3")', deltaInches: 3 });
+  }
 
   return {
     charBaseInches,
     effectiveMoveCharacteristicInches,
     unbakedDeltaApplied:
-      atUnbakedBaseline &&
-      (charDelta !== 0 ||
-        (hasFlyReplacement && Math.abs(profile.move - charBaseInches) >= 0.01)),
+      (atUnbakedBaseline &&
+        (charDelta !== 0 ||
+          (hasFlyReplacement && Math.abs(profile.move - charBaseInches) >= 0.01))) ||
+      Boolean(
+        state?.activeActivation?.unitId === profile.id &&
+          state.activeActivation.appliedTriggers.includes("wind_amulet_active")
+      ),
     modifiers,
   };
 }
@@ -2471,14 +2486,31 @@ export function evaluateMove(
     }
   }
 
-  const dashCanLeaveEngagement = !isEngagedAtStart || ignoresEngagement;
+  const hasSlashingAttackDashRetreat = Boolean(
+    evalState.activeActivation?.unitId === unitId &&
+      evalState.activeActivation.appliedTriggers.includes("slashing_attack_active")
+  );
+  const dashCanLeaveEngagement =
+    !isEngagedAtStart || ignoresEngagement || hasSlashingAttackDashRetreat;
   if (
     !dashBlockedReason &&
     requestedIntent === "dash" &&
-    dashLeavesEngagementBlocked
+    dashLeavesEngagementBlocked &&
+    !hasSlashingAttackDashRetreat
   ) {
     dashBlockedReason =
       'Dash cannot be used to leave ≤1" engagement (use Retreat instead).';
+  }
+  if (
+    !dashBlockedReason &&
+    requestedIntent === "dash" &&
+    isEngagedAtStart &&
+    hasSlashingAttackDashRetreat &&
+    toPose &&
+    engagedDestKind === "invalid"
+  ) {
+    dashBlockedReason =
+      'Slashing Attack Dash-Retreat must finish >1" from all enemy models.';
   }
   if (
     !dashBlockedReason &&
@@ -2829,10 +2861,61 @@ export interface ChargeTargetCandidate {
   interposingScreens: { unitId: string; code: string; name: string; minGap3D: number }[];
 }
 
+export interface TemporalAssassinActivationState {
+  active: boolean;
+  target2Id: string | null;
+  weaponId: string | null;
+  weaponSlotKey: string | null;
+  phase2Active: boolean;
+  completed: boolean;
+}
+
+export function getTemporalAssassinActivationState(
+  act: MatchState["activeActivation"] | null | undefined
+): TemporalAssassinActivationState {
+  if (!act) {
+    return {
+      active: false,
+      target2Id: null,
+      weaponId: null,
+      weaponSlotKey: null,
+      phase2Active: false,
+      completed: false,
+    };
+  }
+  let target2Id: string | null = null;
+  let weaponId: string | null = null;
+  let weaponSlotKey: string | null = null;
+  let phase2Active = false;
+  let completed = false;
+  for (const trig of act.appliedTriggers) {
+    if (trig.startsWith("temporal_assassin_target2:")) {
+      target2Id = trig.slice("temporal_assassin_target2:".length) || null;
+    } else if (trig.startsWith("temporal_assassin_weapon:")) {
+      weaponId = trig.slice("temporal_assassin_weapon:".length) || null;
+    } else if (trig.startsWith("temporal_assassin_weapon_slot:")) {
+      weaponSlotKey = trig.slice("temporal_assassin_weapon_slot:".length) || null;
+    } else if (trig.startsWith("temporal_assassin_phase2:")) {
+      phase2Active = true;
+    } else if (trig === "temporal_assassin_completed") {
+      completed = true;
+    }
+  }
+  return {
+    active: Boolean(target2Id) && !completed,
+    target2Id,
+    weaponId,
+    weaponSlotKey,
+    phase2Active,
+    completed,
+  };
+}
+
 export function evaluateChargeTargetCandidates(
   state: MatchState,
   ruleset: RulesetConstants,
-  chargerId: string
+  chargerId: string,
+  opts?: { nonInterposingTargetIds?: readonly string[] }
 ): ChargeTargetCandidate[] {
   const charger =
     state.rosters.south.profiles.find((p) => p.id === chargerId) ??
@@ -2938,8 +3021,11 @@ export function evaluateChargeTargetCandidates(
       getBaseRadiiInches(charger.base).rx,
       getBaseRadiiInches(charger.base).ry
     );
+    const nonInterposingSet = new Set(opts?.nonInterposingTargetIds ?? []);
     const otherRadii = activeEnemies
-      .filter((o) => o.profile.id !== enemy.profile.id)
+      .filter(
+        (o) => o.profile.id !== enemy.profile.id && !nonInterposingSet.has(o.profile.id)
+      )
       .map((o) => ({
         other: o,
         maxR: Math.max(
@@ -3354,6 +3440,15 @@ export function resolveLockedChargeDestination(
     return out;
   };
 
+  const temporalAct =
+    state.activeActivation?.unitId === chargerId
+      ? getTemporalAssassinActivationState(state.activeActivation)
+      : null;
+  const defaultExemptIds =
+    temporalAct?.active && temporalAct.target2Id
+      ? [targetUnitId, temporalAct.target2Id]
+      : [targetUnitId];
+
   const evaluateRawPoints = (
     rawPoints: Point2D[],
     opts?: {
@@ -3383,7 +3478,7 @@ export function resolveLockedChargeDestination(
       enemyEngagementBuffer: {
         opposingSide: oppSide,
         bufferInches: meleeRange,
-        exemptUnitIds: opts?.exemptIds ?? [targetUnitId],
+        exemptUnitIds: opts?.exemptIds ?? defaultExemptIds,
       },
     });
     const lp = { x: roundCoord(ev.landingPos.x), y: roundCoord(ev.landingPos.y) };
@@ -5709,8 +5804,12 @@ export function evaluateSideMoraleStatus(
     );
   };
 
+  const offBoardReserveIds = Object.entries(state.offBoardReserves ?? {})
+    .filter(([, entry]) => entry?.side === side)
+    .map(([uid]) => uid);
   const queuedSet = new Set([
     ...(state.scenarioState?.reinforcementQueueBySide?.[side] ?? []),
+    ...offBoardReserveIds,
   ]);
   const deployedProfiles = roster.profiles.filter(
     (p) =>

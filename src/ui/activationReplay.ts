@@ -171,6 +171,9 @@ export function shallowCloneReplayState(state: MatchState): MatchState {
     ...(state.interruptStack && state.interruptStack.length > 0
       ? { interruptStack: structuredClone(state.interruptStack) }
       : {}),
+    ...(state.offBoardReserves
+      ? { offBoardReserves: structuredClone(state.offBoardReserves) }
+      : {}),
     matchConfig: state.matchConfig ? { ...state.matchConfig } : null,
     scenarioState: state.scenarioState
       ? structuredClone(state.scenarioState)

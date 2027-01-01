@@ -51,6 +51,7 @@ import {
 import {
   collectUnitTraitTokens,
   getSideCritThreshold,
+  getTemporalAssassinActivationState,
   unitHasSlothful,
   unitKnowsSpell,
 } from "../activationRules";
@@ -2226,6 +2227,25 @@ export function evaluateAttack(
         legality.legal = false;
         legality.reason =
           "Harrowing Assault bonus Fight ACTION must target a different enemy model.";
+      }
+    }
+    const temporalSt = getTemporalAssassinActivationState(state.activeActivation);
+    if (legality.legal && temporalSt.phase2Active && temporalSt.target2Id) {
+      if (targetUnit.profile.id !== temporalSt.target2Id) {
+        legality.legal = false;
+        legality.reason =
+          "Temporal Assassin Fight 2 must target the chosen 2nd Charge target.";
+      }
+    } else if (
+      legality.legal &&
+      temporalSt.active &&
+      !temporalSt.phase2Active &&
+      state.activeActivation.declaredChargeTargetId
+    ) {
+      if (targetUnit.profile.id !== state.activeActivation.declaredChargeTargetId) {
+        legality.legal = false;
+        legality.reason =
+          "Temporal Assassin Fight 1 must target the 1st Charge target.";
       }
     }
   }

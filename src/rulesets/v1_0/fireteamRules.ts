@@ -23,6 +23,10 @@ import {
   unitIsRedBrigadeTrenchDog,
 } from "./factions/newAntiochPassives";
 import {
+  IRON_SULTANATE_FACTION_IDS,
+  unitHasEnslavedMind,
+} from "./factions/ironSultanatePassives";
+import {
   unitIsTrenchCompanion,
   unitIsUnarmedAmmoMonk,
 } from "./factions/mercenariesPassives";
@@ -49,7 +53,9 @@ export type FireteamPairKind =
   | "loyal_hound"
   | "sworn_brethren"
   | "loyal_beast"
-  | "plutocracy";
+  | "plutocracy"
+  | "killing_squad"
+  | "enslaved_mind";
 
 export type JointActivationRuleKind = FireteamPairKind | "faithful_followers";
 
@@ -69,6 +75,8 @@ export interface SideFireteamSlotBudget {
   swornBrethrenCap: number;
   loyalBeastCap: number;
   plutocracyCap: number;
+  killingSquadCap: number;
+  enslavedMindCap: number;
   totalMaxPairs: number;
 }
 
@@ -209,6 +217,28 @@ export function getWarbandBaseFireteamCap(
   return 0;
 }
 
+export function unitIsTakwinHomunculusForFireteam(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const raw = normId(profile.modelId);
+  if (raw === "md_homunculus" || raw === "md_takwincreation_golem") return true;
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_homunculus") {
+    return true;
+  }
+  return false;
+}
+
+export function unitHasEnslavedMindHomunculus(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return (
+    unitIsTakwinHomunculusForFireteam(profile, catalog) &&
+    unitHasEnslavedMind(profile, catalog)
+  );
+}
+
 export function formatFireteamPairKindLabel(
   kind: FireteamPairKind | string | undefined,
   factionId?: string | null
@@ -222,6 +252,10 @@ export function formatFireteamPairKindLabel(
       return "Loyal Beast";
     case "plutocracy":
       return "Plutocracy";
+    case "killing_squad":
+      return "Killing Squad";
+    case "enslaved_mind":
+      return "Enslaved Mind";
     case "warband":
     default:
       return normId(factionId) === NEW_ANTIOCH_FACTION_IDS.prussia
@@ -241,6 +275,8 @@ export function formatFireteamShortTag(
   if (fireteamKind === "sworn_brethren") return `⚔ FT${num || ""}`;
   if (fireteamKind === "loyal_beast") return `🐾 FT${num || ""}`;
   if (fireteamKind === "plutocracy") return `🪙 FT${num || ""}`;
+  if (fireteamKind === "killing_squad") return `🗡 FT${num || ""}`;
+  if (fireteamKind === "enslaved_mind") return `⚗ FT${num || ""}`;
   return num ? `FT${num}` : "FT";
 }
 
@@ -279,8 +315,11 @@ export function computeSideFireteamSlotBudget(
   let nonDogOwnerCount = 0;
   let plutocracyCount = 0;
   let nonEliteCount = 0;
+  let alamutEligibleCount = 0;
+  let enslavedMindHomunculi = 0;
 
   const isRedBrigade = normId(factionId) === NEW_ANTIOCH_FACTION_IDS.redBrigade;
+  const isAlamut = normId(factionId) === IRON_SULTANATE_FACTION_IDS.alamut;
 
   for (const p of profiles) {
     const kws = getEffectiveKeywordsForPairing(state, catalog, factionId, p);
@@ -293,6 +332,13 @@ export function computeSideFireteamSlotBudget(
     if (isDog) rbDogs += 1;
     else if (!isComp && !isMerc && (kws.has("NEW ANTIOCH") || isRedBrigade)) {
       rbNonDogNa += 1;
+    }
+
+    if (isAlamut && !isComp && !isDog && !isMerc) {
+      alamutEligibleCount += 1;
+    }
+    if (unitHasEnslavedMindHomunculus(p, catalog)) {
+      enslavedMindHomunculi += 1;
     }
 
     if (isMamluk) mamlukCount += 1;
@@ -316,9 +362,20 @@ export function computeSideFireteamSlotBudget(
     plutocracyCount > 0 && nonEliteCount > 0
       ? Math.min(plutocracyCount, nonEliteCount)
       : 0;
+  const killingSquadCap = isAlamut && alamutEligibleCount >= 2 ? 1 : 0;
+  const enslavedMindCap =
+    enslavedMindHomunculi > 0 && profiles.length >= 2
+      ? Math.min(enslavedMindHomunculi, Math.floor(profiles.length / 2))
+      : 0;
 
   const totalMaxPairs =
-    warbandCap + loyalHoundCap + swornBrethrenCap + loyalBeastCap + plutocracyCap;
+    warbandCap +
+    loyalHoundCap +
+    swornBrethrenCap +
+    loyalBeastCap +
+    plutocracyCap +
+    killingSquadCap +
+    enslavedMindCap;
 
   return {
     warbandCap,
@@ -326,6 +383,8 @@ export function computeSideFireteamSlotBudget(
     swornBrethrenCap,
     loyalBeastCap,
     plutocracyCap,
+    killingSquadCap,
+    enslavedMindCap,
     totalMaxPairs,
   };
 }
@@ -382,6 +441,31 @@ export function evaluatePairEligibility(
   const bIsMamluk = unitIsMamlukFaris(unitB, catalog);
   const aHasPlut = unitHasPlutocracySkill(unitA);
   const bHasPlut = unitHasPlutocracySkill(unitB);
+  const aIsEnslavedHom = unitHasEnslavedMindHomunculus(unitA, catalog);
+  const bIsEnslavedHom = unitHasEnslavedMindHomunculus(unitB, catalog);
+
+  // Rule 8: House of Wisdom `Enslaved Mind` (`up_alchemicalformulae_enslavedmind`, Sultanate p. 25)
+  // Pairs THIS specific Takwin Homunculus with any 1 other model in the Warband (0 extra Ducats).
+  if (aIsEnslavedHom || bIsEnslavedHom) {
+    if (aIsDog || bIsDog || aIsComp || bIsComp) {
+      return {
+        eligible: false,
+        kind: null,
+        label: "",
+        extraDucats: 0,
+        extraGlory: 0,
+        reason:
+          "Trench Dogs/Companions require Loyal Hound or Loyal Beast to form a Fireteam.",
+      };
+    }
+    return {
+      eligible: true,
+      kind: "enslaved_mind",
+      label: "Enslaved Mind",
+      extraDucats: 0,
+      extraGlory: 0,
+    };
+  }
 
   // Rule 6: Bank of Mammon `Plutocracy` (+1 pair with 1 non-ELITE friendly model, 0D/0G)
   if ((aHasPlut && !kwsB.has("ELITE")) || (bHasPlut && !kwsA.has("ELITE"))) {
@@ -481,6 +565,44 @@ export function evaluatePairEligibility(
     };
   }
 
+  // Rule 9: Assassins of Alamut `Killing Squad` (Sultanate p. 17):
+  // 1 Fireteam of any 2 non-Mercenary models from the Warband at 0D (no Concentrated Attack).
+  const isAlamut =
+    normId(factionId) === IRON_SULTANATE_FACTION_IDS.alamut ||
+    normId(unitA.factionId) === IRON_SULTANATE_FACTION_IDS.alamut ||
+    normId(unitB.factionId) === IRON_SULTANATE_FACTION_IDS.alamut;
+  if (isAlamut) {
+    if (aIsDog || bIsDog || aIsComp || bIsComp) {
+      return {
+        eligible: false,
+        kind: null,
+        label: "",
+        extraDucats: 0,
+        extraGlory: 0,
+        reason:
+          "Trench Dogs/Companions require Loyal Hound or Loyal Beast to form a Fireteam.",
+      };
+    }
+    if (kwsA.has("MERCENARY") || kwsB.has("MERCENARY")) {
+      return {
+        eligible: false,
+        kind: null,
+        label: "",
+        extraDucats: 0,
+        extraGlory: 0,
+        reason:
+          "Mercenaries cannot join an Assassins of Alamut Killing Squad Fireteam.",
+      };
+    }
+    return {
+      eligible: true,
+      kind: "killing_squad",
+      label: "Killing Squad",
+      extraDucats: 0,
+      extraGlory: 0,
+    };
+  }
+
   return {
     eligible: false,
     kind: null,
@@ -558,6 +680,8 @@ export function validateSideFireteamPairings(
     sworn_brethren: 0,
     loyal_beast: 0,
     plutocracy: 0,
+    killing_squad: 0,
+    enslaved_mind: 0,
   };
   let extraDucats = 0;
   let extraGlory = 0;
@@ -624,6 +748,16 @@ export function validateSideFireteamPairings(
   if (kindCounts.plutocracy > budget.plutocracyCap) {
     violations.push(
       `Plutocracy Fireteams (${kindCounts.plutocracy}) exceed cap of ${budget.plutocracyCap}.`
+    );
+  }
+  if (kindCounts.killing_squad > budget.killingSquadCap) {
+    violations.push(
+      `Killing Squad Fireteams (${kindCounts.killing_squad}) exceed cap of ${budget.killingSquadCap}.`
+    );
+  }
+  if (kindCounts.enslaved_mind > budget.enslavedMindCap) {
+    violations.push(
+      `Enslaved Mind Fireteams (${kindCounts.enslaved_mind}) exceed cap of ${budget.enslavedMindCap}.`
     );
   }
 
@@ -713,6 +847,8 @@ export function inferDefaultFireteamPairingsForRoster(
     sworn_brethren: 0,
     loyal_beast: 0,
     plutocracy: 0,
+    killing_squad: 0,
+    enslaved_mind: 0,
   };
   let nextIdx = 1;
 
@@ -726,6 +862,8 @@ export function inferDefaultFireteamPairingsForRoster(
       sworn_brethren: budget.swornBrethrenCap,
       loyal_beast: budget.loyalBeastCap,
       plutocracy: budget.plutocracyCap,
+      killing_squad: budget.killingSquadCap,
+      enslaved_mind: budget.enslavedMindCap,
     };
     if (usedCounts[elig.kind] >= capMap[elig.kind]) return false;
     usedCounts[elig.kind] += 1;
@@ -835,8 +973,32 @@ export function inferDefaultFireteamPairingsForRoster(
     }
   }
 
-  // 5. Base New Antioch / Prussia Warband Fireteams among models carrying explicit `FIRETEAM` keyword
-  if (budget.warbandCap > 0) {
+  // 5. House of Wisdom `Enslaved Mind` Homunculus + preferred FIRETEAM / Alchemist partner
+  if (budget.enslavedMindCap > 0) {
+    for (const hom of profiles) {
+      if (paired.has(hom.id) || !unitHasEnslavedMindHomunculus(hom, catalog)) {
+        continue;
+      }
+      const candidates = profiles.filter(
+        (cand) =>
+          cand.id !== hom.id &&
+          !paired.has(cand.id) &&
+          !unitIsTrenchCompanion(cand, catalog) &&
+          !unitIsRedBrigadeTrenchDog(cand, catalog)
+      );
+      const preferred =
+        candidates.find((c) => hasExplicitFtKw(c)) ??
+        candidates.find(
+          (c) =>
+            resolveBaseArchetypeModelId(catalog, c) === "md_jabireanalchemist"
+        ) ??
+        candidates[0];
+      if (preferred) tryAddPair(hom, preferred);
+    }
+  }
+
+  // 6. Base New Antioch / Prussia Warband Fireteams & Assassins of Alamut `Killing Squad`
+  if (budget.warbandCap > 0 || budget.killingSquadCap > 0) {
     const ftTagged = profiles.filter(
       (p) =>
         !paired.has(p.id) &&

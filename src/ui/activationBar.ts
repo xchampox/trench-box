@@ -77,6 +77,7 @@ import {
   isEnemyBlockedFromFreeStrikeByUnstoppable,
   isHumanGameplayDispatchLocked,
   isSideAiControlled,
+  isUnitEquipmentDisabled,
   isUnitInBlessedFlockWarband,
   listEligibleJointActivationPartners,
   LEFT_HAND_PATH_RANGE_INCHES,
@@ -93,6 +94,7 @@ import {
   spendGoeticSpellCost,
   spellUsesCastSpellAction,
   unitHasActiveSacrificialLamb,
+  unitHasWindAmulet,
   unitHasGures,
   unitHasHolyDieselEngine,
   unitHasPilgrimBloodMarkerImmunity,
@@ -3846,6 +3848,42 @@ export class ActivationBar {
         `
       : "";
 
+    const activeUnitStateForWind = state.units[profile.id];
+    const canUseWindAmuletNow =
+      Boolean(activeUnitStateForWind) &&
+      unitHasWindAmulet(profile, ruleset.catalog) &&
+      !isUnitEquipmentDisabled(activeUnitStateForWind, "eq_windamulet") &&
+      !activeUnitStateForWind.flags.includes("wind_amulet_spent") &&
+      act.movementSlot === null &&
+      act.moveUsedInches < 1e-4 &&
+      !act.dashAttempted &&
+      !act.shootUsed &&
+      !act.fightUsed &&
+      act.spellsCastIds.length === 0 &&
+      !act.appliedTriggers.some(
+        (t) =>
+          t.startsWith("special_action:") ||
+          t === "first_action_charge" ||
+          t === "first_action_non_charge"
+      );
+
+    const windAmuletBtnHtml = canUseWindAmuletNow
+      ? `
+        <button
+          type="button"
+          id="act-btn-wind-amulet"
+          class="act-btn act-sloth-btn"
+          ${Boolean(pendingSpecialGateReason) ? "disabled" : ""}
+          title="${escapeHtml(
+            pendingSpecialGateReason ??
+              'Wind Amulet (Gusts of Wind, 1/game before first ACTION): +3" Movement Characteristic for the rest of this Activation'
+          )}"
+        >
+          🌪<span class="act-opt-txt"> Wind Amulet</span> (+3" M)
+        </button>
+      `
+      : "";
+
     const taediumBtnHtml =
       econ.taediumStatus.visible && !suppressDuplicateTaedium
         ? `
@@ -4039,6 +4077,7 @@ export class ActivationBar {
             ${specialActionsBtnHtml}
 
             ${lhpBtnHtml}
+            ${windAmuletBtnHtml}
             ${taediumBtnHtml}
 
             <button
@@ -4792,6 +4831,24 @@ export class ActivationBar {
         this.store.dismissUnpinnedLoS();
         this.openPopover = null;
         this.callbacks.onOpenSpecialActions?.(profile.id);
+      });
+
+    this.rootEl
+      .querySelector<HTMLButtonElement>("#act-btn-wind-amulet")
+      ?.addEventListener("click", () => {
+        this.store.dismissUnpinnedLoS();
+        const stNow = this.store.getState();
+        const res = applyMatchAction(
+          stNow,
+          { type: "use_wind_amulet", side: profile.side, unitId: profile.id },
+          this.store.getRuleset()
+        );
+        if (!res.ok) {
+          this.callbacks.onToast(res.reason, "error");
+          return;
+        }
+        this.store.replaceMatchState(res.state);
+        this.callbacks.onToast(res.summary, "success");
       });
 
     this.rootEl

@@ -388,6 +388,12 @@ export function formatBotPacketHeadline(
       return `Referee Reset Activation (${unitTag(state, packet.unitId)})`;
     case "use_iscariots_rope":
       return `🪢 Unsummon (${unitTag(state, packet.unitId)})`;
+    case "use_wind_amulet":
+      return `🌪 Wind Amulet (+3" M, ${unitTag(state, packet.unitId)})`;
+    case "toggle_secret_paths_reserve":
+      return `🌑 Secret Paths Reserve (${unitTag(state, packet.unitId)})`;
+    case "select_cartography_infiltrators":
+      return "🧭 Cartography & Geometry";
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":
@@ -682,6 +688,7 @@ export function buildBotActionOverlaySpec(
     pkt.type === "stand_up_decision" ||
     pkt.type === "arm_taedium_operandi" ||
     pkt.type === "break_vessel" ||
+    pkt.type === "use_wind_amulet" ||
     pkt.type === "defer_activation" ||
     pkt.type === "attempt_dash" ||
     pkt.type === "end_activation"
@@ -1367,6 +1374,8 @@ export function formatBotActivationStepLabel(
       return "Armed Taedium";
     case "break_vessel":
       return "Broke Vessel";
+    case "use_wind_amulet":
+      return 'Wind Amulet (+3" M)';
     case "defer_activation":
       return "Deferred";
     default:
@@ -2124,6 +2133,7 @@ export function classifyPacketBotBeatKind(
     case "resolve_reaction":
     case "resolve_special_choice":
     case "break_vessel":
+    case "use_wind_amulet":
     case "arm_taedium_operandi":
       return "combat_or_action";
     case "resolve_interrupt":

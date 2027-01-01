@@ -206,9 +206,9 @@ describe("Milestone M7F.5b — Zero-MatchState Activation Replay, Deterministic 
     assert.equal(shouldAutoLaunchShowcaseFromUrl("?showcase=1"), true);
     assert.equal(shouldAutoLaunchShowcaseFromUrl("?showcase=true"), true);
 
-    // Global bench count is 9 while Faction benches remain strictly 7 (38 groups, 113 steps)
-    assert.equal(PROVING_GROUND_BENCHES.length, 9);
-    assert.equal(listProvingGroundBenches().length, 9);
+    // Global bench count is 10 while Faction benches remain strictly 7 (38 groups, 113 steps)
+    assert.equal(PROVING_GROUND_BENCHES.length, 10);
+    assert.equal(listProvingGroundBenches().length, 10);
     const factionBenches = listFactionProvingGroundBenches();
     assert.equal(factionBenches.length, 7);
     const summary = formatProvingGroundBenchSummary(PROVING_GROUND_BENCHES);

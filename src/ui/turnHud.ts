@@ -75,6 +75,7 @@ import {
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
   unitHasIscariotsRope,
+  unitHasSecretPaths,
   validateSideFireteamPairings,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
@@ -1429,6 +1430,14 @@ export class TurnHud {
                 u.code
               )}] in Reinforcements queue (frees initial deployment cap slot)">⏳</button>`
             : "";
+          const secretPathsBtnHtml =
+            unitHasSecretPaths(u, ruleset.catalog) && !isLockedOther
+              ? `<button type="button" class="mini-btn" data-thud-secret-paths="${escapeHtml(
+                  u.id
+                )}" data-thud-sp-side="${u.side}" title="Secret Paths (Assassins of Alamut): Hold [${escapeHtml(
+                  u.code
+                )}] off-board in reserve (cannot Activate Turn 1; arrives Turn 2+ on any edge >8&quot; from enemies)">🌑 Reserve</button>`
+              : "";
           return `
             <span class="thud-bench-chip-wrap">
               <button
@@ -1453,6 +1462,7 @@ export class TurnHud {
                     : ""
                 }
               </button>
+              ${secretPathsBtnHtml}
               ${queueBtnHtml}
             </span>
           `;
@@ -2311,6 +2321,36 @@ export class TurnHud {
             .join("")
         : "";
 
+    // M8B.4: Turn 2+ Secret Paths Reserve activation chips during Activation phase
+    const secretPathsArriveChipsHtml =
+      sc.phase === "activation" &&
+      !state.activeActivation &&
+      !state.pendingReaction &&
+      !hasPendingInterrupt(state) &&
+      state.offBoardReserves
+        ? Object.entries(state.offBoardReserves)
+            .filter(
+              ([uid, entry]) =>
+                Boolean(entry) &&
+                !state.units[uid] &&
+                state.turn >= entry.minTurn &&
+                entry.blockedTurn !== state.turn &&
+                resolveSideController(state, entry.side) === "human" &&
+                (cfg.provingGround || state.activeSide === entry.side)
+            )
+            .map(([uid, entry]) => {
+              const p = state.rosters[entry.side].profiles.find((u) => u.id === uid);
+              return `<button type="button" class="mini-btn primary-mini" data-thud-sp-activate="${escapeHtml(
+                uid
+              )}" data-thud-sp-side="${entry.side}" title="Activate [${escapeHtml(
+                p?.code ?? uid
+              )}] from Secret Paths Reserve (arrive on any edge >8&quot; from enemies)">🌑 Arrive: ${escapeHtml(
+                p?.code ?? uid
+              )}</button>`;
+            })
+            .join("")
+        : "";
+
     const endTurnBtnHtml =
       sc.phase === "activation"
         ? `
@@ -2378,6 +2418,7 @@ export class TurnHud {
 
         <div class="thud-right">
           ${forcedNextChipHtml}
+          ${secretPathsArriveChipsHtml}
           ${iscariotsRopeChipsHtml}
           ${endTurnBtnHtml}
           ${
@@ -2442,6 +2483,49 @@ export class TurnHud {
     const sc = state.scenarioState;
     if (!cfg || !sc) return;
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-secret-paths]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.thudSecretPaths ?? "";
+          const side = btn.dataset.thudSpSide as Side | undefined;
+          if (!uid || (side !== "south" && side !== "north")) return;
+          this.store.clearCanvasPickMode();
+          const res = applyMatchAction(
+            this.store.getState(),
+            { type: "toggle_secret_paths_reserve", side, unitId: uid, inReserve: true },
+            this.store.getRuleset()
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(res.summary, "info");
+        });
+      });
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-sp-activate]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.thudSpActivate ?? "";
+          const side = btn.dataset.thudSpSide as Side | undefined;
+          if (!uid || (side !== "south" && side !== "north")) return;
+          const res = applyMatchAction(
+            this.store.getState(),
+            { type: "start_activation", side, unitId: uid },
+            this.store.getRuleset()
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(res.summary, "info");
+        });
+      });
 
     this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-iscariot-unit]")

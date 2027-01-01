@@ -1088,10 +1088,11 @@ export class TopBar {
       const isActive = bench.id === this.activeBenchId;
       const isScenarios = bench.benchCategory === "scenarios";
       const isShowcase = bench.benchCategory === "showcase";
+      const isMechanics = bench.benchCategory === "mechanics";
       const stepsHtml = renderBenchPopoverStepListHtml(bench);
       return `
         <div class="tb-bench-card ${isActive ? "is-active" : ""}${
-          isScenarios ? " is-scenarios" : ""
+          isScenarios || isMechanics ? " is-scenarios" : ""
         }${isShowcase ? " is-showcase" : ""}">
           <div class="tb-bench-card-head">
             <div class="tb-bench-card-titles">
@@ -1100,6 +1101,8 @@ export class TopBar {
                 ${
                   isShowcase
                     ? '<span class="tb-bench-category-badge is-showcase">Deterministic FX Reel</span>'
+                    : isMechanics
+                    ? '<span class="tb-bench-category-badge">v0.2 Tactical Mechanics</span>'
                     : isScenarios
                     ? '<span class="tb-bench-category-badge">Core Rules &amp; Scenarios</span>'
                     : ""
@@ -1124,6 +1127,9 @@ export class TopBar {
     const showcaseBenches = PROVING_GROUND_BENCHES.filter(
       (b) => b.benchCategory === "showcase"
     );
+    const mechanicsBenches = PROVING_GROUND_BENCHES.filter(
+      (b) => b.benchCategory === "mechanics"
+    );
     const scenarioBenches = PROVING_GROUND_BENCHES.filter(
       (b) => b.benchCategory === "scenarios"
     );
@@ -1142,6 +1148,20 @@ export class TopBar {
             )} Deterministic Takes</span>
           </div>
           ${showcaseBenches.map(renderBenchCard).join("")}
+        `
+        : "";
+
+    const mechanicsSectionHtml =
+      mechanicsBenches.length > 0
+        ? `
+          <div class="tb-bench-category-head">
+            <span>⚙ v0.2 Tactical Mechanics</span>
+            <span class="tb-bench-category-meta">M8A–M8B • ${mechanicsBenches.reduce(
+              (sum, b) => sum + b.tourSteps.length,
+              0
+            )} Steps</span>
+          </div>
+          ${mechanicsBenches.map(renderBenchCard).join("")}
         `
         : "";
 
@@ -1170,7 +1190,7 @@ export class TopBar {
       ${factionBenches.map(renderBenchCard).join("")}
     `;
 
-    const cardsHtml = `${showcaseSectionHtml}${scenariosSectionHtml}${factionsSectionHtml}`;
+    const cardsHtml = `${showcaseSectionHtml}${mechanicsSectionHtml}${scenariosSectionHtml}${factionsSectionHtml}`;
 
     this.benchBodyEl.innerHTML = `${resetHtml}<div class="tb-bench-list">${cardsHtml}</div>`;
 

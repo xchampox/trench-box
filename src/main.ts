@@ -1373,20 +1373,40 @@ export function bootstrap(): BootstrappedApp {
             ? `Harrowing Assault (${d3}")`
             : mode === "loudspeakers"
             ? `Loudspeakers (${d3}")`
+            : mode === "time_slip"
+            ? 'Time Slip (≤6" Blink)'
+            : mode === "temporal_assassin_redeploy"
+            ? 'Temporal Assassin (≤1" Target 2)'
+            : mode === "temporal_slipstream"
+            ? 'Temporal Slipstream (≤1" Target)'
+            : mode === "secret_paths_arrival"
+            ? 'Secret Paths (4-Edge >8")'
+            : mode === "rapid_redeploy"
+            ? "Rapid Redeployment"
             : `SKIRMISHER Evade (${d3}")`;
         const evMove = evaluateMove(st, unitId, { ruleset: rs, intent: "move" });
+        const isBlinkRing =
+          mode === "time_slip" ||
+          mode === "temporal_assassin_redeploy" ||
+          mode === "temporal_slipstream";
         return {
-          innerMoveRadiusInches: d3,
+          innerMoveRadiusInches: isBlinkRing ? d3 : d3,
           innerMoveLabel: modeLabel,
-          innerMoveTone: mode === "harrowing_assault" || mode === "loudspeakers" ? "charge" : "retreat",
+          innerMoveTone:
+            mode === "harrowing_assault" ||
+            mode === "loudspeakers" ||
+            mode === "temporal_assassin_redeploy" ||
+            mode === "temporal_slipstream"
+              ? "charge"
+              : "retreat",
           outerDashRadiusInches: null,
           threatRadiusInches: null,
           activeDragAllowance: {
             maxMoveInches: d3,
             effectiveMoveCharacteristicInches: d3,
             modeLabel,
-            ignoreDifficultTerrain: evMove.ignoresDifficultTerrain,
-            ignoreClimbAndFall: false,
+            ignoreDifficultTerrain: isBlinkRing || evMove.ignoresDifficultTerrain,
+            ignoreClimbAndFall: isBlinkRing,
             suppressFreeStrikes: true,
             enforceEnemyEngagementBuffer: forbidEnemy,
             requireEndDisengaged: forbidEnemy,

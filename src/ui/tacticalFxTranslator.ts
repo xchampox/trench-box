@@ -102,6 +102,10 @@ const TELEPORT_SPELL_TOKENS = [
   "up_goeticportal",
   "goetic_portal",
   "goetic portal",
+  "temporal_assassin_redeploy",
+  "temporal_slipstream",
+  "time_slip",
+  "secret_paths_arrival",
   "mirage",
   "teleport",
   "blink",
@@ -507,9 +511,20 @@ export function translateMatchStateTransitionToFx(
     }
   }
 
-  // 4b. Single-unit teleport/blink (`Left-Hand Path`, `Law of Hell`, `Shadow-Walker`, `Forced Move: teleport`)
+  const prevTopIntRule = String(
+    prev.interruptStack?.[prev.interruptStack.length - 1]?.payload?.rule ?? ""
+  );
+  const isInterruptBlinkTransition =
+    lastActionType === "resolve_interrupt" &&
+    (prevTopIntRule === "temporal_assassin_redeploy" ||
+      prevTopIntRule === "temporal_slipstream" ||
+      prevTopIntRule === "time_slip" ||
+      prevTopIntRule === "secret_paths_arrival");
+
+  // 4b. Single-unit teleport/blink (`Left-Hand Path`, `Law of Hell`, `Shadow-Walker`, `Alamut Time Slip / Slipstream / Temporal Assassin`, `Forced Move: teleport`)
   const isTeleportTransition =
     lastActionType === "cast_left_hand_path" ||
+    isInterruptBlinkTransition ||
     Boolean(actionHint?.isTeleport) ||
     newSpells.some((sid) => textMatchesAny(sid, TELEPORT_SPELL_TOKENS)) ||
     textMatchesAny(actionHint?.actionId, TELEPORT_SPELL_TOKENS) ||

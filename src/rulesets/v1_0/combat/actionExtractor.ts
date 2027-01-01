@@ -17,6 +17,7 @@ import {
   countActivationActionsTaken,
   getEngagedOpposingUnits,
   getFriendlyTortureTargets,
+  getTemporalAssassinActivationState,
   hasAttackableScenarioMarkerInMelee,
   listUnitKnownSpells,
   planFrontlineFirstSinDeductions,
@@ -1234,6 +1235,47 @@ export function extractUnitCombatActions(
           enabled: false,
           reason:
             "Crushing Blows must be used instead of equipped Melee Weapons.",
+          isOffHand: false,
+        };
+      }
+      return { enabled: true, reason: null, isOffHand: false };
+    }
+    const temporalState = getTemporalAssassinActivationState(act);
+    if (temporalState.completed) {
+      return {
+        enabled: false,
+        reason: "Temporal Assassin completed — cannot Fight again this Activation.",
+        isOffHand: false,
+      };
+    }
+    if (temporalState.phase2Active) {
+      const matchesLockedWeapon =
+        (temporalState.weaponSlotKey && temporalState.weaponSlotKey === slotKey) ||
+        (temporalState.weaponId &&
+          slotKey.toLowerCase().startsWith(temporalState.weaponId.toLowerCase()));
+      if (!matchesLockedWeapon) {
+        return {
+          enabled: false,
+          reason:
+            "Temporal Assassin Fight 2 must use the exact same Melee Weapon chosen for Fight 1.",
+          isOffHand: false,
+        };
+      }
+      return { enabled: true, reason: null, isOffHand: false };
+    }
+    if (temporalState.active) {
+      if (regularFightUsedSlots.length > 0 && !usedSlots.has(slotKey)) {
+        return {
+          enabled: false,
+          reason:
+            "Temporal Assassin uses 1 chosen Melee Weapon per Fight (no Off-Hand 2nd weapon).",
+          isOffHand: false,
+        };
+      }
+      if (usedSlots.has(slotKey)) {
+        return {
+          enabled: false,
+          reason: "Temporal Assassin Fight 1 weapon already used.",
           isOffHand: false,
         };
       }

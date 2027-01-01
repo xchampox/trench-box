@@ -1406,6 +1406,50 @@ export function validateAndNormalizeMatchState(
       )
     : undefined;
 
+  let parsedOffBoardReserves: MatchState["offBoardReserves"];
+  if (
+    s.offBoardReserves &&
+    typeof s.offBoardReserves === "object" &&
+    !Array.isArray(s.offBoardReserves)
+  ) {
+    const validRosterIds = new Set([
+      ...southParsed.profiles.map((p) => p.id),
+      ...northParsed.profiles.map((p) => p.id),
+    ]);
+    const cleanedReserves: NonNullable<MatchState["offBoardReserves"]> = {};
+    for (const [uid, rawEntry] of Object.entries(s.offBoardReserves)) {
+      if (!validRosterIds.has(uid) || units[uid]) continue;
+      if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+        continue;
+      }
+      const entry = rawEntry as {
+        side?: unknown;
+        minTurn?: unknown;
+        label?: unknown;
+        blockedTurn?: unknown;
+      };
+      if (entry.side !== "south" && entry.side !== "north") continue;
+      const minTurn = isFiniteNumber(entry.minTurn)
+        ? Math.max(1, Math.trunc(entry.minTurn))
+        : 2;
+      const label =
+        typeof entry.label === "string" && entry.label.trim()
+          ? entry.label.trim()
+          : "Reserve";
+      cleanedReserves[uid] = {
+        side: entry.side,
+        minTurn,
+        label,
+        ...(isFiniteNumber(entry.blockedTurn)
+          ? { blockedTurn: Math.max(1, Math.trunc(entry.blockedTurn)) }
+          : {}),
+      };
+    }
+    if (Object.keys(cleanedReserves).length > 0) {
+      parsedOffBoardReserves = cleanedReserves;
+    }
+  }
+
   const parsedActionLog = Array.isArray(s.actionLog)
     ? (s.actionLog.filter(
         (a) =>
@@ -1550,6 +1594,9 @@ export function validateAndNormalizeMatchState(
     ...(parsedResolvedInterruptDedupKeys &&
     parsedResolvedInterruptDedupKeys.length > 0
       ? { resolvedInterruptDedupKeys: parsedResolvedInterruptDedupKeys }
+      : {}),
+    ...(parsedOffBoardReserves
+      ? { offBoardReserves: parsedOffBoardReserves }
       : {}),
     ...(parsedMatchConfig ? { matchConfig: parsedMatchConfig } : {}),
     ...(parsedScenarioState ? { scenarioState: parsedScenarioState } : {}),
