@@ -2616,6 +2616,32 @@ export function drawRedeployOverlay(
     }
   }
 
+  // 1b. Subtle highlight rings on eligible target units inside range (e.g. swap / abduct targets)
+  if (spec.highlightUnitIds && spec.highlightUnitIds.length > 0) {
+    const allProfiles = [
+      ...state.rosters.south.profiles,
+      ...state.rosters.north.profiles,
+    ];
+    for (const uid of spec.highlightUnitIds) {
+      const u = state.units[uid];
+      const p = allProfiles.find((prof) => prof.id === uid);
+      if (!u || !p) continue;
+      const uSc = rc.worldToScreen(u.x, u.y);
+      const { rx, ry } = getBaseRadiiInches(p.base);
+      const rPx = Math.max(8, Math.max(rx, ry) * rc.pxPerInch + 5);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(uSc.x, uSc.y, rPx, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(192, 132, 252, 0.14)";
+      ctx.fill();
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = "rgba(216, 180, 254, 0.92)";
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   // 2. Crisp range circle around redeploy origin
   ctx.save();
   ctx.beginPath();

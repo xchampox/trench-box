@@ -185,6 +185,19 @@ export function getAwaitingSide(
           return "north";
         }
       }
+      if (state.forcedNextActivation) {
+        const fu = state.units[state.forcedNextActivation.unitId];
+        const statusFlags = ruleset?.statusFlags ?? [
+          { id: "ooa", label: "OoA", nonBlocking: true },
+        ];
+        if (
+          fu &&
+          !isUnitNonBlocking(fu, statusFlags) &&
+          !fu.flags.includes("activated")
+        ) {
+          return state.forcedNextActivation.side;
+        }
+      }
       if (state.matchConfig?.provingGround) {
         return state.activeSide ?? "south";
       }
@@ -746,6 +759,8 @@ export function checkImmediateTableWipe(
     sc.phase = "game_over";
     draft.activeActivation = null;
     draft.pendingReaction = null;
+    delete draft.forcedNextActivation;
+    delete draft.forcedFirstMoveCompulsion;
     sc.winner = {
       side: "draw",
       reason: "table_wipe",
@@ -759,6 +774,8 @@ export function checkImmediateTableWipe(
   sc.phase = "game_over";
   draft.activeActivation = null;
   draft.pendingReaction = null;
+  delete draft.forcedNextActivation;
+  delete draft.forcedFirstMoveCompulsion;
   sc.winner = {
     side: winningSide,
     reason: "table_wipe",
@@ -5853,6 +5870,8 @@ export function beginMoralePhase(
   if (!sc) return;
 
   draft.activeActivation = null;
+  delete draft.forcedNextActivation;
+  delete draft.forcedFirstMoveCompulsion;
   if (checkImmediateTableWipe(draft, ruleset, descriptor)) return;
 
   const moraleDisabled = descriptor.moraleEnabled === false;
@@ -6163,8 +6182,15 @@ export function advanceProvingGroundTurn(
   draft.turn = Math.max(1, draft.turn + 1);
   draft.activeActivation = null;
   draft.pendingReaction = null;
+  delete draft.forcedNextActivation;
+  delete draft.forcedFirstMoveCompulsion;
   for (const u of Object.values(draft.units)) {
-    u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
+    u.flags = u.flags.filter(
+      (f) =>
+        f !== "activated" &&
+        f !== "deferred" &&
+        !f.startsWith("forbid_attack_target:")
+    );
   }
   sc.phase = "activation";
   if (sc.sideFirstActivationTaken) {
@@ -6299,8 +6325,15 @@ export function scoreTurnObjectivesAndAdvance(
   descriptor.onTurnEnded?.(draft, ruleset, draft.turn);
   draft.turn += 1;
   draft.activeActivation = null;
+  delete draft.forcedNextActivation;
+  delete draft.forcedFirstMoveCompulsion;
   for (const u of Object.values(draft.units)) {
-    u.flags = u.flags.filter((f) => f !== "activated" && f !== "deferred");
+    u.flags = u.flags.filter(
+      (f) =>
+        f !== "activated" &&
+        f !== "deferred" &&
+        !f.startsWith("forbid_attack_target:")
+    );
   }
   beginTurnInitiativePhase(draft, ruleset, descriptor);
   return {

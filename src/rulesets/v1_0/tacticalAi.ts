@@ -16,7 +16,7 @@ import {
   computeDashRollModifiers, detectSideDeadlySin, evaluateActivationEconomy, evaluateChargeTargetCandidates,
   evaluatePilgrimZealousDashPreview,
   getEngagedOpposingUnits, planFrontlineFirstSinDeductions, resolveLockedChargeDestination, unitCanUseTaediumOperandi, unitHasChthonicVessel,
-  unitHasShadowWalker, unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
+  unitHasSlavemaster, unitHasUnholyTrinket, unitIgnoresDifficultTerrain,
   unitIsElite, unitIsWretched, unitStandsUpWithoutPenalty,
 } from "./activationRules";
 import {
@@ -40,12 +40,26 @@ import {
   unitIsMendelistAmmoMonk,
 } from "./fireteamRules";
 import {
+  computeOptimalLoudspeakersDestination,
+  evaluateDirectionalForcedMovePath,
   getSilverDiceRemaining,
+  resolveValidForcedNextActivation,
+  validateHarrowingAssaultDestination,
   validateSkirmisherEvadeDestination,
   type HitSwapCandidate,
 } from "./interruptRules";
 import { extractUnitSpecialActions } from "./specialActions";
 import { resolveOthismosPush } from "./combat/forcedDisplacement";
+import {
+  canCastGoeticSpell,
+  collectGreedyHeartsEligibleDonors,
+  findBestGoeticPortalAbductPlacement,
+  findEligibleInfanticideWretchedTargets,
+  listGoeticPortalAbductableEnemies,
+  listUncaringGluttonyTargets,
+  listWhatIsYoursIsMineTargets,
+  validateGoeticPortalWarlockDestination,
+} from "./goeticRules";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
 import {
@@ -431,7 +445,7 @@ function decidePendingReaction(state: MatchState, side: Side, ruleset: RulesetCo
   }
   if (rx.kind === "serpent_moon_defense") {
     const spend: 0 | 2 | 4 | 6 = Number(payload.maxSinAvailable ?? 0) >= 4 ? 2 : 0;
-    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "serpent_moon_defense", serpentMoonSinSpent: spend }, reason: spend > 0 ? `Serpent Moon (${spend} Sin): -${spend / 2} Injury Dice` : "Conserve Sin" };
+    return { packet: { type: "resolve_reaction", side, reactionId: rx.id, kind: "serpent_moon_defense", serpentMoonSinSpent: spend }, reason: spend > 0 ? `Serpent Moon (${spend} Sin): -${spend / 2} Injury Modifier` : "Conserve Sin" };
   }
   if (rx.kind === "bow_of_lethe_mode") {
     const armour = target ? Math.abs(target.profile.armour ?? target.profile.stats?.armour ?? 0) : 0;
@@ -1436,6 +1450,228 @@ export function chooseBotInterruptAction(
     };
   }
 
+  // 6. M8B.2: Arbitrary-Direction Straight-Line Forced Move (`Puppet Master` D6", `Parasite Grenades` 3", `Atonement Bell` D3")
+  if (ruleTag === "directional_forced_move") {
+    const movedUnitId = String(payload.movedUnitId ?? top.sourceUnitId);
+    const maxInches = Number(payload.maxInches ?? top.forcedMoveSpec?.maxInches ?? 3);
+    const moved = findUnit(state, movedUnitId);
+    if (!moved) {
+      return {
+        packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "skip_forced_move" },
+        reason: "Skip directional forced move (unit unavailable)",
+      };
+    }
+    const isEnemy = moved.profile.side !== side;
+    const descriptor =
+      options?.descriptor ??
+      getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
+    const objectives = descriptor.evaluateObjectives(state, ruleset);
+    let bestDest: { x: number; y: number; z: number; rot: number } | null = null;
+    let bestScore = 0.01;
+    const angles = [0, 22.5, 45, 67.5, 90, 112.5, 135, 157.5, 180, 202.5, 225, 247.5, 270, 292.5, 315, 337.5];
+    for (const deg of angles) {
+      const rad = (deg * Math.PI) / 180;
+      const candX = roundCoord(moved.uState.x + Math.sin(rad) * maxInches);
+      const candY = roundCoord(moved.uState.y + Math.cos(rad) * maxInches);
+      const ev = evaluateDirectionalForcedMovePath(state, ruleset, movedUnitId, maxInches, {
+        x: candX,
+        y: candY,
+        rot: moved.uState.rot,
+      });
+      if (!ev.ok || ev.spentInches < 0.1) continue;
+      let score = 0;
+      if (isEnemy) {
+        if (ev.fallEvent && ev.fallEvent.dropInches >= 3.0) score += 150 + ev.fallEvent.dropInches * 15;
+        if (ev.freeStrikeEnemyIds.length > 0) score += 75 * ev.freeStrikeEnemyIds.length;
+        for (const obj of objectives) {
+          const dBefore = Math.hypot(moved.uState.x - obj.center.x, moved.uState.y - obj.center.y);
+          const dAfter = Math.hypot(ev.x - obj.center.x, ev.y - obj.center.y);
+          score += (dAfter - dBefore) * 12;
+        }
+        score += ev.spentInches * 2;
+      } else {
+        // Pull friendly model toward nearest objective / away from enemy threat without triggering Free Strikes
+        if (ev.fallEvent && ev.fallEvent.dropInches >= 3.0) score -= 200;
+        if (ev.freeStrikeEnemyIds.length > 0) score -= 90 * ev.freeStrikeEnemyIds.length;
+        for (const obj of objectives) {
+          const dBefore = Math.hypot(moved.uState.x - obj.center.x, moved.uState.y - obj.center.y);
+          const dAfter = Math.hypot(ev.x - obj.center.x, ev.y - obj.center.y);
+          score += (dBefore - dAfter) * 15;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestDest = { x: ev.x, y: ev.y, z: ev.z, rot: ev.rot };
+      }
+    }
+    if (bestDest) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_forced_move",
+          forcedMoveDestination: bestDest,
+        },
+        reason: `Forced move [${moved.profile.code}] to (${bestDest.x.toFixed(1)}", ${bestDest.y.toFixed(1)}")`,
+      };
+    }
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "skip_forced_move" },
+      reason: `Skip forced move on [${moved.profile.code}]`,
+    };
+  }
+
+  // 7. M8B.2: `Tartarus Claws` `Harrowing Assault` 3" Follow-up
+  if (ruleTag === "harrowing_assault") {
+    const attackerId = String(payload.attackerId ?? top.sourceUnitId);
+    const victimId = String(payload.victimId ?? "");
+    const atk = findUnit(state, attackerId);
+    if (!atk) {
+      return {
+        packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "skip_harrowing" },
+        reason: "Skip Harrowing Assault",
+      };
+    }
+    let bestDest: { x: number; y: number; z: number; rot: number } | null = null;
+    let bestScore = 0;
+    const angles = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
+    for (const r of [3.0, 2.0, 1.2]) {
+      for (const deg of angles) {
+        const rad = (deg * Math.PI) / 180;
+        const candX = roundCoord(atk.uState.x + Math.sin(rad) * r);
+        const candY = roundCoord(atk.uState.y + Math.cos(rad) * r);
+        const check = validateHarrowingAssaultDestination(state, ruleset, attackerId, victimId, {
+          x: candX,
+          y: candY,
+          rot: atk.uState.rot,
+        });
+        if (!check.ok) continue;
+        const score = check.adjacentOtherEnemyIds.length > 0 ? 100 + check.spentInches : 0;
+        if (score > bestScore) {
+          bestScore = score;
+          bestDest = { x: check.x, y: check.y, z: check.z, rot: check.rot };
+        }
+      }
+    }
+    if (bestDest) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_harrowing",
+          evadeDestination: bestDest,
+        },
+        reason: `Harrowing Assault: chain-engage another enemy with [${atk.profile.code}]`,
+      };
+    }
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "skip_harrowing" },
+      reason: `Decline Harrowing Assault (no secondary enemy within 3")`,
+    };
+  }
+
+  // 8. M8B.2: `Loudspeakers` 3" Forced-Charge Chorus
+  if (ruleTag === "loudspeakers_move") {
+    const moverId = String(payload.moverUnitId ?? top.sourceUnitId);
+    const opt = computeOptimalLoudspeakersDestination(state, ruleset, moverId);
+    if (opt && opt.spentInches > 0.1) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "auto_advance_loudspeakers",
+        },
+        reason: `Loudspeakers: advance ${opt.spentInches.toFixed(1)}" toward nearest visible enemy`,
+      };
+    }
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "skip_loudspeakers" },
+      reason: "Loudspeakers: stay put",
+    };
+  }
+
+  // 9. M8B.3a: `Blessing of the Serpent Moon` pre-Injury interrupt
+  if (ruleTag === "serpent_moon") {
+    const freeByMoloch = Boolean(payload.freeByBrandOfMoloch);
+    const maxSin = Number(payload.maxAffordableSin ?? 0);
+    const defId = String(payload.defenderId ?? top.sourceUnitId);
+    const defU = state.units[defId];
+    const blood = defU?.markers.blood ?? 0;
+    if (freeByMoloch && top.options.some((o) => o.id === "serpent_6")) {
+      return {
+        packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "serpent_6" },
+        reason: "Serpent Moon (FREE MAX): −3 Injury Modifier",
+      };
+    }
+    const pickOpt =
+      blood >= 3 && maxSin >= 6
+        ? "serpent_6"
+        : blood >= 2 && maxSin >= 4
+        ? "serpent_4"
+        : maxSin >= 2 && (blood >= 1 || top.options.some((o) => o.id === "serpent_2"))
+        ? "serpent_2"
+        : "skip";
+    const finalOpt = top.options.some((o) => o.id === pickOpt) ? pickOpt : "skip";
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: finalOpt },
+      reason: finalOpt === "skip" ? "Conserve Sin (Skip Serpent Moon)" : `Cast Serpent Moon (${finalOpt})`,
+    };
+  }
+
+  // 10. M8B.3a: `Oracle Beast Cloak` post-Injury interrupt (negate Down/OoA; skip Minor Hit)
+  if (ruleTag === "oracle_beast_cloak") {
+    const lbl = String(payload.injurySummaryLabel ?? "");
+    const freeByMoloch = Boolean(payload.freeByBrandOfMoloch);
+    const shouldCast = freeByMoloch || /out of action|ooa|down/i.test(lbl);
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: shouldCast ? "cast_oracle_cloak" : "accept_injury",
+      },
+      reason: shouldCast
+        ? "Oracle Beast Cloak: negate Down/OoA → No Effect"
+        : "Accept Minor Hit (conserve fuel)",
+    };
+  }
+
+  // 11. M8B.3a: `Too Proud to Fall` post-Down interrupt (stay standing to preserve active turn or Elite)
+  if (ruleTag === "too_proud_to_fall") {
+    const defId = String(payload.defenderId ?? top.sourceUnitId);
+    const defProf = findUnit(state, defId)?.profile;
+    const isActive = Boolean(payload.endActivationIfDown);
+    const isElite = Boolean(defProf?.keywords.some((k) => k.toUpperCase() === "ELITE"));
+    const shouldCast = isActive || isElite || Boolean(payload.freeByBrandOfMoloch);
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: shouldCast ? "cast_too_proud" : "fall_down",
+      },
+      reason: shouldCast
+        ? "Too Proud to Fall: stay standing"
+        : "Decline Too Proud to Fall",
+    };
+  }
+
+  // 12. M8B.3a: Greed `Fool's Reward` (`Fill Pockets`) — never take suicidal repeat Flamethrower hits
+  if (ruleTag === "fools_reward_pockets") {
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "decline_pockets",
+      },
+      reason: "Decline Fill Pockets (avoid repeat Fool's Reward hit)",
+    };
+  }
+
   return {
     packet: {
       type: "resolve_interrupt",
@@ -1648,6 +1884,28 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   }
 
   if (!state.activeActivation) {
+    // M8B.2: Respect `forcedNextActivation` (`Hold Your Fire!` / `Voice of God`)
+    const forcedLock = resolveValidForcedNextActivation(state, ruleset);
+    if (forcedLock && forcedLock.side === side) {
+      const lockedUnit = findUnit(state, forcedLock.unitId);
+      if (lockedUnit) {
+        const eligiblePartners = listEligibleJointActivationPartners(
+          state,
+          ruleset,
+          lockedUnit.profile.id
+        );
+        const chosenPartner = eligiblePartners[0] ?? null;
+        return {
+          packet: {
+            type: "start_activation",
+            side,
+            unitId: lockedUnit.profile.id,
+            ...(chosenPartner ? { jointPartnerUnitId: chosenPartner.partnerId } : {}),
+          },
+          reason: `Forced Activation (${forcedLock.reason ?? "Turn Hijack"}): [${lockedUnit.profile.code}]`,
+        };
+      }
+    }
     const alive = listAliveUnits(state, ruleset, side).filter(
       (x) => !x.uState.flags.includes("activated") && !isUnitLockedByMorpheanMind(state, ruleset, x.profile.id).locked
     );
@@ -1694,6 +1952,196 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
       reason: `[${profile.code}] stands up from Down`,
     };
   }
+  // M8B.3a: Obey Lust `Call of the Flesh` compulsion first so the Bot never stalls!
+  if (econ.callOfTheFleshPending && act.movementSlot === null) {
+    const comp = econ.callOfTheFleshPending;
+    const caster = findUnit(state, comp.casterId);
+    if (caster) {
+      if (comp.requiredAction === "charge" && econ.chargeStatus.enabled) {
+        return {
+          packet: {
+            type: "declare_charge",
+            side,
+            unitId: profile.id,
+            targetUnitId: caster.profile.id,
+          },
+          reason: `Call of the Flesh: compulsory Charge toward [${caster.profile.code}]`,
+        };
+      }
+      const cotfObjectives = descriptor.evaluateObjectives(state, ruleset);
+      if (comp.requiredAction === "retreat" && econ.retreatStatus.enabled) {
+        const ret = findBestMoveDestination({
+          state,
+          side,
+          unitId: profile.id,
+          mode: "retreat",
+          maxMove: act.moveAllowanceInches,
+          ruleset,
+          objectives: cotfObjectives,
+          forceMandatoryRetreat: true,
+        });
+        if (ret) {
+          return {
+            packet: {
+              type: "move_unit",
+              side,
+              unitId: profile.id,
+              mode: "retreat",
+              x: ret.x,
+              y: ret.y,
+              z: ret.z,
+            },
+            reason: `Call of the Flesh: compulsory Retreat toward [${caster.profile.code}]`,
+          };
+        }
+      }
+      if (comp.requiredAction === "move" && econ.moveStatus.enabled) {
+        const mv = findBestMoveDestination({
+          state,
+          side,
+          unitId: profile.id,
+          mode: "move",
+          maxMove: act.moveAllowanceInches,
+          ruleset,
+          objectives: cotfObjectives,
+        });
+        if (mv) {
+          return {
+            packet: {
+              type: "move_unit",
+              side,
+              unitId: profile.id,
+              mode: "move",
+              x: mv.x,
+              y: mv.y,
+              z: mv.z,
+            },
+            reason: `Call of the Flesh: compulsory Move toward [${caster.profile.code}]`,
+          };
+        }
+      }
+    }
+  }
+
+  // M8B.3a: Brand of Moloch `Infanticide ACTION` before casting an expensive spell
+  if (
+    !act.appliedTriggers.includes("special_action:infanticide") &&
+    !act.appliedTriggers.includes("brand_of_moloch_free_spell") &&
+    econ.castSpellStatus.enabled
+  ) {
+    const wretcheds = findEligibleInfanticideWretchedTargets(state, ruleset, profile.id);
+    if (wretcheds.length > 0 && getSideTotalSin(state, ruleset, side) < 3) {
+      return {
+        packet: {
+          type: "unit_special_action",
+          side,
+          unitId: profile.id,
+          actionId: "infanticide",
+          targetUnitId: wretcheds[0].unitId,
+        },
+        reason: `Infanticide ACTION: sacrifice [${wretcheds[0].code}] for FREE MAX Goetic Spell`,
+      };
+    }
+  }
+
+  // M8B.3a: New Cast Spell ACTION Goetic Spells (Uncaring Gluttony, Greedy Hearts, What is Yours is Mine, Goetic Portal)
+  if (econ.castSpellStatus.enabled) {
+    if (canCastGoeticSpell(state, ruleset, profile.id, "up_uncaringgluttony").canCast) {
+      const ugTargets = listUncaringGluttonyTargets(state, ruleset, profile.id);
+      if (ugTargets.length > 0) {
+        return {
+          packet: {
+            type: "cast_goetic_spell",
+            side,
+            unitId: profile.id,
+            spellId: "up_uncaringgluttony",
+            targetUnitId: ugTargets[0].unitId,
+            targetEquipmentId: ugTargets[0].eligibleEquipment[0].id,
+          },
+          reason: `Cast Uncaring Gluttony: disable ${ugTargets[0].eligibleEquipment[0].name} on [${ugTargets[0].code}]`,
+        };
+      }
+    }
+    if (canCastGoeticSpell(state, ruleset, profile.id, "up_greedyhearts").canCast) {
+      const ghDonors = collectGreedyHeartsEligibleDonors(state, ruleset, profile.id);
+      const totalAvail = ghDonors.reduce(
+        (s, d) => s + d.available.blessing + d.available.sin + d.available.blood + d.available.infection,
+        0
+      );
+      if (totalAvail >= 2) {
+        return {
+          packet: {
+            type: "cast_goetic_spell",
+            side,
+            unitId: profile.id,
+            spellId: "up_greedyhearts",
+          },
+          reason: `Cast Greedy Hearts (steal ${Math.min(6, totalAvail)} markers within 3")`,
+        };
+      }
+    }
+    if (canCastGoeticSpell(state, ruleset, profile.id, "up_whatisyoursismine").canCast) {
+      const wiymTargets = listWhatIsYoursIsMineTargets(state, ruleset, profile.id).filter(
+        (t) => t.side !== side && t.available.blessing + t.available.sin >= 1
+      );
+      if (wiymTargets.length > 0) {
+        return {
+          packet: {
+            type: "cast_goetic_spell",
+            side,
+            unitId: profile.id,
+            spellId: "up_whatisyoursismine",
+            targetUnitId: wiymTargets[0].unitId,
+            tier: 1,
+          },
+          reason: `Cast What is Yours is Mine on [${wiymTargets[0].code}]`,
+        };
+      }
+    }
+    if (canCastGoeticSpell(state, ruleset, profile.id, "up_goeticportal").canCast) {
+      const abductables = listGoeticPortalAbductableEnemies(state, ruleset, profile.id);
+      if (abductables.length > 0) {
+        // Try to portal to an elevated ledge within 6" to drop the <=32mm enemy!
+        for (const angle of [0, 45, 90, 135, 180, 225, 270, 315]) {
+          const rad = (angle * Math.PI) / 180;
+          const cand = {
+            x: roundCoord(uState.x + Math.cos(rad) * 5.0),
+            y: roundCoord(uState.y + Math.sin(rad) * 5.0),
+          };
+          const wCheck = validateGoeticPortalWarlockDestination({
+            state,
+            ruleset,
+            warlockId: profile.id,
+            candidatePos: cand,
+          });
+          if (!wCheck.valid || wCheck.destPos.z < 3.0) continue;
+          const drop = findBestGoeticPortalAbductPlacement({
+            state,
+            ruleset,
+            warlockId: profile.id,
+            warlockNewPos: wCheck.destPos,
+            abductUnitId: abductables[0].unitId,
+            preferLedgeDrop: true,
+          });
+          if (drop?.valid && drop.triggersFallInjury) {
+            return {
+              packet: {
+                type: "cast_goetic_spell",
+                side,
+                unitId: profile.id,
+                spellId: "up_goeticportal",
+                destPos: wCheck.destPos,
+                abductUnitId: abductables[0].unitId,
+                abductDestPos: { x: drop.placementPos.x, y: drop.placementPos.y },
+              },
+              reason: `Goetic Portal: abduct [${abductables[0].code}] off ${drop.dropInches.toFixed(1)}" ledge`,
+            };
+          }
+        }
+      }
+    }
+  }
+
   if (unitHasChthonicVessel(profile, uState, ruleset.catalog) && getSideTotalSin(state, ruleset, side) < 4) {
     return { packet: { type: "break_vessel", side, unitId: profile.id }, reason: `[${profile.code}] breaks Chthonic Vessel (+2 Sin)` };
   }
@@ -2066,6 +2514,24 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   if (!canStillAct) return trySwitchFireteam() ?? { packet: { type: "end_activation", side, unitId: profile.id }, reason: `End activation for [${profile.code}]` };
 
   const objectives = descriptor.evaluateObjectives(state, ruleset);
+  // M8B.2: Start-of-Activation Compulsory Charge (`Tarnished Armour` Target of Wrath / Wrath Yoke Fiend `Wrathful`)
+  if (
+    econ.compulsoryChargeTargetIds.length > 0 &&
+    act.movementSlot === null &&
+    econ.chargeStatus.enabled
+  ) {
+    const compulsoryTargetId = econ.compulsoryChargeTargetIds[0];
+    const ct = findUnit(state, compulsoryTargetId);
+    return {
+      packet: {
+        type: "declare_charge",
+        side,
+        unitId: profile.id,
+        targetUnitId: compulsoryTargetId,
+      },
+      reason: `Compulsory Charge [${profile.code}] → [${ct?.profile.code ?? compulsoryTargetId}]`,
+    };
+  }
   if (econ.cherubMustRetreatPending && act.movementSlot === null && econ.retreatStatus.enabled) {
     const ret = findBestMoveDestination({
       state,
@@ -2088,7 +2554,7 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
   const bestAttack = evaluateBestAttackForActiveUnit(state, side, profile.id, ruleset, descriptor, objectives, rng);
 
   if (econ.isEngaged) {
-    if (act.movementSlot === null && econ.retreatStatus.enabled && (profile.rangedDice ?? -9) > (profile.meleeDice ?? -9) && unitHasShadowWalker(profile, ruleset.catalog) && getSideTotalSin(state, ruleset, side) >= 1) {
+    if (act.movementSlot === null && econ.retreatStatus.enabled && (profile.rangedDice ?? -9) > (profile.meleeDice ?? -9) && canCastGoeticSpell(state, ruleset, profile.id, "up_shadowwalker").canCast) {
       const ret = findBestMoveDestination({ state, side, unitId: profile.id, mode: "retreat", maxMove: act.moveAllowanceInches, ruleset, objectives });
       if (ret) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "retreat", x: ret.x, y: ret.y, z: ret.z, useShadowWalker: true }, reason: `Shadow-Walker Retreat [${profile.code}]` };
     }
@@ -2205,6 +2671,80 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
             })`,
           };
         }
+      }
+    }
+  }
+
+  // M8B.2: Martyrdom Device `Detonate` & Writ `Words of Absolution` positive-trade heuristic
+  const m8b2Specials = extractUnitSpecialActions(state, ruleset, profile.id);
+  const scoreBlastAt = (origin: Point2D, originZ: number, excludeUnitId: string | null) => {
+    let enemyVal = 0;
+    let enemyCount = 0;
+    let friendlyVal = 0;
+    for (const s of ["south", "north"] as const) {
+      for (const p of state.rosters[s].profiles) {
+        if (p.id === excludeUnitId) continue;
+        const u = state.units[p.id];
+        if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+        const d = Math.hypot(u.x - origin.x, u.y - origin.y, u.z - originZ);
+        if (d > 3.2) continue;
+        const val = unitThreatValue(p, u);
+        if (p.side !== side) {
+          enemyVal += val;
+          enemyCount += 1;
+        } else {
+          friendlyVal += val;
+        }
+      }
+    }
+    return { enemyCount, netTrade: enemyVal - friendlyVal };
+  };
+  const detOpt = m8b2Specials.find((s) => s.actionId === "detonate" && s.enabled);
+  if (detOpt) {
+    const trade = scoreBlastAt({ x: uState.x, y: uState.y }, uState.z, profile.id);
+    if (trade.enemyCount >= 1 && trade.netTrade > unitThreatValue(profile, uState) * 0.5) {
+      return {
+        packet: { type: "unit_special_action", side, unitId: profile.id, actionId: "detonate" },
+        reason: `Detonate Martyrdom Device [${profile.code}] (${trade.enemyCount} enemy hit, positive trade)`,
+      };
+    }
+  }
+  const woaOpt = m8b2Specials.find(
+    (s) => s.actionId === "words_of_absolution" && s.enabled && s.legalTargets.length > 0
+  );
+  if (woaOpt) {
+    for (const tgt of woaOpt.legalTargets) {
+      let origin: Point2D | null = null;
+      let oz = 0;
+      let excl: string | null = null;
+      if (tgt.unitId.startsWith("marker:")) {
+        const mId = tgt.unitId.slice("marker:".length);
+        const mkr = state.scenarioMarkers.find((m) => m.id === mId);
+        if (mkr) {
+          origin = { x: mkr.x, y: mkr.y };
+          oz = mkr.z;
+        }
+      } else {
+        const tu = state.units[tgt.unitId];
+        if (tu) {
+          origin = { x: tu.x, y: tu.y };
+          oz = tu.z;
+          excl = tgt.unitId;
+        }
+      }
+      if (!origin) continue;
+      const trade = scoreBlastAt(origin, oz, excl);
+      if (trade.enemyCount >= 1 && trade.netTrade > 0.4) {
+        return {
+          packet: {
+            type: "unit_special_action",
+            side,
+            unitId: profile.id,
+            actionId: "words_of_absolution",
+            targetUnitId: tgt.unitId,
+          },
+          reason: `Words of Absolution → ${tgt.code} (${trade.enemyCount} enemy hit, positive trade)`,
+        };
       }
     }
   }

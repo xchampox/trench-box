@@ -55,11 +55,9 @@ export const NEW_ANTIOCH_FACTION_IDS = {
  *
  * Strict All-or-Nothing Honesty:
  * Excluded from all 3 sets (stay honestly badged ⚠ v0.1):
- * - Hold Your Fire! (`ab_holdyourfireaction`, `ab_holdyourfire`)
  * - Set Mine (`ab_setmineaction`, `ab_setmine`, `ab_minesetting`)
  * - Defuse Mine (`ab_defusemine`)
  * - Flanking (`ab_flanking`, `up_flanking`, `rl_flankingability`)
- * - Atonement Bell / Channelled Sorrow (`eq_atonementbell`, `ab_channelledsorrow`)
  * - Wear and Tear (`rl_wearandtear`, `ab_wearandtear`)
  * - Grenade Harness (`ab_grenadeharness`)
  * - Mercy Dog (`ab_mercydog`, `up_mercydog`)
@@ -67,6 +65,8 @@ export const NEW_ANTIOCH_FACTION_IDS = {
 
 export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   // Equipment & Relics
+  "eq_atonementbell",
+  "ab_channelledsorrow",
   "eq_bloodcloak",
   "eq_engineerbodyarmour",
   "eq_holysmoke",
@@ -91,6 +91,8 @@ export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   "ab_onwardschristiansoldiers",
   "ab_godiswithusaction",
   "ab_godiswithus",
+  "ab_holdyourfireaction",
+  "ab_holdyourfire",
   "ab_shockcharge",
   "ab_assaultdrill",
   "ab_reiverlegacy",
@@ -236,7 +238,8 @@ export type NewAntiochSpecialActionId =
   | "treat"
   | "blessed_psalm"
   | "arise_and_be_healed"
-  | "away_serpents";
+  | "away_serpents"
+  | "hold_your_fire";
 
 export interface MeltArmourInjuryOddsInput {
   rulesetDice: RulesetConstants["dice"];
@@ -1959,6 +1962,9 @@ export function evaluateNewAntiochSpecialActionRollBonus(input: {
   if (actionId === "blessed_psalm") {
     return { diceMod: 0, badges: ["Blessed Psalm (No Roll)"], isRisky: false, requiresRoll: false };
   }
+  if (actionId === "hold_your_fire") {
+    return { diceMod: 0, badges: ["Hold Your Fire! (No Roll)"], isRisky: false, requiresRoll: false };
+  }
 
   let diceMod = 0;
   const badges: string[] = [];
@@ -1992,3 +1998,55 @@ export function evaluateNewAntiochSpecialActionRollBonus(input: {
 
 /** Re-exported convenience reference for Gunslinger checks in callers. */
 export { unitHasGunslinger };
+
+/* ============================================================================
+ * M8B.2: Hold Your Fire! (`ab_holdyourfireaction`) & Atonement Bell (`eq_atonementbell`)
+ * ========================================================================== */
+
+/**
+ * New Antioch p. 9 / Prussia p. 19 (`Hold Your Fire! ACTION`):
+ * Available on Lieutenant (`md_lieutenant`, `md_lieutenant_alba`) and Prussian
+ * Hauptmann (`md_hauptmann`), explicitly EXCLUDED on Éire `md_lieutenant_eire`
+ * (*Loose Formation* replaces Hold Your Fire! with SKIRMISHER).
+ */
+export function unitHasHoldYourFireAction(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId ?? "");
+  if (rawId === "md_lieutenant_eire") return false;
+  if (
+    rawId === "md_lieutenant" ||
+    rawId === "md_lieutenant_alba" ||
+    rawId === "md_hauptmann"
+  ) {
+    return true;
+  }
+  return hasToken(
+    profile,
+    catalog,
+    ["ab_holdyourfireaction", "ab_holdyourfire"],
+    ["hold your fire", "hold your fire action"]
+  );
+}
+
+export function isAtonementBellWeapon(
+  sourceId: string | undefined | null,
+  weaponName?: string | null
+): boolean {
+  const sid = normId(sourceId ?? "");
+  if (sid === "eq_atonementbell") return true;
+  return normName(weaponName ?? "") === "atonement bell";
+}
+
+export function unitHasAtonementBell(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_atonementbell", "ab_channelledsorrow"],
+    ["atonement bell", "channelled sorrow"]
+  );
+}

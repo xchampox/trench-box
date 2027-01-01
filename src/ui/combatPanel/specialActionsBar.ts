@@ -3,9 +3,11 @@ import { isUnitNonBlocking } from "../../engine/geometry";
 import type { EngineStore } from "../../engine/state";
 import {
   applyMatchAction,
+  canCastGoeticSpell,
   extractUnitSpecialActions,
   getOpponentSpendableSuccessRollPools,
   getPendingSpecialChoice,
+  hasBrandOfMolochFreeSpell,
   previewUnitSpecialActionRoll,
   resolveSideController,
   unitHasUnholyTrinket,
@@ -34,6 +36,7 @@ export interface SpecialActionsBarState {
   manualD3Text: string;
   showManual: boolean;
   useUnholyTrinket: boolean;
+  useBlackHeart: boolean;
 }
 
 export function createSpecialActionsBarState(): SpecialActionsBarState {
@@ -50,6 +53,7 @@ export function createSpecialActionsBarState(): SpecialActionsBarState {
     manualD3Text: "",
     showManual: false,
     useUnholyTrinket: false,
+    useBlackHeart: false,
   };
 }
 
@@ -65,6 +69,7 @@ export function resetSpecialActionsModifiers(
   sp.manualD3Text = "";
   sp.showManual = false;
   sp.useUnholyTrinket = false;
+  sp.useBlackHeart = false;
 }
 
 export function clearSpecialActionsSelection(
@@ -156,6 +161,28 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
   sp.bloodSpent = Math.max(0, Math.min(atkBloodMax, sp.bloodSpent));
   sp.infectionSpent = Math.max(0, Math.min(atkInfectMax, sp.infectionSpent));
   sp.manualMod = Math.max(-6, Math.min(6, sp.manualMod));
+
+  const bhCheck = chosen.requiresRoll
+    ? canCastGoeticSpell(state, ruleset, attackerId, "up_goetic_greed_blackheart")
+    : { canCast: false, fuelKind: "sin" as const };
+  if (!bhCheck.canCast && sp.useBlackHeart) {
+    sp.useBlackHeart = false;
+  }
+  const bhFree = hasBrandOfMolochFreeSpell(state, attackerId);
+  const blackHeartChipHtml =
+    chosen.requiresRoll && bhCheck.canCast
+      ? `<button type="button" id="cbt-sp-blackheart" class="mini-chip ${
+          sp.useBlackHeart ? "active" : ""
+        }" title="Black Heart (${
+          bhFree
+            ? "FREE via Brand of Moloch"
+            : bhCheck.fuelKind === "blood"
+            ? "1 Blood"
+            : "1 Sin"
+        } → +1 DICE)">🖤 Black Heart (+1D${
+          bhFree ? " • FREE" : bhCheck.fuelKind === "blood" ? " • 1 🩸" : " • 1 Sin"
+        })</button>`
+      : "";
 
   const preview = previewUnitSpecialActionRoll({
     state,
@@ -412,6 +439,7 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
         <span class="cbt-bar-arrow" aria-hidden="true">→</span>
         ${targetControlHtml}
         ${treatToggleHtml}
+        ${blackHeartChipHtml}
         ${oddsPills.join("")}
         ${
           chosen.requiresRoll
@@ -465,6 +493,13 @@ export function renderSpecialActionsBar(ctx: SpecialActionsBarContext): void {
     .querySelector<HTMLSelectElement>("#cbt-sp-target-select")
     ?.addEventListener("change", (e) => {
       sp.targetId = (e.target as HTMLSelectElement).value || null;
+      rerender();
+    });
+
+  panelEl
+    .querySelector<HTMLButtonElement>("#cbt-sp-blackheart")
+    ?.addEventListener("click", () => {
+      sp.useBlackHeart = !sp.useBlackHeart;
       rerender();
     });
 
@@ -665,6 +700,7 @@ export function executeSelectedSpecialAction(
       ...(manualInjuryDice ? { manualInjuryDice } : {}),
       ...(manualD3Roll !== undefined ? { manualD3Roll } : {}),
       ...(sp.useUnholyTrinket ? { useUnholyTrinketOnFail: true } : {}),
+      ...(sp.useBlackHeart ? { useBlackHeart: true } : {}),
     },
     ruleset
   );
@@ -683,6 +719,7 @@ export function executeSelectedSpecialAction(
   sp.manualInjText = "";
   sp.manualD3Text = "";
   sp.useUnholyTrinket = false;
+  sp.useBlackHeart = false;
 
   const pendingAfter = getPendingSpecialChoice(res.state);
   if (pendingAfter) {

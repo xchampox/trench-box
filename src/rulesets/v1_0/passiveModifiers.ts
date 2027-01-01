@@ -9,7 +9,11 @@ import type {
   UnitState,
 } from "../../engine/types";
 import { resolveCanonicalEquipmentId, resolveCatalogModel } from "./index";
-import { isUnitUpgradePurchased, PAID_UNIT_UPGRADE_ID_SET } from "./loadoutRules";
+import {
+  isUnitEquipmentDisabled,
+  isUnitUpgradePurchased,
+  PAID_UNIT_UPGRADE_ID_SET,
+} from "./loadoutRules";
 
 /* ============================================================================
  * Cross-Faction Stateless v1.1 Passive Modifiers & Shared Armoury Hooks
@@ -34,6 +38,10 @@ export const CORE_GEAR_SCRIPTED_IDS: readonly string[] = [
   "eq_unholytrinket",
   "sk_necromanticward",
   "ab_necromanticward",
+  "sk_giftedfamiliar",
+  "ab_giftedfamiliar",
+  "eq_bestialskincloak",
+  "ab_spiritofthebeast",
 ];
 
 /* ============================================================================
@@ -211,7 +219,11 @@ function findUnitProfileById(state: MatchState, unitId: string): UnitProfile | u
   return state.rosters.north.profiles.find((profile) => profile.id === unitId);
 }
 
-function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): PassiveUnitTokens {
+function collectPassiveTokens(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog,
+  uState?: UnitState | null
+): PassiveUnitTokens {
   const ids = new Set<string>();
   const names = new Set<string>();
   const advancementIds = new Set<string>();
@@ -250,6 +262,7 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
         pushToken(abilityId, catalog.abilities[abilityId]?.name);
       }
       for (const equipId of catModel.innateEquipment ?? []) {
+        if (isUnitEquipmentDisabled(uState, equipId, catalog)) continue;
         const canonicalId = resolveCanonicalEquipmentId(catalog, equipId) ?? equipId;
         pushToken(equipId, catalog.equipment[canonicalId]?.name);
         pushToken(canonicalId);
@@ -262,6 +275,7 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
   }
 
   for (const equip of profile.equipment ?? []) {
+    if (isUnitEquipmentDisabled(uState, equip, catalog)) continue;
     const canonicalId = catalog ? resolveCanonicalEquipmentId(catalog, equip) ?? equip : equip;
     pushToken(equip, equip);
     if (canonicalId !== equip) {
@@ -295,6 +309,7 @@ function collectPassiveTokens(profile: UnitProfile, catalog?: RulesetCatalog): P
       }
     }
     for (const equip of loadout.equipment ?? []) {
+      if (isUnitEquipmentDisabled(uState, equip.id, catalog)) continue;
       const canonicalId = catalog ? resolveCanonicalEquipmentId(catalog, equip.id) ?? equip.id : equip.id;
       pushToken(equip.id, equip.name);
       if (canonicalId !== equip.id) {
@@ -355,9 +370,10 @@ function hasAnyToken(
 
 export function unitHasMusicalInstrumentPassive(
   profile: UnitProfile,
-  catalog?: RulesetCatalog
+  catalog?: RulesetCatalog,
+  uState?: UnitState | null
 ): boolean {
-  const tokens = collectPassiveTokens(profile, catalog);
+  const tokens = collectPassiveTokens(profile, catalog, uState);
   return hasAnyToken(
     tokens,
     ["eq_musicalinstrument", "eq_carnyx", "eq_bagpipes", "ab_fanfare", "ab_angelicfanfare"],
@@ -390,7 +406,7 @@ export function findNearbyMusicalInstrumentCarrier(
     if (friendState.flags.includes("down")) {
       continue;
     }
-    if (!unitHasMusicalInstrumentPassive(friend, ruleset.catalog)) {
+    if (!unitHasMusicalInstrumentPassive(friend, ruleset.catalog, friendState)) {
       continue;
     }
 
@@ -415,9 +431,10 @@ export function findNearbyMusicalInstrumentCarrier(
 
 export function unitHasBinoculars(
   profile: UnitProfile,
-  catalog?: RulesetCatalog
+  catalog?: RulesetCatalog,
+  uState?: UnitState | null
 ): boolean {
-  const tokens = collectPassiveTokens(profile, catalog);
+  const tokens = collectPassiveTokens(profile, catalog, uState);
   return hasAnyToken(
     tokens,
     ["eq_binoculars", "ab_surveytheland"],
@@ -427,9 +444,10 @@ export function unitHasBinoculars(
 
 export function unitHasMountaineerKitPassive(
   profile: UnitProfile,
-  catalog?: RulesetCatalog
+  catalog?: RulesetCatalog,
+  uState?: UnitState | null
 ): boolean {
-  const tokens = collectPassiveTokens(profile, catalog);
+  const tokens = collectPassiveTokens(profile, catalog, uState);
   return hasAnyToken(
     tokens,
     ["eq_mountaineerkit", "ab_mountaineer", "ab_ropesandpitons"],
@@ -725,9 +743,17 @@ export function evaluatePassiveAttackActionModifiers(input: {
   attackerChargedThisActivation: boolean;
 }): PassiveModifierTerm[] {
   const terms: PassiveModifierTerm[] = [];
-  const attackerTokens = collectPassiveTokens(input.attackerProfile, input.catalog);
+  const attackerTokens = collectPassiveTokens(
+    input.attackerProfile,
+    input.catalog,
+    input.state.units[input.attackerProfile.id]
+  );
   const targetTokens = input.targetProfile
-    ? collectPassiveTokens(input.targetProfile, input.catalog)
+    ? collectPassiveTokens(
+        input.targetProfile,
+        input.catalog,
+        input.targetState ?? input.state.units[input.targetProfile.id]
+      )
     : null;
   const isTrueMelee = input.isMeleeAttack && !input.isTorture;
 
@@ -861,7 +887,11 @@ export function evaluatePassiveCombatInjuryModifiers(input: {
   hasGas: boolean;
 }): PassiveCombatInjuryResult {
   const attackerTokens = collectPassiveTokens(input.attackerProfile, input.catalog);
-  const targetTokens = collectPassiveTokens(input.targetProfile, input.catalog);
+  const targetTokens = collectPassiveTokens(
+    input.targetProfile,
+    input.catalog,
+    input.targetState
+  );
   const injuryDiceTerms: PassiveModifierTerm[] = [];
   let flatInjuryMod = 0;
   const flatInjuryLabels: string[] = [];
@@ -953,6 +983,18 @@ export function unitHasSurgicalStrike(
 ): boolean {
   const tokens = collectPassiveTokens(profile, catalog);
   return hasAnyToken(tokens, ["sk_surgicalstrike"], ["surgical strike"]);
+}
+
+export function unitHasRuinousGospelAction(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const tokens = collectPassiveTokens(profile, catalog);
+  return hasAnyToken(
+    tokens,
+    ["sk_silveredtongue", "sk_ruinousgospelaction", "ab_ruinousgospel"],
+    ["silvered tongue", "ruinous gospel", "ruinous gospel action"]
+  );
 }
 
 export function evaluatePassiveEnvironmentalInjuryModifiers(

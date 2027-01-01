@@ -5,11 +5,22 @@ import type {
 } from "../../engine/types";
 import {
   applyMatchAction,
+  evaluateDirectionalForcedMovePath,
+  getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
   getSilverDiceRemaining,
   resolveSideController,
+  sinAllocationMapToDeductions,
+  validateHarrowingAssaultDestination,
+  validateLoudspeakersMoveDestination,
   validateSkirmisherEvadeDestination,
 } from "../../rulesets/v1_0";
+import {
+  bindSinDonorChipEvents,
+  reconcileSinDonorQueue,
+  renderSinDonorChipsHtml,
+  seedFrontlineSinQueue,
+} from "../sinDonorChips";
 import {
   escapeHtml,
   parseManualDiceCsv,
@@ -34,6 +45,9 @@ export interface InterruptChoiceBarState {
   showManualDice: boolean;
   manualDiceText: string;
   stagedEvadeDest: { x: number; y: number; z: number; rot: number } | null;
+  sinAlloc: Record<string, number>;
+  sinOrder: string[];
+  sinAutoFilledCount: number;
 }
 
 export function createInterruptChoiceBarState(): InterruptChoiceBarState {
@@ -46,6 +60,9 @@ export function createInterruptChoiceBarState(): InterruptChoiceBarState {
     showManualDice: false,
     manualDiceText: "",
     stagedEvadeDest: null,
+    sinAlloc: {},
+    sinOrder: [],
+    sinAutoFilledCount: 0,
   };
 }
 
@@ -64,6 +81,9 @@ export function resetInterruptChoiceBarState(
   st.showManualDice = false;
   st.manualDiceText = "";
   st.stagedEvadeDest = null;
+  st.sinAlloc = {};
+  st.sinOrder = [];
+  st.sinAutoFilledCount = 0;
 }
 
 export interface RenderPendingInterruptBarContext {
@@ -100,30 +120,116 @@ export function renderPendingInterruptBar(
     frame.kind === "evade_reposition" &&
     frame.evadeSpec != null &&
     frame.evadeSpec.rolledAllowanceInches != null;
+  const isDirectionalForcedMove =
+    frame.kind === "directional_forced_move" && frame.forcedMoveSpec != null;
   const rolledEvadeInches = frame.evadeSpec?.rolledAllowanceInches ?? 0;
+  const evadeMode = frame.evadeSpec?.mode ?? "skirmisher_evade";
+  const payload = (frame.payload ?? {}) as Record<string, unknown>;
 
   let evadeStatusHtml = "";
   let evadeDestValid = false;
-  if (isRepositionStage && intState.stagedEvadeDest) {
-    const check = validateSkirmisherEvadeDestination(
-      state,
-      ruleset,
-      frame.evadeSpec!.evadeUnitId,
-      rolledEvadeInches,
-      intState.stagedEvadeDest
-    );
-    evadeDestValid = check.ok;
-    evadeStatusHtml = check.ok
-      ? `<span class="cbt-int-evade-pill is-valid">✓ Evade ${check.spentInches.toFixed(
-          1
-        )}" → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")</span>`
-      : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
-          check.reason ?? "Illegal evade spot"
-        )}</span>`;
+  if (isDirectionalForcedMove && frame.forcedMoveSpec) {
+    const maxDist = frame.forcedMoveSpec.maxInches;
+    if (intState.stagedEvadeDest) {
+      const ev = evaluateDirectionalForcedMovePath(
+        state,
+        ruleset,
+        frame.forcedMoveSpec.movedUnitId,
+        maxDist,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = ev.ok;
+      const warnParts: string[] = [];
+      if (ev.freeStrikeEnemyIds.length > 0) {
+        warnParts.push(`⚠ ${ev.freeStrikeEnemyIds.length} Free Strike(s)`);
+      }
+      if (ev.sheerClimbEvent) warnParts.push("⚠ Climb Roll");
+      if (ev.gapJumpEvent) warnParts.push("⚠ Gap Jump");
+      if (ev.fallEvent) warnParts.push(`⚠ Fall ${ev.fallEvent.dropInches.toFixed(1)}"`);
+      const warnSuffix = warnParts.length > 0 ? ` • ${warnParts.join(" · ")}` : "";
+      evadeStatusHtml = ev.ok
+        ? `<span class="cbt-int-evade-pill is-valid">✓ Straight-Line ${ev.spentInches.toFixed(
+            1
+          )}" → (${ev.x.toFixed(1)}", ${ev.y.toFixed(1)}")${escapeHtml(warnSuffix)}</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            ev.reason ?? "Illegal forced move destination"
+          )}</span>`;
+    } else {
+      evadeStatusHtml = `<span class="cbt-int-evade-pill">➡ Click on the board to stage straight-line move for [${escapeHtml(
+        sourceProf?.code ?? frame.sourceUnitId
+      )}] (≤${maxDist}")</span>`;
+    }
+  } else if (isRepositionStage && intState.stagedEvadeDest) {
+    if (evadeMode === "harrowing_assault") {
+      const victimId = String(payload.victimId ?? "");
+      const check = validateHarrowingAssaultDestination(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        victimId,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      const bonusNote =
+        check.ok && check.adjacentOtherEnemyIds.length > 0
+          ? " • ⚔ Bonus Fight Unlocked!"
+          : "";
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">✓ Assault ${check.spentInches.toFixed(
+            1
+          )}" → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")${bonusNote}</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? "Illegal Harrowing Assault spot"
+          )}</span>`;
+    } else if (evadeMode === "loudspeakers") {
+      const nearestId = (payload.nearestVisibleEnemyId as string | null) ?? null;
+      const check = validateLoudspeakersMoveDestination(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        nearestId,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">✓ Advance ${check.spentInches.toFixed(
+            1
+          )}" → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")${
+            check.enteredEnemyMelee ? " • ⚔ Counts as Charging" : ""
+          }</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? "Illegal Loudspeakers spot"
+          )}</span>`;
+    } else {
+      const check = validateSkirmisherEvadeDestination(
+        state,
+        ruleset,
+        frame.evadeSpec!.evadeUnitId,
+        rolledEvadeInches,
+        intState.stagedEvadeDest
+      );
+      evadeDestValid = check.ok;
+      evadeStatusHtml = check.ok
+        ? `<span class="cbt-int-evade-pill is-valid">✓ Evade ${check.spentInches.toFixed(
+            1
+          )}" → (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")</span>`
+        : `<span class="cbt-int-evade-pill is-invalid">⚠ ${escapeHtml(
+            check.reason ?? "Illegal evade spot"
+          )}</span>`;
+    }
   } else if (isRepositionStage) {
-    evadeStatusHtml = `<span class="cbt-int-evade-pill">💨 Click or drag [${escapeHtml(
-      sourceProf?.code ?? frame.sourceUnitId
-    )}] on the board (≤${rolledEvadeInches}", >1" from enemies)</span>`;
+    evadeStatusHtml =
+      evadeMode === "harrowing_assault"
+        ? `<span class="cbt-int-evade-pill">⚔ Click on the board to move [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}] up to 3" (0 Free Strikes, may enter ≤1" of enemies)</span>`
+        : evadeMode === "loudspeakers"
+        ? `<span class="cbt-int-evade-pill">📢 Click Auto-Advance or pick a 3" destination for [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}]</span>`
+        : `<span class="cbt-int-evade-pill">💨 Click or drag [${escapeHtml(
+            sourceProf?.code ?? frame.sourceUnitId
+          )}] on the board (≤${rolledEvadeInches}", >1" from enemies)</span>`;
   }
 
   // Optional marker / Silver 6 controls for `pre_roll_contest` (e.g. Black Grail Shield)
@@ -207,8 +313,13 @@ export function renderPendingInterruptBar(
 
   const optionsHtml = frame.options
     .map((opt, idx) => {
-      const isConfirmEvade = isRepositionStage && opt.id === "confirm_evade";
-      const disabled = Boolean(opt.disabled || (isConfirmEvade && !evadeDestValid));
+      const requiresStagedDest =
+        (isRepositionStage &&
+          (opt.id === "confirm_evade" ||
+            opt.id === "confirm_harrowing" ||
+            opt.id === "confirm_loudspeakers")) ||
+        (isDirectionalForcedMove && opt.id === "confirm_forced_move");
+      const disabled = Boolean(opt.disabled || (requiresStagedDest && !evadeDestValid));
       const toneCls =
         opt.tone === "primary"
           ? "primary-btn"
@@ -235,6 +346,72 @@ export function renderPendingInterruptBar(
     })
     .join("");
 
+  const commandedProf = frame.commandedUnitId
+    ? state.rosters.south.profiles.find((p) => p.id === frame.commandedUnitId) ??
+      state.rosters.north.profiles.find((p) => p.id === frame.commandedUnitId)
+    : null;
+  const commandBadgeHtml = commandedProf
+    ? `<span class="cbt-interrupt-side-badge is-command">⚡ COMMAND: [${escapeHtml(
+        commandedProf.code
+      )}]</span>`
+    : "";
+
+  const donorSpec = frame.donorSpec ?? null;
+  const intDonors = donorSpec
+    ? getEligibleSinDonors(
+        state,
+        ruleset,
+        donorSpec.side,
+        donorSpec.casterId
+      )
+    : [];
+  const defaultDonorCost = donorSpec
+    ? Math.max(0, ...Object.values(donorSpec.costByOptionId ?? {}))
+    : 0;
+  let donorChipsHtml = "";
+  if (donorSpec) {
+    const reqCost = Math.max(0, Math.round(defaultDonorCost));
+    if (donorSpec.freeByOverride) {
+      donorChipsHtml = renderSinDonorChipsHtml({
+        groupKey: "int-goetic",
+        donors: intDonors,
+        cost: reqCost,
+        allocation: {},
+        label: donorSpec.overrideLabel ?? frame.title,
+        compact: true,
+        freeByBrandOfMoloch: true,
+      });
+    } else if (reqCost > 0) {
+      if (intState.sinOrder.length === 0 && Object.keys(intState.sinAlloc).length === 0) {
+        const seeded = seedFrontlineSinQueue(intDonors, reqCost);
+        intState.sinAlloc = seeded.allocation;
+        intState.sinOrder = seeded.donorOrder;
+        intState.sinAutoFilledCount = seeded.autoFilledCount;
+      } else {
+        const rec = reconcileSinDonorQueue(
+          intDonors,
+          reqCost,
+          intState.sinAlloc,
+          intState.sinOrder,
+          intState.sinAutoFilledCount
+        );
+        intState.sinAlloc = rec.allocation;
+        intState.sinOrder = rec.donorOrder;
+        intState.sinAutoFilledCount = rec.autoFilledCount;
+      }
+      donorChipsHtml = renderSinDonorChipsHtml({
+        groupKey: "int-goetic",
+        donors: intDonors,
+        cost: reqCost,
+        allocation: intState.sinAlloc,
+        donorOrder: intState.sinOrder,
+        autoFilledCount: intState.sinAutoFilledCount,
+        label: frame.title,
+        compact: true,
+      });
+    }
+  }
+
   panelEl.classList.remove("hidden");
   panelEl.innerHTML = `
     <div class="cbt-head cbt-interrupt-head">
@@ -242,6 +419,7 @@ export function renderPendingInterruptBar(
         <span class="cbt-interrupt-side-badge ${sideClass}" data-interrupt-side="${frame.controllerSide}">
           🛡 ${sideLabel} REACTION
         </span>
+        ${commandBadgeHtml}
         <strong class="cbt-interrupt-title">${escapeHtml(frame.title)}</strong>
       </div>
       <div class="cbt-interrupt-meta">
@@ -253,6 +431,7 @@ export function renderPendingInterruptBar(
     <div class="cbt-interrupt-body">
       <div class="cbt-interrupt-summary">${escapeHtml(frame.summary)}</div>
       ${evadeStatusHtml}
+      ${donorChipsHtml}
       ${contestControlsHtml}
       ${
         intState.showManualDice
@@ -321,6 +500,25 @@ export function renderPendingInterruptBar(
       intState.manualDiceText = (e.target as HTMLInputElement).value;
     });
 
+  if (donorSpec && !donorSpec.freeByOverride && defaultDonorCost > 0) {
+    bindSinDonorChipEvents(panelEl, {
+      groupKey: "int-goetic",
+      donors: intDonors,
+      cost: defaultDonorCost,
+      currentAllocation: intState.sinAlloc,
+      donorOrder: intState.sinOrder,
+      autoFilledCount: intState.sinAutoFilledCount,
+      onChange: (nextAlloc, _nextCost, nextQueue) => {
+        intState.sinAlloc = nextAlloc;
+        if (nextQueue?.donorOrder) intState.sinOrder = nextQueue.donorOrder;
+        if (nextQueue?.autoFilledCount !== undefined) {
+          intState.sinAutoFilledCount = nextQueue.autoFilledCount;
+        }
+        rerender();
+      },
+    });
+  }
+
   // Bind hover partner locator & click dispatch on option buttons
   panelEl
     .querySelectorAll<HTMLButtonElement>("[data-int-option]")
@@ -346,6 +544,17 @@ export function renderPendingInterruptBar(
         const manualDice = intState.showManualDice
           ? parseManualDiceCsv(intState.manualDiceText)
           : null;
+        let sinDeductionsPayload: { unitId: string; amount: number }[] | undefined;
+        if (donorSpec && !donorSpec.freeByOverride) {
+          const desiredCost = donorSpec.costByOptionId?.[optId] ?? 0;
+          if (desiredCost > 0) {
+            const deds = sinAllocationMapToDeductions(intDonors, intState.sinAlloc);
+            const sum = deds.reduce((s, d) => s + d.amount, 0);
+            if (sum === desiredCost) {
+              sinDeductionsPayload = deds;
+            }
+          }
+        }
         const res = applyMatchAction(
           store.getState(),
           {
@@ -353,10 +562,18 @@ export function renderPendingInterruptBar(
             side: frame.controllerSide,
             frameId: frame.frameId,
             optionId: optId,
+            ...(sinDeductionsPayload ? { sinDeductions: sinDeductionsPayload } : {}),
             ...(isRepositionStage &&
-            optId === "confirm_evade" &&
+            (optId === "confirm_evade" ||
+              optId === "confirm_harrowing" ||
+              optId === "confirm_loudspeakers") &&
             intState.stagedEvadeDest
               ? { evadeDestination: { ...intState.stagedEvadeDest } }
+              : {}),
+            ...(isDirectionalForcedMove &&
+            optId === "confirm_forced_move" &&
+            intState.stagedEvadeDest
+              ? { forcedMoveDestination: { ...intState.stagedEvadeDest } }
               : {}),
             ...(frame.supportsMarkerSpend
               ? {

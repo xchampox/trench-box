@@ -1,4 +1,6 @@
 import {
+  collectMatchStateUnitLoSOccluders,
+  computeLoS25D,
   evaluateMovePath3D,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
@@ -12,8 +14,12 @@ import {
   peekInterruptFrame,
 } from "../../engine/interruptStack";
 import type {
+  ClimbEvent,
   EngineInterruptFrame,
   EngineInterruptOption,
+  FallEvent,
+  ForcedNextActivationState,
+  GapJumpEvent,
   MatchState,
   Point2D,
   RolledDie,
@@ -23,7 +29,9 @@ import type {
   UnitProfile,
   UnitState,
 } from "../../engine/types";
+import { canUnitBeForcedMoved } from "./combat/keywordsAndArmour";
 import {
+  isUnitEquipmentDisabled,
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
@@ -35,6 +43,10 @@ import {
 import { findOpposingAuraOfSinSaint } from "./factions/courtPassives";
 import { unitHasSupremePontiffsCrucifix } from "./factions/newAntiochPassives";
 import { isActiveJointActivationNonRisky } from "./fireteamRules";
+import {
+  canCastGoeticSpell,
+  resolveGoeticFuelPool,
+} from "./goeticRules";
 
 /* ============================================================================
  * Acyclic Interrupt Coordinator (`M8B.1`)
@@ -60,7 +72,16 @@ export type InterruptRuleTag =
   | "hit_swap"
   | "black_grail_shield"
   | "eye_of_god"
-  | "talisman_save";
+  | "talisman_save"
+  | "directional_forced_move"
+  | "harrowing_assault"
+  | "loudspeakers_move"
+  | "ruinous_gospel_weapon"
+  | "mocking_reflection_pick"
+  | "serpent_moon"
+  | "oracle_beast_cloak"
+  | "too_proud_to_fall"
+  | "fools_reward_pockets";
 
 export type HitSwapRuleKind =
   | "bodyguard"
@@ -927,11 +948,12 @@ export function buildEyeOfGodInterruptFrame(input: {
 export function getUnitUnspentTalisman(
   profile: UnitProfile,
   uState: UnitState | undefined,
-  _catalog?: RulesetCatalog
+  catalog?: RulesetCatalog
 ): UnspentTalismanSpec | null {
   if (!uState) return null;
   if (
     !uState.flags.includes("blessed_icon_spent") &&
+    !isUnitEquipmentDisabled(uState, "eq_blessedicon", catalog) &&
     profileHasAnyRuleToken(profile, ["eq_blessedicon"], ["blessed icon"])
   ) {
     return {
@@ -942,6 +964,7 @@ export function getUnitUnspentTalisman(
   }
   if (
     !uState.flags.includes("unholy_trinket_spent") &&
+    !isUnitEquipmentDisabled(uState, "eq_unholytrinket", catalog) &&
     profileHasAnyRuleToken(profile, ["eq_unholytrinket"], ["unholy trinket"])
   ) {
     return {
@@ -1135,4 +1158,1221 @@ export function getActiveInterruptFrame(
   state: MatchState
 ): EngineInterruptFrame | null {
   return peekInterruptFrame(state);
+}
+
+/* ============================================================================
+ * 7. M8B.2: Turn-Order Hijack Validation & Self-Healing Helpers
+ * ========================================================================== */
+
+/**
+ * Checks whether a model is currently eligible to be Activated this Turn
+ * (alive on board, `!activated`, and not deferred by `Entropy's Arrow` while
+ * non-deferred unactivated models remain on its side).
+ */
+export function isUnitEligibleForTurnHijack(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  const profile = findProfileById(state, unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || !isUnitAliveOnBoard(u, ruleset.statusFlags)) return false;
+  if (u.flags.includes("activated")) return false;
+  if (u.flags.includes("deferred")) {
+    const hasNonDef = state.rosters[profile.side].profiles.some((o) => {
+      const ou = state.units[o.id];
+      return (
+        ou &&
+        isUnitAliveOnBoard(ou, ruleset.statusFlags) &&
+        !ou.flags.includes("activated") &&
+        !ou.flags.includes("deferred")
+      );
+    });
+    if (hasNonDef) return false;
+  }
+  return true;
+}
+
+/**
+ * Returns the active `forcedNextActivation` lock ONLY if its target unit is still
+ * alive on the board and unactivated; otherwise returns `null` (self-heal guard).
+ */
+export function resolveValidForcedNextActivation(
+  state: MatchState,
+  ruleset: RulesetConstants
+): ForcedNextActivationState | null {
+  const lock = state.forcedNextActivation;
+  if (!lock) return null;
+  const u = state.units[lock.unitId];
+  const p = findProfileById(state, lock.unitId);
+  if (!p || !u || p.side !== lock.side) return null;
+  if (!isUnitAliveOnBoard(u, ruleset.statusFlags)) return null;
+  if (u.flags.includes("activated")) return null;
+  return lock;
+}
+
+/**
+ * Prunes any stale `forcedNextActivation` (e.g. locked target died or left board)
+ * so the match can never deadlock.
+ */
+export function pruneStaleForcedNextActivation(
+  draft: MatchState,
+  ruleset: RulesetConstants
+): ForcedNextActivationState | null {
+  const valid = resolveValidForcedNextActivation(draft, ruleset);
+  if (!valid && draft.forcedNextActivation) {
+    delete draft.forcedNextActivation;
+  }
+  return valid;
+}
+
+/* ============================================================================
+ * 8. M8B.2: Arbitrary-Direction Straight-Line Forced Move Solver
+ *    (`Puppet Master` D6", `Parasite Grenades` 3", `Atonement Bell` D3")
+ * ========================================================================== */
+
+export interface DirectionalForcedMoveEvaluation {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  spentInches: number;
+  freeStrikeEnemyIds: string[];
+  sheerClimbEvent: ClimbEvent | null;
+  gapJumpEvent: GapJumpEvent | null;
+  fallEvent: FallEvent | null;
+  reason: string | null;
+}
+
+function collectOtherActiveUnitBlockers(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  excludeUnitId: string
+): UnitFootprint3D[] {
+  const blockers: UnitFootprint3D[] = [];
+  for (const s of ["south", "north"] as const) {
+    for (const p of state.rosters[s].profiles) {
+      if (p.id === excludeUnitId) continue;
+      const u = state.units[p.id];
+      if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
+      blockers.push({
+        id: p.id,
+        side: p.side,
+        center: { x: u.x, y: u.y },
+        rot: u.rot,
+        base: p.base,
+        z: u.z,
+        effHeight: getEffectiveSilhouetteHeight(p, u, ruleset.statusFlags),
+      });
+    }
+  }
+  return blockers;
+}
+
+export function evaluateDirectionalForcedMovePath(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  movedUnitId: string,
+  maxInches: number,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): DirectionalForcedMoveEvaluation {
+  const profile = findProfileById(state, movedUnitId);
+  const uState = state.units[movedUnitId];
+  const fallback = (reason: string): DirectionalForcedMoveEvaluation => ({
+    ok: false,
+    x: uState?.x ?? dest.x,
+    y: uState?.y ?? dest.y,
+    z: uState?.z ?? dest.z ?? 0,
+    rot: dest.rot ?? uState?.rot ?? 0,
+    spentInches: 0,
+    freeStrikeEnemyIds: [],
+    sheerClimbEvent: null,
+    gapJumpEvent: null,
+    fallEvent: null,
+    reason,
+  });
+
+  if (!profile || !uState || !isUnitAliveOnBoard(uState, ruleset.statusFlags)) {
+    return fallback("Target unit is unavailable.");
+  }
+  if (uState.flags.includes("down")) {
+    return fallback(`[${profile.code}] is Down and cannot be forced to move (Rulebook p. 23).`);
+  }
+  if (!canUnitBeForcedMoved(profile, ruleset.catalog)) {
+    return fallback(`[${profile.code}] is immune to forced moves.`);
+  }
+
+  const dx = dest.x - uState.x;
+  const dy = dest.y - uState.y;
+  const rawDist = Math.hypot(dx, dy);
+  const rot = dest.rot ?? uState.rot;
+  if (rawDist <= 1e-3 || maxInches <= 1e-3) {
+    return {
+      ok: true,
+      x: roundCoord(uState.x),
+      y: roundCoord(uState.y),
+      z: roundCoord(uState.z),
+      rot: roundCoord(rot),
+      spentInches: 0,
+      freeStrikeEnemyIds: [],
+      sheerClimbEvent: null,
+      gapJumpEvent: null,
+      fallEvent: null,
+      reason: null,
+    };
+  }
+
+  // Project strictly along straight line, clamping raw ray endpoint to maxInches
+  const clampDist = Math.min(rawDist, maxInches);
+  const targetPt: Point2D = {
+    x: uState.x + (dx / rawDist) * clampDist,
+    y: uState.y + (dy / rawDist) * clampDist,
+  };
+
+  const blockers = collectOtherActiveUnitBlockers(state, ruleset, movedUnitId);
+  const evalRes = evaluateMovePath3D({
+    rawPoints: [{ x: uState.x, y: uState.y }, targetPt],
+    startZ: uState.z,
+    preferredTargetZ: typeof dest.z === "number" ? dest.z : undefined,
+    rot,
+    base: profile.base,
+    effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+    maxMove: maxInches,
+    fly: Boolean(profile.fly),
+    autoSnapZ: true,
+    clampToMove: true,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: state.board,
+    // Directional forced moves MAY enter <= 1.0" of enemy models (not charging)
+    enemyEngagementBuffer: undefined,
+  });
+
+  const finalX = roundCoord(evalRes.landingPos.x);
+  const finalY = roundCoord(evalRes.landingPos.y);
+  const finalZ = roundCoord(evalRes.landingZ);
+  const spent = roundCoord(evalRes.clampedEffectiveDist);
+
+  // Detect enemies opposing the forced model whose 1.0" engagement zone is vacated
+  // ("make a retreat move" -> triggers standard Rulebook p. 18 Free Strikes!)
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  const freeStrikeEnemyIds: string[] = [];
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const startGap = measureBaseEdgeDistanceInches(profile, uState, enemy, eu);
+    if (startGap > meleeRange + 1e-4) continue;
+    const endGap2D = measureBaseEdgeGap2D(
+      { center: { x: finalX, y: finalY }, rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const endGap3D = measureBaseEdgeGap3D(endGap2D, finalZ, eu.z);
+    if (endGap3D > meleeRange + 1e-4) {
+      freeStrikeEnemyIds.push(enemy.id);
+    }
+  }
+
+  const sheerClimbEvent =
+    evalRes.climbEvents.find(
+      (c) => c.requiresRiskyRoll !== false && (c.edgeKind ?? "sheer") === "sheer"
+    ) ?? null;
+  const gapJumpEvent = evalRes.gapJumpEvents[0] ?? null;
+  const fallEvent =
+    evalRes.fallEvents.find(
+      (f) => f.dropInches >= (ruleset.movement.fallMinDropInches ?? 3.0) - 1e-4
+    ) ?? null;
+
+  return {
+    ok: true,
+    x: finalX,
+    y: finalY,
+    z: finalZ,
+    rot: roundCoord(rot),
+    spentInches: spent,
+    freeStrikeEnemyIds,
+    sheerClimbEvent,
+    gapJumpEvent,
+    fallEvent,
+    reason: null,
+  };
+}
+
+export function buildDirectionalForcedMoveFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  controllerSide: Side;
+  actorProfile: UnitProfile;
+  movedProfile: UnitProfile;
+  maxInches: number;
+  sourceLabel: string;
+  payload?: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    controllerSide,
+    actorProfile,
+    movedProfile,
+    maxInches,
+    sourceLabel,
+    payload,
+  } = input;
+  const distStr = Number.isInteger(maxInches)
+    ? `${maxInches}"`
+    : `${maxInches.toFixed(1)}"`;
+  return {
+    frameId,
+    kind: "directional_forced_move",
+    controllerSide,
+    sourceUnitId: movedProfile.id,
+    actorUnitId: actorProfile.id,
+    dedupKey,
+    title: `${sourceLabel} (${distStr}) — Move [${movedProfile.code}] ${movedProfile.name}`,
+    summary: `Click on the board to move [${movedProfile.code}] up to ${distStr} in a straight line in any direction (may enter ≤1" of enemies, Retreat triggering Free Strikes, Climb, Jump, or Jump Down), or Skip (0").`,
+    options: [
+      {
+        id: "confirm_forced_move",
+        label: `✓ Confirm Move (≤${distStr})`,
+        detail: `Move [${movedProfile.code}] to the staged straight-line destination.`,
+        tone: "primary",
+        highlightUnitId: movedProfile.id,
+      },
+      {
+        id: "skip_forced_move",
+        label: 'Skip (0")',
+        detail: `Leave [${movedProfile.code}] in place.`,
+        tone: "secondary",
+      },
+    ],
+    forcedMoveSpec: {
+      movedUnitId: movedProfile.id,
+      maxInches,
+      allowClimb: true,
+      allowJump: true,
+      allowJumpDown: true,
+      allowRetreat: true,
+      allowEnterEnemyMelee: true,
+      label: sourceLabel,
+    },
+    payload: {
+      ...(payload ?? {}),
+      rule: "directional_forced_move" satisfies InterruptRuleTag,
+      movedUnitId: movedProfile.id,
+      actorUnitId: actorProfile.id,
+      maxInches,
+      sourceLabel,
+    },
+  };
+}
+
+/* ============================================================================
+ * 9. M8B.2: `Tartarus Claws` `Harrowing Assault` 3" Reposition Validator
+ * ========================================================================== */
+
+export function validateHarrowingAssaultDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  attackerUnitId: string,
+  excludedVictimId: string,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  spentInches: number;
+  adjacentOtherEnemyIds: string[];
+  reason: string | null;
+} {
+  const profile = findProfileById(state, attackerUnitId);
+  const uState = state.units[attackerUnitId];
+  if (!profile || !uState || !isUnitAliveOnBoard(uState, ruleset.statusFlags)) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      spentInches: 0,
+      adjacentOtherEnemyIds: [],
+      reason: "Attacker unavailable.",
+    };
+  }
+  const rot = dest.rot ?? uState.rot;
+  const blockers = collectOtherActiveUnitBlockers(state, ruleset, attackerUnitId);
+  const evalRes = evaluateMovePath3D({
+    rawPoints: [
+      { x: uState.x, y: uState.y },
+      { x: dest.x, y: dest.y },
+    ],
+    startZ: uState.z,
+    preferredTargetZ: typeof dest.z === "number" ? dest.z : undefined,
+    rot,
+    base: profile.base,
+    effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+    maxMove: 3.0,
+    fly: Boolean(profile.fly),
+    autoSnapZ: true,
+    clampToMove: true,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: state.board,
+    // Harrowing Assault permits entering <= 1.0" of another enemy without Free Strikes
+    enemyEngagementBuffer: undefined,
+  });
+
+  const finalPos: Point2D = {
+    x: roundCoord(evalRes.landingPos.x),
+    y: roundCoord(evalRes.landingPos.y),
+  };
+  const finalZ = roundCoord(evalRes.landingZ);
+  const spent = roundCoord(evalRes.clampedEffectiveDist);
+
+  if (evalRes.effectiveMoveDist > 3.0 + 0.08) {
+    return {
+      ok: false,
+      x: finalPos.x,
+      y: finalPos.y,
+      z: finalZ,
+      rot: roundCoord(rot),
+      spentInches: spent,
+      adjacentOtherEnemyIds: [],
+      reason: 'Destination exceeds 3.0" Harrowing Assault move.',
+    };
+  }
+  if (Math.hypot(finalPos.x - dest.x, finalPos.y - dest.y) > 0.35) {
+    return {
+      ok: false,
+      x: finalPos.x,
+      y: finalPos.y,
+      z: finalZ,
+      rot: roundCoord(rot),
+      spentInches: spent,
+      adjacentOtherEnemyIds: [],
+      reason: 'Harrowing Assault destination is blocked or exceeds 3.0" reach.',
+    };
+  }
+
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  const adjacentOtherEnemyIds: string[] = [];
+  for (const enemy of state.rosters[enemySide].profiles) {
+    if (enemy.id === excludedVictimId) continue;
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: finalPos, rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const g3 = measureBaseEdgeGap3D(g2, finalZ, eu.z);
+    if (g3 <= meleeRange + 1e-3) {
+      adjacentOtherEnemyIds.push(enemy.id);
+    }
+  }
+
+  return {
+    ok: true,
+    x: finalPos.x,
+    y: finalPos.y,
+    z: finalZ,
+    rot: roundCoord(rot),
+    spentInches: spent,
+    adjacentOtherEnemyIds,
+    reason: null,
+  };
+}
+
+export function buildHarrowingAssaultFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  attackerProfile: UnitProfile;
+  victimProfile: UnitProfile;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, attackerProfile, victimProfile } = input;
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: attackerProfile.side,
+    sourceUnitId: attackerProfile.id,
+    actorUnitId: attackerProfile.id,
+    dedupKey,
+    title: `Harrowing Assault (3") — [${attackerProfile.code}] ${attackerProfile.name}`,
+    summary: `Tartarus Claws took [${victimProfile.code}] Down/OoA! Move [${attackerProfile.code}] up to 3" without Free Strikes — ending ≤1" of another enemy grants a bonus Fight ACTION against it.`,
+    options: [
+      {
+        id: "confirm_harrowing",
+        label: '✓ Confirm 3" Assault Move',
+        detail: 'Move to staged spot (≤3", 0 Free Strikes). Ending ≤1" of another enemy grants a bonus Fight!',
+        tone: "primary",
+        highlightUnitId: attackerProfile.id,
+      },
+      {
+        id: "skip_harrowing",
+        label: "Skip",
+        detail: "Remain in current position (does not consume Harrowing Assault if skipped).",
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: attackerProfile.id,
+      rolledAllowanceInches: 3,
+      forbidEnemyEngagementZone: false,
+      minEnemyClearanceInches: 0,
+      mode: "harrowing_assault",
+    },
+    payload: {
+      rule: "harrowing_assault" satisfies InterruptRuleTag,
+      attackerId: attackerProfile.id,
+      victimId: victimProfile.id,
+    },
+  };
+}
+
+/* ============================================================================
+ * 10. M8B.2: `Loudspeakers` 3" Forced-Charge Chorus Validator & Optimal Step
+ * ========================================================================== */
+
+export function findNearestVisibleEnemyForUnit(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): { enemyProfile: UnitProfile; gapInches: number } | null {
+  const profile = findProfileById(state, unitId);
+  const uState = state.units[unitId];
+  if (!profile || !uState || !isUnitAliveOnBoard(uState, ruleset.statusFlags)) {
+    return null;
+  }
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const unitOccluders = collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags);
+  let best: { enemyProfile: UnitProfile; gapInches: number } | null = null;
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const los = computeLoS25D({
+      observerProfile: profile,
+      observerState: uState,
+      targetProfile: enemy,
+      targetState: eu,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags ?? ["infinite_height"],
+      unitOccluders,
+    });
+    if (los.status === "BLOCKED") continue;
+    const gap = measureBaseEdgeDistanceInches(profile, uState, enemy, eu);
+    if (!best || gap < best.gapInches - 1e-4) {
+      best = { enemyProfile: enemy, gapInches: roundCoord(gap) };
+    }
+  }
+  return best;
+}
+
+export function computeOptimalLoudspeakersDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  moverUnitId: string
+): {
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  spentInches: number;
+  enteredEnemyMelee: boolean;
+  nearestVisibleEnemyId: string | null;
+} | null {
+  const profile = findProfileById(state, moverUnitId);
+  const uState = state.units[moverUnitId];
+  if (!profile || !uState || !isUnitAliveOnBoard(uState, ruleset.statusFlags)) {
+    return null;
+  }
+  if (uState.flags.includes("down") || !canUnitBeForcedMoved(profile, ruleset.catalog)) {
+    return null;
+  }
+  const nearest = findNearestVisibleEnemyForUnit(state, ruleset, moverUnitId);
+  const blockers = collectOtherActiveUnitBlockers(state, ruleset, moverUnitId);
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+
+  let targetPt: Point2D;
+  if (nearest) {
+    const eu = state.units[nearest.enemyProfile.id]!;
+    const dx = eu.x - uState.x;
+    const dy = eu.y - uState.y;
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-4) {
+      return {
+        x: roundCoord(uState.x),
+        y: roundCoord(uState.y),
+        z: roundCoord(uState.z),
+        rot: roundCoord(uState.rot),
+        spentInches: 0,
+        enteredEnemyMelee: nearest.gapInches <= meleeRange + 1e-3,
+        nearestVisibleEnemyId: nearest.enemyProfile.id,
+      };
+    }
+    const step = Math.min(3.0, len);
+    targetPt = {
+      x: uState.x + (dx / len) * step,
+      y: uState.y + (dy / len) * step,
+    };
+  } else {
+    // Advance 3" toward center/enemy side when no enemy is visible
+    const dirY = profile.side === "south" ? 1 : -1;
+    targetPt = { x: uState.x, y: uState.y + dirY * 3.0 };
+  }
+
+  const evalRes = evaluateMovePath3D({
+    rawPoints: [{ x: uState.x, y: uState.y }, targetPt],
+    startZ: uState.z,
+    rot: uState.rot,
+    base: profile.base,
+    effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+    maxMove: 3.0,
+    fly: Boolean(profile.fly),
+    autoSnapZ: true,
+    clampToMove: true,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: state.board,
+    enemyEngagementBuffer: undefined,
+  });
+
+  const finalPos: Point2D = {
+    x: roundCoord(evalRes.landingPos.x),
+    y: roundCoord(evalRes.landingPos.y),
+  };
+  const finalZ = roundCoord(evalRes.landingZ);
+
+  let enteredEnemyMelee = false;
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: finalPos, rot: uState.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    if (measureBaseEdgeGap3D(g2, finalZ, eu.z) <= meleeRange + 1e-3) {
+      enteredEnemyMelee = true;
+      break;
+    }
+  }
+
+  return {
+    x: finalPos.x,
+    y: finalPos.y,
+    z: finalZ,
+    rot: roundCoord(uState.rot),
+    spentInches: roundCoord(evalRes.clampedEffectiveDist),
+    enteredEnemyMelee,
+    nearestVisibleEnemyId: nearest?.enemyProfile.id ?? null,
+  };
+}
+
+export function validateLoudspeakersMoveDestination(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  moverUnitId: string,
+  nearestVisibleEnemyId: string | null,
+  dest: { x: number; y: number; z?: number; rot?: number }
+): {
+  ok: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rot: number;
+  spentInches: number;
+  enteredEnemyMelee: boolean;
+  reason: string | null;
+} {
+  const profile = findProfileById(state, moverUnitId);
+  const uState = state.units[moverUnitId];
+  if (!profile || !uState || !isUnitAliveOnBoard(uState, ruleset.statusFlags)) {
+    return {
+      ok: false,
+      x: dest.x,
+      y: dest.y,
+      z: dest.z ?? 0,
+      rot: dest.rot ?? 0,
+      spentInches: 0,
+      enteredEnemyMelee: false,
+      reason: "Unit unavailable.",
+    };
+  }
+  const rot = dest.rot ?? uState.rot;
+  const blockers = collectOtherActiveUnitBlockers(state, ruleset, moverUnitId);
+  const evalRes = evaluateMovePath3D({
+    rawPoints: [
+      { x: uState.x, y: uState.y },
+      { x: dest.x, y: dest.y },
+    ],
+    startZ: uState.z,
+    preferredTargetZ: typeof dest.z === "number" ? dest.z : undefined,
+    rot,
+    base: profile.base,
+    effHeight: getEffectiveSilhouetteHeight(profile, uState, ruleset.statusFlags),
+    maxMove: 3.0,
+    fly: Boolean(profile.fly),
+    autoSnapZ: true,
+    clampToMove: true,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers,
+    board: state.board,
+    enemyEngagementBuffer: undefined,
+  });
+
+  const finalPos: Point2D = {
+    x: roundCoord(evalRes.landingPos.x),
+    y: roundCoord(evalRes.landingPos.y),
+  };
+  const finalZ = roundCoord(evalRes.landingZ);
+  const spent = roundCoord(evalRes.clampedEffectiveDist);
+
+  if (evalRes.effectiveMoveDist > 3.0 + 0.08) {
+    return {
+      ok: false,
+      x: finalPos.x,
+      y: finalPos.y,
+      z: finalZ,
+      rot: roundCoord(rot),
+      spentInches: spent,
+      enteredEnemyMelee: false,
+      reason: 'Loudspeakers move cannot exceed 3.0".',
+    };
+  }
+
+  if (nearestVisibleEnemyId && spent > 0.05) {
+    const enemyProf = findProfileById(state, nearestVisibleEnemyId);
+    const enemyU = state.units[nearestVisibleEnemyId];
+    if (enemyProf && enemyU && isUnitAliveOnBoard(enemyU, ruleset.statusFlags)) {
+      const startGap = measureBaseEdgeDistanceInches(profile, uState, enemyProf, enemyU);
+      const endGap2 = measureBaseEdgeGap2D(
+        { center: finalPos, rot, base: profile.base },
+        { center: { x: enemyU.x, y: enemyU.y }, rot: enemyU.rot, base: enemyProf.base }
+      ).gap2D;
+      const endGap = measureBaseEdgeGap3D(endGap2, finalZ, enemyU.z);
+      const optimal = computeOptimalLoudspeakersDestination(state, ruleset, moverUnitId);
+      let optGap = startGap;
+      if (optimal) {
+        const og2 = measureBaseEdgeGap2D(
+          { center: { x: optimal.x, y: optimal.y }, rot: optimal.rot, base: profile.base },
+          { center: { x: enemyU.x, y: enemyU.y }, rot: enemyU.rot, base: enemyProf.base }
+        ).gap2D;
+        optGap = measureBaseEdgeGap3D(og2, optimal.z, enemyU.z);
+      }
+      if (endGap > startGap - 0.05 || endGap > optGap + 0.35) {
+        return {
+          ok: false,
+          x: finalPos.x,
+          y: finalPos.y,
+          z: finalZ,
+          rot: roundCoord(rot),
+          spentInches: spent,
+          enteredEnemyMelee: false,
+          reason: `Loudspeakers: must finish as close as possible to nearest visible enemy [${enemyProf.code}].`,
+        };
+      }
+    }
+  }
+
+  const enemySide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  let enteredEnemyMelee = false;
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: finalPos, rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    if (measureBaseEdgeGap3D(g2, finalZ, eu.z) <= meleeRange + 1e-3) {
+      enteredEnemyMelee = true;
+      break;
+    }
+  }
+
+  return {
+    ok: true,
+    x: finalPos.x,
+    y: finalPos.y,
+    z: finalZ,
+    rot: roundCoord(rot),
+    spentInches: spent,
+    enteredEnemyMelee,
+    reason: null,
+  };
+}
+
+export function buildLoudspeakersMoveFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  prophetProfile: UnitProfile;
+  moverProfile: UnitProfile;
+  nearestVisibleEnemy: UnitProfile | null;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, prophetProfile, moverProfile, nearestVisibleEnemy } =
+    input;
+  const targetNote = nearestVisibleEnemy
+    ? `Must end as close as possible to nearest visible enemy [${nearestVisibleEnemy.code}] (may enter ≤1" counting as charging).`
+    : `No enemies visible — may move freely up to 3" or Skip.`;
+  return {
+    frameId,
+    kind: "evade_reposition",
+    controllerSide: moverProfile.side,
+    sourceUnitId: moverProfile.id,
+    actorUnitId: prophetProfile.id,
+    commandedUnitId: moverProfile.id,
+    dedupKey,
+    title: `Loudspeakers (3") — [${moverProfile.code}] ${moverProfile.name}`,
+    summary: `[${prophetProfile.code}] blared Loudspeakers! ${targetNote}`,
+    options: [
+      {
+        id: "auto_advance_loudspeakers",
+        label: nearestVisibleEnemy
+          ? `📢 Advance 3" → [${nearestVisibleEnemy.code}]`
+          : '✓ Confirm 3" Move',
+        detail: nearestVisibleEnemy
+          ? `Move [${moverProfile.code}] up to 3" directly toward [${nearestVisibleEnemy.code}].`
+          : `Move [${moverProfile.code}] to the staged spot (≤3").`,
+        tone: "primary",
+        highlightUnitId: moverProfile.id,
+      },
+      {
+        id: "confirm_loudspeakers",
+        label: '✓ Confirm Staged Spot',
+        detail: `Move [${moverProfile.code}] to your clicked board destination.`,
+        tone: "secondary",
+        highlightUnitId: moverProfile.id,
+      },
+      {
+        id: "skip_loudspeakers",
+        label: 'Stay Put (0")',
+        detail: `Leave [${moverProfile.code}] in place.`,
+        tone: "secondary",
+      },
+    ],
+    evadeSpec: {
+      evadeUnitId: moverProfile.id,
+      rolledAllowanceInches: 3,
+      forbidEnemyEngagementZone: false,
+      minEnemyClearanceInches: 0,
+      mode: "loudspeakers",
+    },
+    payload: {
+      rule: "loudspeakers_move" satisfies InterruptRuleTag,
+      prophetId: prophetProfile.id,
+      moverUnitId: moverProfile.id,
+      nearestVisibleEnemyId: nearestVisibleEnemy?.id ?? null,
+    },
+  };
+}
+
+/* ============================================================================
+ * 11. Goetic Reactive Interrupts (`M8B.3a`):
+ *     - `Blessing of the Serpent Moon` (pre-Injury `-1/-2/-3 INJURY MODIFIER`)
+ *     - `Oracle Beast Cloak` (post-Injury `-> No Effect`, 1/Turn, blocked by Bestial Cloak)
+ *     - `Too Proud to Fall` (post-`Down` -> remain standing & keep Activation alive)
+ *     - `Fool's Reward` (`Fill Pockets` opponent repeat loop)
+ * ========================================================================== */
+
+export function canOfferSerpentMoonInterrupt(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  defenderId: string,
+  dedupKey: string
+): {
+  canOffer: boolean;
+  maxAffordableSin: 0 | 2 | 4 | 6;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+} {
+  if (hasResolvedInterruptDedupKey(state, dedupKey)) {
+    return { canOffer: false, maxAffordableSin: 0, freeByBrandOfMoloch: false, fuelKind: "sin" };
+  }
+  const check = canCastGoeticSpell(
+    state,
+    ruleset,
+    defenderId,
+    "up_blessingoftheserpentmoon",
+    { requestedTier: 2 }
+  );
+  if (!check.canCast) {
+    return {
+      canOffer: false,
+      maxAffordableSin: 0,
+      freeByBrandOfMoloch: false,
+      fuelKind: check.fuelKind,
+    };
+  }
+  if (check.freeByBrandOfMoloch) {
+    return {
+      canOffer: true,
+      maxAffordableSin: 6,
+      freeByBrandOfMoloch: true,
+      fuelKind: check.fuelKind,
+    };
+  }
+  const maxSin: 0 | 2 | 4 | 6 =
+    check.totalAvailableFuel >= 6
+      ? 6
+      : check.totalAvailableFuel >= 4
+      ? 4
+      : check.totalAvailableFuel >= 2
+      ? 2
+      : 0;
+  return {
+    canOffer: maxSin >= 2,
+    maxAffordableSin: maxSin,
+    freeByBrandOfMoloch: false,
+    fuelKind: check.fuelKind,
+  };
+}
+
+export function buildSerpentMoonInterruptFrame(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  frameId: string;
+  dedupKey: string;
+  defenderProfile: UnitProfile;
+  sourceLabel: string;
+  maxAffordableSin: 2 | 4 | 6;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    defenderProfile,
+    sourceLabel,
+    maxAffordableSin,
+    freeByBrandOfMoloch,
+    fuelKind,
+    payload,
+  } = input;
+  const fuelWord = fuelKind === "blood" ? "Blood" : "Sin";
+  const options: EngineInterruptOption[] = [];
+  const costByOptionId: Record<string, number> = { skip: 0 };
+
+  if (freeByBrandOfMoloch) {
+    options.push({
+      id: "serpent_6",
+      label: "🌙 Serpent Moon −3 Injury Mod (FREE MAX • Brand of Moloch)",
+      detail: "Brand of Moloch casts Blessing of the Serpent Moon at maximum tier (-3 INJURY MODIFIER) for 0 cost.",
+      tone: "primary",
+      highlightUnitId: defenderProfile.id,
+    });
+    costByOptionId.serpent_6 = 0;
+  } else {
+    if (maxAffordableSin >= 6) {
+      options.push({
+        id: "serpent_6",
+        label: `🌙 −3 Injury Mod (6 ${fuelWord})`,
+        detail: `Spend 6 ${fuelWord} for −3 INJURY MODIFIER (unaffected by IGNORE ARMOUR; total −Mod cap −3).`,
+        tone: "primary",
+        highlightUnitId: defenderProfile.id,
+      });
+      costByOptionId.serpent_6 = 6;
+    }
+    if (maxAffordableSin >= 4) {
+      options.push({
+        id: "serpent_4",
+        label: `🌙 −2 Injury Mod (4 ${fuelWord})`,
+        detail: `Spend 4 ${fuelWord} for −2 INJURY MODIFIER (unaffected by IGNORE ARMOUR).`,
+        tone: "primary",
+        highlightUnitId: defenderProfile.id,
+      });
+      costByOptionId.serpent_4 = 4;
+    }
+    options.push({
+      id: "serpent_2",
+      label: `🌙 −1 Injury Mod (2 ${fuelWord})`,
+      detail: `Spend 2 ${fuelWord} for −1 INJURY MODIFIER (unaffected by IGNORE ARMOUR).`,
+      tone: "primary",
+      highlightUnitId: defenderProfile.id,
+    });
+    costByOptionId.serpent_2 = 2;
+  }
+
+  options.push({
+    id: "skip",
+    label: "Skip",
+    detail: `Do not cast Blessing of the Serpent Moon; roll Injury normally.`,
+    tone: "secondary",
+  });
+
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: defenderProfile.side,
+    sourceUnitId: defenderProfile.id,
+    dedupKey,
+    title: `Blessing of the Serpent Moon — [${defenderProfile.code}] ${defenderProfile.name}`,
+    summary: `Incoming Injury Roll (${sourceLabel}) on [${defenderProfile.code}]. Cast Blessing of the Serpent Moon for −1/−2/−3 INJURY MODIFIER?`,
+    options,
+    donorSpec: {
+      casterId: defenderProfile.id,
+      side: defenderProfile.side,
+      fuelKind,
+      costByOptionId,
+      freeByOverride: freeByBrandOfMoloch,
+      overrideLabel: freeByBrandOfMoloch ? "Brand of Moloch FREE [MAX]" : undefined,
+    },
+    payload: {
+      ...payload,
+      rule: "serpent_moon" satisfies InterruptRuleTag,
+      defenderId: defenderProfile.id,
+      maxAffordableSin,
+      freeByBrandOfMoloch,
+    },
+  };
+}
+
+export function canOfferOracleBeastCloakInterrupt(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  defenderId: string,
+  injuryOutcome: string,
+  dedupKey: string
+): {
+  canOffer: boolean;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+} {
+  // Never nag on No Effect (Court p. 13)
+  if (injuryOutcome === "NO_EFFECT") {
+    return { canOffer: false, freeByBrandOfMoloch: false, fuelKind: "sin" };
+  }
+  if (hasResolvedInterruptDedupKey(state, dedupKey)) {
+    return { canOffer: false, freeByBrandOfMoloch: false, fuelKind: "sin" };
+  }
+  const check = canCastGoeticSpell(
+    state,
+    ruleset,
+    defenderId,
+    "up_oraclebeastcloak"
+  );
+  return {
+    canOffer: check.canCast,
+    freeByBrandOfMoloch: check.freeByBrandOfMoloch,
+    fuelKind: check.fuelKind,
+  };
+}
+
+export function buildOracleBeastCloakInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  defenderProfile: UnitProfile;
+  injurySummaryLabel: string;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    defenderProfile,
+    injurySummaryLabel,
+    freeByBrandOfMoloch,
+    fuelKind,
+    payload,
+  } = input;
+  const fuelWord = fuelKind === "blood" ? "Blood" : "Sin";
+  const costLabel = freeByBrandOfMoloch ? "FREE • Brand of Moloch" : `3 ${fuelWord}`;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: defenderProfile.side,
+    sourceUnitId: defenderProfile.id,
+    dedupKey,
+    title: `Oracle Beast Cloak — [${defenderProfile.code}] ${defenderProfile.name}`,
+    summary: `[${defenderProfile.code}] suffered ${injurySummaryLabel}. Cast Oracle Beast Cloak (once per Turn) to change this Injury Roll to No Effect?`,
+    options: [
+      {
+        id: "cast_oracle_cloak",
+        label: `🔮 Cast Oracle Beast Cloak (${costLabel}) → No Effect`,
+        detail: "Changes this Injury Roll result to No Effect (once per Turn; keyword riders still evaluate).",
+        tone: "primary",
+        highlightUnitId: defenderProfile.id,
+      },
+      {
+        id: "accept_injury",
+        label: "Accept Result",
+        detail: `Apply ${injurySummaryLabel} normally.`,
+        tone: "secondary",
+      },
+    ],
+    donorSpec: {
+      casterId: defenderProfile.id,
+      side: defenderProfile.side,
+      fuelKind,
+      costByOptionId: {
+        cast_oracle_cloak: freeByBrandOfMoloch ? 0 : 3,
+        accept_injury: 0,
+      },
+      freeByOverride: freeByBrandOfMoloch,
+      overrideLabel: freeByBrandOfMoloch ? "Brand of Moloch FREE" : undefined,
+    },
+    payload: {
+      ...payload,
+      rule: "oracle_beast_cloak" satisfies InterruptRuleTag,
+      defenderId: defenderProfile.id,
+      injurySummaryLabel,
+      freeByBrandOfMoloch,
+    },
+  };
+}
+
+export function canOfferTooProudToFallInterrupt(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string,
+  dedupKey: string
+): {
+  canOffer: boolean;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+} {
+  if (hasResolvedInterruptDedupKey(state, dedupKey)) {
+    return { canOffer: false, freeByBrandOfMoloch: false, fuelKind: "sin" };
+  }
+  const u = state.units[unitId];
+  if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) {
+    return { canOffer: false, freeByBrandOfMoloch: false, fuelKind: "sin" };
+  }
+  const check = canCastGoeticSpell(
+    state,
+    ruleset,
+    unitId,
+    "up_goetic_pride_tooproudtofall"
+  );
+  return {
+    canOffer: check.canCast,
+    freeByBrandOfMoloch: check.freeByBrandOfMoloch,
+    fuelKind: check.fuelKind,
+  };
+}
+
+export function buildTooProudToFallInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  defenderProfile: UnitProfile;
+  sourceLabel: string;
+  freeByBrandOfMoloch: boolean;
+  fuelKind: "sin" | "blood";
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const {
+    frameId,
+    dedupKey,
+    defenderProfile,
+    sourceLabel,
+    freeByBrandOfMoloch,
+    fuelKind,
+    payload,
+  } = input;
+  const fuelWord = fuelKind === "blood" ? "Blood" : "Sin";
+  const costLabel = freeByBrandOfMoloch ? "FREE • Brand of Moloch" : `2 ${fuelWord}`;
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: defenderProfile.side,
+    sourceUnitId: defenderProfile.id,
+    dedupKey,
+    title: `Too Proud to Fall — [${defenderProfile.code}] ${defenderProfile.name}`,
+    summary: `[${defenderProfile.code}] was taken Down (${sourceLabel}). Cast Too Proud to Fall to ignore the Down result and remain standing (keeping Blood/TOUGH effects)?`,
+    options: [
+      {
+        id: "cast_too_proud",
+        label: `👑 Cast Too Proud to Fall (${costLabel}) — Stay Standing`,
+        detail: "Remain standing (and preserve Activation if currently active).",
+        tone: "primary",
+        highlightUnitId: defenderProfile.id,
+      },
+      {
+        id: "fall_down",
+        label: "Fall Down",
+        detail: "Accept the Down result.",
+        tone: "secondary",
+      },
+    ],
+    donorSpec: {
+      casterId: defenderProfile.id,
+      side: defenderProfile.side,
+      fuelKind,
+      costByOptionId: {
+        cast_too_proud: freeByBrandOfMoloch ? 0 : 2,
+        fall_down: 0,
+      },
+      freeByOverride: freeByBrandOfMoloch,
+      overrideLabel: freeByBrandOfMoloch ? "Brand of Moloch FREE" : undefined,
+    },
+    payload: {
+      ...payload,
+      rule: "too_proud_to_fall" satisfies InterruptRuleTag,
+      defenderId: defenderProfile.id,
+      freeByBrandOfMoloch,
+    },
+  };
+}
+
+export function buildFoolsRewardPocketsInterruptFrame(input: {
+  frameId: string;
+  dedupKey: string;
+  casterProfile: UnitProfile;
+  targetProfile: UnitProfile;
+  priorFills: number;
+  payload: Record<string, unknown>;
+}): EngineInterruptFrame {
+  const { frameId, dedupKey, casterProfile, targetProfile, priorFills, payload } =
+    input;
+  const nextDucats = 10 + 5 * Math.max(0, Math.round(priorFills));
+  return {
+    frameId,
+    kind: "custom_choice",
+    controllerSide: targetProfile.side,
+    sourceUnitId: targetProfile.id,
+    actorUnitId: casterProfile.id,
+    dedupKey,
+    title: `Fool's Reward — Fill Pockets? [${targetProfile.code}]`,
+    summary: `[${targetProfile.code}] survived Fool's Reward from [${casterProfile.code}]! Fill Pockets for +${nextDucats} Ducats (and suffer another 8" FLAMETHROWER, SHRAPNEL attack) or Decline?`,
+    options: [
+      {
+        id: "fill_pockets",
+        label: `💰 Fill Pockets (+${nextDucats}D & Take Hit)`,
+        detail: `Gain +${nextDucats} Ducats to Strongbox, then [${casterProfile.code}] immediately makes another Fool's Reward attack.`,
+        tone: "danger",
+        highlightUnitId: targetProfile.id,
+      },
+      {
+        id: "decline_pockets",
+        label: "Decline (End Spell)",
+        detail: "Take no more Ducats and end Fool's Reward.",
+        tone: "secondary",
+      },
+    ],
+    payload: {
+      ...payload,
+      rule: "fools_reward_pockets" satisfies InterruptRuleTag,
+      casterId: casterProfile.id,
+      targetId: targetProfile.id,
+      priorFills,
+      nextDucats,
+    },
+  };
+}
+
+export function getInterruptPoolSummaryForUI(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  casterId: string,
+  side: Side
+) {
+  return resolveGoeticFuelPool(state, ruleset, side, casterId);
 }

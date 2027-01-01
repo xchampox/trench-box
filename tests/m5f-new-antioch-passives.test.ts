@@ -903,15 +903,24 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} must be in CAMPAIGN_BOOKKEEPING_ONLY_IDS`);
     }
 
-    // eq_bloodcloak, ab_fianna, up_fianna, rl_fianna, rl_looseformation promoted in M8B.1 (SKIRMISHER scripted)
-    for (const id of ["eq_bloodcloak", "ab_fianna", "up_fianna", "rl_fianna", "rl_looseformation"]) {
-      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), true, `${id} promoted in M8B.1`);
+    // eq_bloodcloak, ab_fianna, up_fianna, rl_fianna, rl_looseformation promoted in M8B.1 (SKIRMISHER scripted);
+    // ab_holdyourfireaction, ab_holdyourfire, eq_atonementbell, ab_channelledsorrow promoted in M8B.2
+    for (const id of [
+      "eq_bloodcloak",
+      "ab_fianna",
+      "up_fianna",
+      "rl_fianna",
+      "rl_looseformation",
+      "ab_holdyourfireaction",
+      "ab_holdyourfire",
+      "eq_atonementbell",
+      "ab_channelledsorrow",
+    ]) {
+      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), true, `${id} promoted by M8B.2`);
     }
     const mustStayUnscripted = [
-      "ab_holdyourfireaction", "ab_holdyourfire",
       "ab_setmineaction", "ab_setmine", "ab_minesetting", "ab_defusemine",
       "ab_flanking", "up_flanking", "rl_flankingability",
-      "eq_atonementbell", "ab_channelledsorrow",
       "rl_wearandtear", "ab_wearandtear",
       "ab_grenadeharness", "ab_mercydog", "up_mercydog",
     ];

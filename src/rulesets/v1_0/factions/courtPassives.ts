@@ -19,8 +19,10 @@ import {
   isUnitUpgradePurchased,
   PAID_UNIT_UPGRADE_ID_SET,
   resolveBaseArchetypeModelId,
+  resolveCravenVassalagePledge,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
+  unitHasCravenVassalage,
 } from "../loadoutRules";
 import {
   findNearbyMusicalInstrumentCarrier,
@@ -66,6 +68,9 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "rl_potestasnegata",
   "rl_conspicuousconsumption",
   "eq_tawdryfinery",
+  "eq_pyritemirrorpavise",
+  "ab_mockingreflection",
+  "ab_mockingreflectionaction",
   "up_meatshield",
   "ab_meatshield",
   "up_goetic_envy_meatshield",
@@ -81,6 +86,39 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "up_goetic_gluttony_eateroftheflesh",
   "eq_jawedbascinet",
   "eq_meatycleaver",
+  // M8B.3a: Greed, Lust, Envy & Gluttony Goetic Spells + Horn of Luxuria + Brand of Moloch + Craven Vassalage
+  "up_exquisitepain",
+  "up_goetic_exquisitepain",
+  "up_goetic_lust_exquisitepain",
+  "up_covetedposition",
+  "up_goetic_covetedposition",
+  "up_goetic_envy_covetedposition",
+  "up_whatisyoursismine",
+  "up_goetic_whatisyoursismine",
+  "up_goetic_envy_whatisyoursismine",
+  "up_greedyhearts",
+  "up_goetic_greedyhearts",
+  "up_goetic_greed_greedyhearts",
+  "up_foolsreward",
+  "up_goetic_foolsreward",
+  "up_goetic_greed_foolsreward",
+  "up_calloftheflesh",
+  "up_goetic_calloftheflesh",
+  "up_goetic_lust_calloftheflesh",
+  "up_uncaringgluttony",
+  "up_goetic_uncaringgluttony",
+  "up_goetic_gluttony_uncaringgluttony",
+  "eq_hornofluxuria",
+  "up_hornofluxuria",
+  "ab_blackserenade",
+  "ab_raptinpleasure",
+  "eq_brandofmoloch",
+  "ab_infanticideaction",
+  "ab_infanticide",
+  "eq_cravenvassalage",
+  "up_cravenvassalage",
+  "ab_agentofchange",
+  "ab_asimulacrumofpower",
 ];
 
 /** Backward-compatible subset covering Greed, Lust, Envy & Gluttony campaign-only IDs. */
@@ -123,6 +161,7 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "ab_taediumoperandi",
   "ab_totemic",
   "ab_witchknight",
+  "ab_wrathful",
   "rl_exterminansomnium",
   "rl_goeticabilities",
   "rl_goeticspells",
@@ -173,10 +212,19 @@ export const COURT_SCRIPTED_IDS: readonly string[] = [
   "up_goetic_lefthandpath",
   "up_oraclebeastcloak",
   "up_goetic_oraclebeastcloak",
+  "up_shadowwalker",
+  "up_goetic_shadowwalker",
+  "ab_shadowwalker",
   "up_shroudofbalak",
   "up_hellfirespit",
+  "up_slavemaster",
+  "ab_slavemaster",
 
   // Court Battlekit & Glory items
+  "eq_iscariotsrope",
+  "eq_pyritemirrorpavise",
+  "ab_mockingreflection",
+  "ab_mockingreflectionaction",
   "eq_ophidianrifle",
   "eq_desidianmatchlock",
   "eq_tortureinstrument",
@@ -601,6 +649,9 @@ export function unitHasBeaconOfCorruptionPassive(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
+  if (resolveCravenVassalagePledge(profile, catalog) === "leviathan") {
+    return true;
+  }
   return hasUnitToken(profile, catalog, ["ab_beaconofcorruption"], ["beacon of corruption"]);
 }
 
@@ -649,7 +700,10 @@ export function unitHasLocustGait(
   profile: UnitProfile,
   catalog?: RulesetCatalog
 ): boolean {
-  return hasUnitToken(profile, catalog, ["eq_locustgait"], ["locust gait"]);
+  return (
+    hasUnitToken(profile, catalog, ["eq_locustgait"], ["locust gait"]) ||
+    unitHasCravenVassalage(profile, catalog)
+  );
 }
 
 export function unitHasHellfireSpit(
@@ -2475,9 +2529,7 @@ export function listCourtSubfactionGrantedUnitAbilities(
           name: "Wrathful",
           rulesText:
             'Gains NEGATE DIFFICULT TERRAIN; if unengaged when Activated with a visible enemy within 12", its first Action must Charge the closest visible enemy.',
-          scripted: false,
-          unscriptedNote:
-            "NEGATE DIFFICULT TERRAIN is automated, while mandatory first-Action Charge within 12\" is tracked manually in v0.1.",
+          scripted: true,
         });
         break;
       case "sloth":
@@ -2693,4 +2745,47 @@ export function findOpposingAuraOfSinSaint(
     }
   }
   return null;
+}
+
+/* ============================================================================
+ * M8B.2: Iscariot's Rope, Pyrite Mirror Pavise & Wrath Unmuzzled `Wrathful`
+ * ========================================================================== */
+
+export function unitHasIscariotsRope(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_iscariotsrope"],
+    ["iscariot s rope", "iscariots rope"]
+  );
+}
+
+export function unitHasPyriteMirrorPavise(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasUnitToken(
+    profile,
+    catalog,
+    ["eq_pyritemirrorpavise"],
+    ["pyrite mirror pavise", "mocking reflection"]
+  );
+}
+
+export function unitHasWrathful(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  return hasSinYokeTrait(
+    state,
+    catalog,
+    profile,
+    COURT_SIN_FACTION_IDS.wrath,
+    "ab_wrathful",
+    "wrathful"
+  );
 }

@@ -932,6 +932,18 @@ export function validateAndNormalizeMatchState(
     if (isFiniteNumber(u.oracleCloakUsedTurn)) {
       unitState.oracleCloakUsedTurn = Math.max(1, Math.round(u.oracleCloakUsedTurn));
     }
+    if (Array.isArray(u.disabledEquipmentIds)) {
+      const disabled = Array.from(
+        new Set(
+          u.disabledEquipmentIds
+            .filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+            .map((d) => d.trim())
+        )
+      );
+      if (disabled.length > 0) {
+        unitState.disabledEquipmentIds = disabled;
+      }
+    }
     if (
       u.boundAmmunition &&
       typeof u.boundAmmunition === "object" &&
@@ -1276,6 +1288,69 @@ export function validateAndNormalizeMatchState(
       ? structuredClone(s.scenarioState as ScenarioRuntimeState)
       : undefined;
 
+  const parsedForcedNextActivation =
+    s.forcedNextActivation &&
+    typeof s.forcedNextActivation === "object" &&
+    !Array.isArray(s.forcedNextActivation) &&
+    ((s.forcedNextActivation as { side?: unknown }).side === "south" ||
+      (s.forcedNextActivation as { side?: unknown }).side === "north") &&
+    typeof (s.forcedNextActivation as { unitId?: unknown }).unitId === "string" &&
+    Boolean(units[(s.forcedNextActivation as { unitId: string }).unitId])
+      ? {
+          side: (s.forcedNextActivation as { side: Side }).side,
+          unitId: (s.forcedNextActivation as { unitId: string }).unitId,
+          ...((s.forcedNextActivation as { resumeSideAfter?: unknown }).resumeSideAfter ===
+            "south" ||
+          (s.forcedNextActivation as { resumeSideAfter?: unknown }).resumeSideAfter ===
+            "north"
+            ? {
+                resumeSideAfter: (
+                  s.forcedNextActivation as { resumeSideAfter: Side }
+                ).resumeSideAfter,
+              }
+            : {}),
+          ...(typeof (s.forcedNextActivation as { reason?: unknown }).reason ===
+            "string" &&
+          (s.forcedNextActivation as { reason: string }).reason.trim()
+            ? {
+                reason: (s.forcedNextActivation as { reason: string }).reason.trim(),
+              }
+            : {}),
+        }
+      : undefined;
+
+  const parsedForcedFirstMoveCompulsion =
+    s.forcedFirstMoveCompulsion &&
+    typeof s.forcedFirstMoveCompulsion === "object" &&
+    !Array.isArray(s.forcedFirstMoveCompulsion) &&
+    ((s.forcedFirstMoveCompulsion as { targetSide?: unknown }).targetSide === "south" ||
+      (s.forcedFirstMoveCompulsion as { targetSide?: unknown }).targetSide === "north") &&
+    typeof (s.forcedFirstMoveCompulsion as { towardsUnitId?: unknown }).towardsUnitId ===
+      "string" &&
+    typeof (s.forcedFirstMoveCompulsion as { forbidAttackUnitId?: unknown })
+      .forbidAttackUnitId === "string" &&
+    isFiniteNumber((s.forcedFirstMoveCompulsion as { turn?: unknown }).turn)
+      ? {
+          targetSide: (s.forcedFirstMoveCompulsion as { targetSide: Side }).targetSide,
+          towardsUnitId: (
+            s.forcedFirstMoveCompulsion as { towardsUnitId: string }
+          ).towardsUnitId,
+          forbidAttackUnitId: (
+            s.forcedFirstMoveCompulsion as { forbidAttackUnitId: string }
+          ).forbidAttackUnitId,
+          turn: Math.max(
+            1,
+            Math.round((s.forcedFirstMoveCompulsion as { turn: number }).turn)
+          ),
+          label:
+            typeof (s.forcedFirstMoveCompulsion as { label?: unknown }).label ===
+              "string" &&
+            (s.forcedFirstMoveCompulsion as { label: string }).label.trim()
+              ? (s.forcedFirstMoveCompulsion as { label: string }).label.trim()
+              : "Compelled Move",
+        }
+      : undefined;
+
   const parsedPendingReaction =
     s.pendingReaction &&
     typeof s.pendingReaction === "object" &&
@@ -1446,6 +1521,12 @@ export function validateAndNormalizeMatchState(
     },
     activeActivation: parsedActiveActivation,
     jointActivation: parsedJointActivation,
+    ...(parsedForcedNextActivation
+      ? { forcedNextActivation: parsedForcedNextActivation }
+      : {}),
+    ...(parsedForcedFirstMoveCompulsion
+      ? { forcedFirstMoveCompulsion: parsedForcedFirstMoveCompulsion }
+      : {}),
     ...(parsedPendingReaction ? { pendingReaction: parsedPendingReaction } : {}),
     ...(parsedInterruptStack && parsedInterruptStack.length > 0
       ? { interruptStack: parsedInterruptStack }

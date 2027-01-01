@@ -186,7 +186,7 @@ export function selectBestFreeStrikeAction(
 ): UnitCombatActionOption | null {
   const rawOptions = extractUnitCombatActions(state, ruleset, strikerId, {
     freeStrikeOnly: true,
-  }).filter((a) => a.enabled);
+  }).filter((a) => a.enabled && !a.isAtonementBell);
   if (rawOptions.length === 0) return null;
 
   const legalScored: Array<{

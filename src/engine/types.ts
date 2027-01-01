@@ -147,6 +147,8 @@ export interface UnitState {
   notes?: string;
   oracleCloakUsedTurn?: number;
   boundAmmunition?: Record<string, string>;
+  /** Optional opaque match-long disabled equipment IDs (interpreted only by ruleset modules). */
+  disabledEquipmentIds?: string[];
   /** Optional opaque Fireteam pairing fields interpreted only by ruleset modules. */
   fireteamId?: string;
   fireteamPartnerId?: string;
@@ -577,6 +579,8 @@ export interface PendingMatchReaction {
 
 export type EngineInterruptKind =
   | "evade_reposition"
+  | "directional_forced_move"
+  | "command_action"
   | "target_redirect"
   | "pre_roll_contest"
   | "post_roll_reroll"
@@ -595,8 +599,29 @@ export interface EngineInterruptOption {
 export interface EngineInterruptEvadeSpec {
   evadeUnitId: string;
   rolledAllowanceInches: number | null;
-  forbidEnemyEngagementZone: true;
+  forbidEnemyEngagementZone: boolean;
   minEnemyClearanceInches: number;
+  mode?: string;
+}
+
+export interface EngineInterruptForcedMoveSpec {
+  movedUnitId: string;
+  maxInches: number;
+  allowClimb: boolean;
+  allowJump: boolean;
+  allowJumpDown: boolean;
+  allowRetreat: boolean;
+  allowEnterEnemyMelee: boolean;
+  label: string;
+}
+
+export interface EngineInterruptDonorSpec {
+  casterId: string;
+  side: Side;
+  fuelKind: "sin" | "blood";
+  costByOptionId: Record<string, number>;
+  freeByOverride?: boolean;
+  overrideLabel?: string;
 }
 
 export interface EngineInterruptFrame {
@@ -605,13 +630,31 @@ export interface EngineInterruptFrame {
   controllerSide: Side;
   sourceUnitId: string;
   actorUnitId?: string;
+  commandedUnitId?: string | null;
   dedupKey: string;
   title: string;
   summary: string;
   options: EngineInterruptOption[];
   evadeSpec?: EngineInterruptEvadeSpec | null;
+  forcedMoveSpec?: EngineInterruptForcedMoveSpec | null;
   supportsMarkerSpend?: boolean;
+  donorSpec?: EngineInterruptDonorSpec | null;
   payload?: Record<string, unknown>;
+}
+
+export interface ForcedNextActivationState {
+  side: Side;
+  unitId: string;
+  resumeSideAfter?: Side;
+  reason?: string;
+}
+
+export interface ForcedFirstMoveCompulsionState {
+  targetSide: Side;
+  towardsUnitId: string;
+  forbidAttackUnitId: string;
+  turn: number;
+  label: string;
 }
 
 export type JointActivationEndPolicy = "shared" | "independent_carry_on";
@@ -648,6 +691,8 @@ export interface MatchState {
   };
   activeActivation?: ActiveActivationState | null;
   jointActivation?: JointActivationState | null;
+  forcedNextActivation?: ForcedNextActivationState | null;
+  forcedFirstMoveCompulsion?: ForcedFirstMoveCompulsionState | null;
   pendingReaction?: PendingMatchReaction | null;
   interruptStack?: EngineInterruptFrame[];
   resolvedInterruptDedupKeys?: string[];
@@ -1159,6 +1204,7 @@ export interface RedeployOverlaySpec {
   rangeRadiusFromOriginCenterInches: number;
   rangeLabel: string;
   highlightTerrainIds: string[];
+  highlightUnitIds?: string[];
   ghost: {
     center: Point2D;
     z: number;

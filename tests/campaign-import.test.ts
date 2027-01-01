@@ -673,20 +673,20 @@ describe("Milestone 4B: Campaign JSON Importer, Stat Preservation, Aliases & Uns
         expectedQuip: UNSCRIPTED_LORE_QUIPS.black_grail,
       },
       {
-        label: "Trench Pilgrims Loudspeakers",
+        label: "Trench Pilgrims Broken on the Wheel",
         factionId: "fc_trenchpilgrim",
         loadout: {
           ...emptyLoadout,
-          abilities: [{ id: "ab_loudspeakers", name: "Loudspeakers" }],
+          abilities: [{ id: "ab_brokenonthewheel", name: "Broken on the Wheel" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.trench_pilgrims,
       },
       {
-        label: "Heretic Puppet Master",
+        label: "Heretic Tormentor Chain",
         factionId: "fc_hereticlegion",
         loadout: {
           ...emptyLoadout,
-          abilities: [{ id: "ab_puppetmaster", name: "Puppet Master" }],
+          equipment: [{ id: "eq_tormentorchain", name: "Tormentor Chain" }],
         },
         expectedQuip: UNSCRIPTED_LORE_QUIPS.heretic_legion,
       },

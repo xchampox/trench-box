@@ -1170,11 +1170,11 @@ describe("Milestone 5A: Stateless Cross-League v1.1 Passive Modifiers & Allowlis
   });
 
   it("6. Allowlist exclusions stay badged ⚠ v0.1, logs 12-warband unscripted reduction, and runs 1-turn bot smoke checks on wb07 vs wb08 & wb09 vs wb11", () => {
-    // Explicit exclusions MUST remain unscripted (eq_ironwallkalkan promoted in M8B.1 with Othismos + COVER)
+    // Explicit exclusions MUST remain unscripted (eq_ironwallkalkan promoted in M8B.1; eq_bestialskincloak promoted in M8B.3a)
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ironwallkalkan"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), true);
     const excludedIds = [
       "in_handwound",
-      "eq_bestialskincloak",
       "sk_standfirm",
       "sk_hardasnails",
       "sk_sixthsense",

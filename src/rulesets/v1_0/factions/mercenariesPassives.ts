@@ -71,9 +71,11 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_ironfists",
   // Combat Biologist (p. 9) — Vivisector stays ⚠ v0.1 for Inflict Pain
   "ab_prizespecimens",
-  // Observer (p. 10) — Eye of God live in M8B.1; Voice of God stays ⚠ v0.1
+  // Observer (p. 10) — 100% automated (`Eye of God` M8B.1 + `Voice of God` M8B.2)
   "ab_eyeofgod",
   "ab_temporalfugue",
+  "ab_voiceofgodaction",
+  "ab_voiceofgod",
   "eq_spearofthesynod",
   // Scripture Guardian (p. 11)
   "ab_slow",
@@ -84,13 +86,15 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_swornbrethren",
   "ab_swornbretheren",
   "eq_mamlukgreatsword",
-  // Goetic Warlock (p. 13) — Goetic Portal stays ⚠ v0.1
+  // Goetic Warlock (p. 13) — 100% automated in M8B.3a (incl. Goetic Portal)
   "ab_goeticmagick",
   "ab_disturbingpresence",
   "ab_barbedembrace",
   "eq_flayingironclaws",
   "up_necroticgaze",
   "ab_necroticgaze",
+  "up_goeticportal",
+  "ab_goeticportal",
   // Sin Eater (p. 14) — Devour/Purge/Hunger stay ⚠ v0.1
   "eq_tenderisermaul",
   // Core Rulebook p. 74: 1G Trench Companion — Loyal Beast live in v0.2; Mercy/Martyrdom Companion stay ⚠ v0.1
@@ -107,6 +111,9 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_hellbeast",
   "up_hellbeast",
   "up_companion_hellbeast",
+  "ab_martyrdomcompanion",
+  "up_martyrdomcompanion",
+  "up_companion_martyrdom",
 ];
 
 export const MERCENARIES_BAKED_IDS: readonly string[] = [
@@ -124,19 +131,12 @@ export const MERCENARIES_CAMPAIGN_IDS: readonly string[] = [
  */
 export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
   "eq_vivisector",
-  "ab_voiceofgodaction",
-  "ab_voiceofgod",
   "ab_automatondestrier",
-  "up_goeticportal",
-  "ab_goeticportal",
   "ab_devourtheguiltyaction",
   "ab_devourtheguilty",
   "ab_purgeaction",
   "ab_purge",
   "ab_hungerforsin",
-  "ab_martyrdomcompanion",
-  "up_martyrdomcompanion",
-  "up_companion_martyrdom",
   "ab_mercycompanion",
   "up_mercycompanion",
   "up_companion_mercy",
@@ -149,7 +149,8 @@ export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
 
 export type MercenariesSpecialActionId =
   | "divine_judgement"
-  | "ammunition_sacrament";
+  | "ammunition_sacrament"
+  | "voice_of_god";
 
 export type AmmoSacramentKind = "guided" | "wrath" | "echo";
 
@@ -297,7 +298,11 @@ function hasToken(
 export function isMercenariesSpecialActionId(
   actionId: string
 ): actionId is MercenariesSpecialActionId {
-  return actionId === "divine_judgement" || actionId === "ammunition_sacrament";
+  return (
+    actionId === "divine_judgement" ||
+    actionId === "ammunition_sacrament" ||
+    actionId === "voice_of_god"
+  );
 }
 
 /* ============================================================================
@@ -988,4 +993,48 @@ export function evaluateMercenariesInjuryModifiers(input: {
     flatModLabels,
     critFlatModLabels,
   };
+}
+
+/* ============================================================================
+ * M8B.2: Observer `Voice of God ACTION` & Trench Companion `Martyrdom Companion`
+ * ========================================================================== */
+
+export function unitHasVoiceOfGodAction(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId);
+  if (
+    rawId === "md_observer" ||
+    resolveBaseArchetypeModelId(catalog, profile) === "md_observer"
+  ) {
+    return true;
+  }
+  return hasToken(
+    profile,
+    catalog,
+    ["ab_voiceofgodaction", "ab_voiceofgod"],
+    ["voice of god", "voice of god action"]
+  );
+}
+
+export function unitHasMartyrdomCompanion(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const isCompanion =
+    normId(profile.modelId) === "md_trenchcompanion" ||
+    resolveBaseArchetypeModelId(catalog, profile) === "md_trenchcompanion";
+  if (!isCompanion) return false;
+  return hasToken(
+    profile,
+    catalog,
+    [
+      "ab_martyrdomcompanion",
+      "up_martyrdomcompanion",
+      "up_companion_martyrdom",
+      "eq_martyrdomdevice",
+    ],
+    ["martyrdom companion", "martyrdom device"]
+  );
 }

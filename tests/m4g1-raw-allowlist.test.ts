@@ -1055,13 +1055,14 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_plagueblade"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_visceracannon"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackspotrifle"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), false);
+    // eq_bestialskincloak promoted in M8B.3a (all 3 Spirit of the Beast modes + Oracle Beast Cloak block)
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ruinouspernach"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("in_handwound"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_standfirm"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_hardasnails"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("sk_sixthsense"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_slavemaster"), false);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_slavemaster"), true);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_goetic_wrath_chargeofhatred"), false);
     assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_sniperscope"), true);
 
@@ -1150,14 +1151,13 @@ describe("Milestone 4G-1: v1.1 RAW Math, Campaign Loadout Parity, TC Aliases & 3
       },
     });
     const flaggedIds = new Set(unscriptedNotices.filter((n) => !n.isBookkeepingOnly).map((n) => n.id));
+    assert.equal(flaggedIds.has("eq_bestialskincloak"), false, "eq_bestialskincloak promoted in M8B.3a");
     for (const mustFlag of [
-      "eq_bestialskincloak",
       "eq_visceracannon",
       "eq_blackspotrifle",
       "eq_vivisector",
       "eq_brandnewcustomitem",
       "ab_brandnewunknownability",
-      "up_goetic_slavemaster",
       "up_goetic_wrath_chargeofhatred",
       "up_brandnewunknownupgrade",
       "sk_standfirm",

@@ -58,18 +58,17 @@ export const HERETIC_FACTION_IDS = {
  *
  * Strict All-or-Nothing Honesty:
  * Excluded from all 3 sets (stay honestly badged `⚠ v0.1`):
- * - Puppet Master ACTION (`ab_puppetmasteraction`, `ab_puppetmaster`)
  * - Infernal Bomb / Gas Bombs (`eq_infernalbomb`, `eq_gasbombs` — D3" knockback v0.2)
  * - Infernal Mine (`ab_infernalmine`, `up_infernalmine` — mine marker/interrupt v0.2)
  * - Tormentor Chain (`eq_tormentorchain` — pull interaction v0.2)
- * - Tartarus Claws (`eq_tartarusclaws` — 3" follow-up move + 2nd Fight v0.2)
  * - Sarcophagus Mine (`eq_sarcophagusmine` — Trigger interrupt detonation v0.2)
  * - Golden Calf Altar (`eq_goldencalfaltar` — Place Altar terrain spawning v0.2)
- * - Tarnished Armour (`eq_tarnishedarmour` — Target of Wrath forced Charge v0.2)
  * ========================================================================== */
 
 export const HERETIC_SCRIPTED_IDS: readonly string[] = [
   // Base Heretic Legions & Naval Raiders Unit Abilities & Actions
+  "ab_puppetmasteraction",
+  "ab_puppetmaster",
   "ab_darkblessing",
   "ab_lawofhell",
   "ab_levitate",
@@ -95,6 +94,8 @@ export const HERETIC_SCRIPTED_IDS: readonly string[] = [
   "eq_armourofcobar",
   "eq_themarkofcain",
   "eq_demonicauragrenade",
+  "eq_tartarusclaws",
+  "eq_tarnishedarmour",
   // Trench Ghosts
   "ab_undeadhorror",
   "rl_undeadhorror",
@@ -185,7 +186,8 @@ export type HereticSpecialActionId =
   | "hide"
   | "fade"
   | "price_of_greed"
-  | "blood_frenzy";
+  | "blood_frenzy"
+  | "puppet_master";
 
 export interface HereticModifierTerm {
   label: string;
@@ -1886,6 +1888,66 @@ export function isHereticSpecialActionId(
     actionId === "hide" ||
     actionId === "fade" ||
     actionId === "price_of_greed" ||
-    actionId === "blood_frenzy"
+    actionId === "blood_frenzy" ||
+    actionId === "puppet_master"
+  );
+}
+
+/* ============================================================================
+ * M8B.2: Puppet Master, Tartarus Claws & Tarnished Armour (`Target of Wrath`)
+ * ========================================================================== */
+
+/**
+ * Heretic Legions p. 8 / Naval Raiders (`Puppet Master ACTION`):
+ * Available on Heretic Priest (`md_hereticpriest`) & Heretic Captain (`md_hereticcaptain`),
+ * explicitly EXCLUDED on Knights of Avarice `md_hereticpriest_avarice` (replaced by `Price of Greed`).
+ */
+export function unitHasPuppetMasterAction(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId);
+  if (rawId === "md_hereticpriest_avarice") return false;
+  if (rawId === "md_hereticpriest" || rawId === "md_hereticcaptain") {
+    return true;
+  }
+  return hasToken(
+    profile,
+    catalog,
+    ["ab_puppetmasteraction", "ab_puppetmaster"],
+    ["puppet master", "puppet master action"]
+  );
+}
+
+export function isTartarusClawsWeapon(
+  sourceId: string | undefined | null,
+  weaponName?: string | null
+): boolean {
+  const sid = normId(sourceId);
+  if (sid === "eq_tartarusclaws") return true;
+  return normName(weaponName) === "tartarus claws";
+}
+
+export function unitHasTartarusClaws(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_tartarusclaws"],
+    ["tartarus claws"]
+  );
+}
+
+export function unitHasTarnishedArmour(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_tarnishedarmour"],
+    ["tarnished armour", "tarnished armor"]
   );
 }

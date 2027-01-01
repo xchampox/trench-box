@@ -24,6 +24,10 @@ import {
   unitHasSlothful,
 } from "../activationRules";
 import {
+  hasBrandOfMolochFreeSpell,
+  resolveEffectiveGoeticSpellCost,
+} from "../goeticRules";
+import {
   resolveCatalogModel,
 } from "../index";
 import {
@@ -45,6 +49,7 @@ import {
 } from "../factions/courtPassives";
 import {
   collectBlackGrailExtraMeleeKeywords,
+  isParasiteGrenadesWeapon,
   resolveBlackGrailInnateMeleeProfile,
   unitHasCrushingBlows,
 } from "../factions/blackGrailPassives";
@@ -60,6 +65,7 @@ import {
 } from "../factions/ironSultanatePassives";
 import {
   getPrussiaGrenadeRangeBonus,
+  isAtonementBellWeapon,
   resolveNewAntiochInnateMeleeProfile,
   unitCannotFireEquippedGrenades,
   unitHasAssaultDrill,
@@ -67,6 +73,7 @@ import {
   unitHasGunslinger,
   unitHasReiverLegacy,
 } from "../factions/newAntiochPassives";
+import { isTartarusClawsWeapon } from "../factions/hereticLegionPassives";
 import {
   evaluatePuntGunOverchargeEligibility,
   getTrenchMortarMinRangeInches,
@@ -74,6 +81,7 @@ import {
   isGasCenserWeapon,
   isPuntGunWeapon,
   unitHasFeebleFlailingInfo,
+  unitHasWhipOfGod,
 } from "../factions/trenchPilgrimsPassives";
 import {
   getActiveAmmoSacrament,
@@ -170,6 +178,9 @@ export interface UnitCombatActionOption {
   isDispassionateGaze?: boolean;
   isCharmOfAcedia?: boolean;
   isLightOfSamael?: boolean;
+  isFoolsReward?: boolean;
+  /** True when `Brand of Moloch` (`Infanticide ACTION`) waives this spell's fuel cost (forcing max tier on variable spells). */
+  freeByBrandOfMoloch?: boolean;
   isSatchelCharge?: boolean;
   isRocketPropelledGrenade?: boolean;
   isSultanateGrandCannon?: boolean;
@@ -182,6 +193,9 @@ export interface UnitCombatActionOption {
   isTenderiserMaul?: boolean;
   isNecroticGaze?: boolean;
   isIronFists?: boolean;
+  isAtonementBell?: boolean;
+  isParasiteGrenades?: boolean;
+  isTartarusClaws?: boolean;
   /** True when Campaign Skill `Champion` (Rulebook p. 56) granted `CLEAVE 2` to this Melee Weapon (-1D on 2nd swing). */
   championGrantedCleave?: boolean;
   /** Availability within current activation */
@@ -194,7 +208,8 @@ export function planDefaultSinDeductions(
   ruleset: RulesetConstants,
   side: Side,
   casterId: string,
-  sinNeeded: number
+  sinNeeded: number,
+  opts?: { excludePrimaryTargetId?: string | null }
 ): {
   totalAvailable: number;
   canAfford: boolean;
@@ -205,7 +220,8 @@ export function planDefaultSinDeductions(
     ruleset,
     side,
     casterId,
-    sinNeeded
+    sinNeeded,
+    opts
   );
   return {
     totalAvailable: plan.totalAvailable,
@@ -948,6 +964,7 @@ export function extractUnitCombatActions(
         isInfernalBomb: lowId === "eq_infernalbomb",
         isMuradBombard: lowId === "eq_muradbombard",
         isIncendiaryGrenade: lowId === "eq_incendiarygrenades",
+        isParasiteGrenades: isParasiteGrenadesWeapon(item.eqId, item.name),
         isSniperRifle: lowId === "eq_sniperrifle",
         isSilencedPistol: lowId === "eq_silencedpistol",
         isSubmachineGun: lowId === "eq_submachinegun",
@@ -1035,7 +1052,8 @@ export function extractUnitCombatActions(
       e.meleeCapable ||
       parseWeaponKeywords(e.keywords).hasPistol ||
       e.eqId.toLowerCase() === "eq_shovel" ||
-      e.eqId.toLowerCase() === "eq_maridshovel"
+      e.eqId.toLowerCase() === "eq_maridshovel" ||
+      isAtonementBellWeapon(e.eqId, e.name)
   );
 
   // Add Pit Locust innate `Insectile Stingers` (Fix #3: Wrath swaps SHRAPNEL -> FIRE)
@@ -1113,7 +1131,28 @@ export function extractUnitCombatActions(
         isOffHand: false,
       };
     }
-    if (!isEngaged && !hasMeleeMarkerTarget && !refereeOverride) {
+    const hasFriendlyWhipOfGodTarget =
+      !freeStrikeOnly &&
+      unitHasWhipOfGod(profile, catalog) &&
+      state.rosters[profile.side].profiles.some((ally) => {
+        if (ally.id === profile.id) return false;
+        const au = state.units[ally.id];
+        if (!au || isUnitNonBlocking(au, ruleset.statusFlags)) return false;
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: uState.x, y: uState.y }, rot: uState.rot, base: profile.base },
+          { center: { x: au.x, y: au.y }, rot: au.rot, base: ally.base }
+        ).gap2D;
+        return (
+          measureBaseEdgeGap3D(g2, uState.z, au.z) <=
+          (ruleset.movement.meleeRangeInches ?? 1.0) + 1e-4
+        );
+      });
+    if (
+      !isEngaged &&
+      !hasMeleeMarkerTarget &&
+      !hasFriendlyWhipOfGodTarget &&
+      !refereeOverride
+    ) {
       return {
         enabled: false,
         reason: 'No opposing model within 1" melee reach.',
@@ -1222,6 +1261,14 @@ export function extractUnitCombatActions(
       ? Math.max(2, meleeCandidates.length)
       : 2;
     if (regularFightUsedSlots.length >= maxFightSlots) {
+      const hasHarrowingBonus = Boolean(
+        act?.appliedTriggers.some((t) =>
+          t.startsWith("harrowing_assault_bonus_fight:")
+        )
+      );
+      if (hasHarrowingBonus) {
+        return { enabled: true, reason: null, isOffHand: false };
+      }
       return {
         enabled: false,
         reason: "Fight ACTION complete (Primary + Off-Hand used).",
@@ -1253,8 +1300,14 @@ export function extractUnitCombatActions(
       meleeActionKey
     );
 
-    // A) Melee Swing (for melee weapons, Shovel, Marid Shovel [Trench Club], and dual-purpose `12"/Melee` weapons)
-    if ((item.meleeCapable || isShovel || isMaridShovel) && metrics.meleeDice !== null) {
+    // A) Melee Swing (for melee weapons, Shovel, Marid Shovel [Trench Club], Atonement Bell [Off-Hand], and dual-purpose `12"/Melee` weapons)
+    if (
+      (item.meleeCapable ||
+        isShovel ||
+        isMaridShovel ||
+        isAtonementBellWeapon(item.eqId, item.name)) &&
+      metrics.meleeDice !== null
+    ) {
       addedAnyMeleeOption = true;
       let effectiveKws = isMaridShovel ? [] : [...item.keywords];
       // Flail/Scourge `Unwieldy`: loses `+1 DICE` when used Off-Hand!
@@ -1308,6 +1361,26 @@ export function extractUnitCombatActions(
       const parsed = parseWeaponKeywords(effectiveKws);
 
       const isCrushingBlowsItem = lowId === "ab_crushingblows";
+      const isAtonementBellItem = isAtonementBellWeapon(item.eqId, item.name);
+      const isTartarusClawsItem = isTartarusClawsWeapon(item.eqId, item.name);
+      // Red Brigade p. 10 (`Atonement Bell` — Channelled Sorrow):
+      // Off-Hand melee attack ONLY; cannot be used for a Retreat Free Strike!
+      let finalMeleeEnabled = slotAvail.enabled;
+      let finalMeleeDisabledReason = slotAvail.reason;
+      if (isAtonementBellItem && opts?.freeStrikeOnly) {
+        finalMeleeEnabled = false;
+        finalMeleeDisabledReason =
+          "Channelled Sorrow: Atonement Bell cannot be used for a Retreat Free Strike.";
+      } else if (
+        isAtonementBellItem &&
+        !refereeOverride &&
+        !opts?.ignoreActivationLocks &&
+        !slotAvail.isOffHand
+      ) {
+        finalMeleeEnabled = false;
+        finalMeleeDisabledReason =
+          "Channelled Sorrow: Atonement Bell can only be used as an Off-Hand Melee Attack (make Primary Melee Attack first).";
+      }
       const meleeSourceLabel = isCrushingBlowsItem
         ? "Crushing Blows Ability"
         : lowId === "ab_insectilestingers"
@@ -1360,9 +1433,11 @@ export function extractUnitCombatActions(
         isVivisector: isVivisectorWeapon(lowId, item.name),
         isTenderiserMaul: isTenderiserMaulWeapon(lowId, item.name),
         isIronFists: lowId === "ab_ironfists",
+        isAtonementBell: isAtonementBellItem,
+        isTartarusClaws: isTartarusClawsItem,
         championGrantedCleave,
-        enabled: slotAvail.enabled,
-        disabledReason: slotAvail.reason,
+        enabled: finalMeleeEnabled,
+        disabledReason: finalMeleeDisabledReason,
       });
     }
 
@@ -1690,23 +1765,40 @@ export function extractUnitCombatActions(
           };
         }
       }
+      const freeByMoloch = hasBrandOfMolochFreeSpell(state, unitId);
+      const costEval = resolveEffectiveGoeticSpellCost({
+        state,
+        casterId: unitId,
+        spellId,
+        requestedTier: sinNeeded,
+        catalog,
+      });
+      if (freeByMoloch && costEval.resolvedTier !== sinNeeded && sinNeeded > 0) {
+        return {
+          enabled: false,
+          reason: `Brand of Moloch: variable spells automatically cast at maximum tier (${costEval.resolvedTier}) for FREE.`,
+        };
+      }
+      const effNeeded = freeByMoloch ? 0 : sinNeeded;
       const sinPlan = planDefaultSinDeductions(
         state,
         ruleset,
         profile.side,
         unitId,
-        sinNeeded
+        effNeeded
       );
       if (!sinPlan.canAfford) {
         return {
           enabled: false,
-          reason: `Requires ${sinNeeded} SIN MARKER(S) (${sinPlan.totalAvailable} available).`,
+          reason: `Requires ${effNeeded} SIN MARKER(S) (${sinPlan.totalAvailable} available).`,
         };
       }
       return { enabled: true, reason: null };
     };
 
-    // Burning Inferno (1, 2, or 3 Sin)
+    const molochFreeActive = hasBrandOfMolochFreeSpell(state, unitId);
+
+    // Burning Inferno (1, 2, or 3 Sin — FREE Tier 3 under Brand of Moloch)
     if (hasPower("up_goetic_burninginferno", "burning inferno")) {
       for (const tier of [1, 2, 3] as const) {
         const kws =
@@ -1716,13 +1808,18 @@ export function extractUnitCombatActions(
             ? ["ARMOUR PIERCING", 'BLAST 2"', "FIRE", "SCATTER"]
             : ["ARMOUR PIERCING", 'BLAST 3"', "FIRE", "SCATTER"];
         const avail = checkSpellEnabled("up_goetic_burninginferno", tier, true);
+        const isFreeTier = molochFreeActive && tier === 3;
         actions.push({
           actionKey: `spell:up_goetic_burninginferno:${tier}`,
           actionMode: "spell",
           sourceId: "up_goetic_burninginferno",
           slotKey: `up_goetic_burninginferno:${tier}`,
-          label: `Burning Inferno (${tier} Sin — BLAST ${tier}")`,
-          shortLabel: `Burning Inferno (${tier} Sin)`,
+          label: isFreeTier
+            ? `Burning Inferno (FREE MAX — BLAST 3")`
+            : `Burning Inferno (${tier} Sin — BLAST ${tier}")`,
+          shortLabel: isFreeTier
+            ? "Burning Inferno (FREE MAX)"
+            : `Burning Inferno (${tier} Sin)`,
           category: "spell",
           isRangedAttack: true,
           isMeleeAttack: false,
@@ -1747,6 +1844,7 @@ export function extractUnitCombatActions(
           sinCostFixed: tier,
           sinCostMin: 1,
           sinCostMax: 3,
+          ...(isFreeTier ? { freeByBrandOfMoloch: true } : {}),
           isBurningInferno: true,
           enabled: avail.enabled,
           disabledReason: avail.reason,
@@ -1754,17 +1852,22 @@ export function extractUnitCombatActions(
       }
     }
 
-    // Raining Blood (1-3 Sin, 18", No LoS, No Roll)
+    // Raining Blood (1-3 Sin, 18", No LoS, No Roll — FREE Tier 3 under Brand of Moloch)
     if (hasPower("up_rainingblood", "raining blood")) {
       for (const tier of [1, 2, 3] as const) {
         const avail = checkSpellEnabled("up_rainingblood", tier, false);
+        const isFreeTier = molochFreeActive && tier === 3;
         actions.push({
           actionKey: `spell:up_rainingblood:${tier}`,
           actionMode: "spell",
           sourceId: "up_rainingblood",
           slotKey: `up_rainingblood:${tier}`,
-          label: `Raining Blood (${tier} Sin — ${tier} Target${tier > 1 ? "s" : ""} ≤18", No LoS)`,
-          shortLabel: `Raining Blood (${tier} Sin)`,
+          label: isFreeTier
+            ? `Raining Blood (FREE MAX — up to 3 Targets ≤18", No LoS)`
+            : `Raining Blood (${tier} Sin — ${tier} Target${tier > 1 ? "s" : ""} ≤18", No LoS)`,
+          shortLabel: isFreeTier
+            ? "Raining Blood (FREE MAX)"
+            : `Raining Blood (${tier} Sin)`,
           category: "spell",
           isRangedAttack: false,
           isMeleeAttack: false,
@@ -1786,6 +1889,7 @@ export function extractUnitCombatActions(
           sinCostFixed: tier,
           sinCostMin: 1,
           sinCostMax: 3,
+          ...(isFreeTier ? { freeByBrandOfMoloch: true } : {}),
           isRainingBlood: true,
           enabled: avail.enabled,
           disabledReason: avail.reason,
@@ -1823,6 +1927,7 @@ export function extractUnitCombatActions(
         automaticSpreadInches: null,
         maxTargetsCount: 1,
         sinCostFixed: 1,
+        ...(molochFreeActive ? { freeByBrandOfMoloch: true } : {}),
         isDispassionateGaze: true,
         enabled: avail.enabled,
         disabledReason: avail.reason,
@@ -1863,6 +1968,7 @@ export function extractUnitCombatActions(
         automaticSpreadInches: null,
         maxTargetsCount: 0,
         sinCostFixed: 1,
+        ...(molochFreeActive ? { freeByBrandOfMoloch: true } : {}),
         isCharmOfAcedia: true,
         enabled: avail.enabled,
         disabledReason: avail.reason,
@@ -1899,11 +2005,52 @@ export function extractUnitCombatActions(
         automaticSpreadInches: null,
         maxTargetsCount: 1,
         sinCostFixed: 2,
+        ...(molochFreeActive ? { freeByBrandOfMoloch: true } : {}),
         isLightOfSamael: true,
         enabled: avail.enabled,
         disabledReason: avail.reason,
       });
     }
+    // Greed `Fool's Reward` (Cost 1, 8" FLAMETHROWER, SHRAPNEL + Fill Pockets repeat loop, Court p. 21)
+    if (hasPower("up_foolsreward", "fool's reward")) {
+      const avail = checkSpellEnabled("up_foolsreward", 1, true);
+      const kws = ["FLAMETHROWER", "SHRAPNEL"];
+      actions.push({
+        actionKey: "spell:up_foolsreward:1",
+        actionMode: "spell",
+        sourceId: "up_foolsreward",
+        slotKey: "up_foolsreward:1",
+        label: molochFreeActive
+          ? 'Fool\'s Reward (FREE — 8" FLAMETHROWER, SHRAPNEL)'
+          : 'Fool\'s Reward (1 Sin — 8" FLAMETHROWER, SHRAPNEL)',
+        shortLabel: "Fool's Reward",
+        category: "spell",
+        isRangedAttack: true,
+        isMeleeAttack: false,
+        isPistolInMelee: false,
+        isGrenade: false,
+        isOffHand: false,
+        rangeInches: 8,
+        rangeDisplay: '8"',
+        requiresLoS: true,
+        allowGroundPointTarget: false,
+        rollKind: "auto_success",
+        keywords: kws,
+        parsed: parseWeaponKeywords(kws),
+        rulesText:
+          '8" Ranged Spell (FLAMETHROWER, SHRAPNEL). If target survives, opponent may Fill Pockets (+10D/+15D/+20D...) to trigger another Fool\'s Reward attack until they decline or go OoA.',
+        subAttackCount: 1,
+        focusedFireSameTargetOnly: false,
+        automaticSpreadInches: null,
+        maxTargetsCount: 1,
+        sinCostFixed: 1,
+        ...(molochFreeActive ? { freeByBrandOfMoloch: true } : {}),
+        isFoolsReward: true,
+        enabled: avail.enabled,
+        disabledReason: avail.reason,
+      });
+    }
+
     // Goetic Warlock `Necrotic Gaze` (Cost 0, 24" LoS Ranged Attack, friend or foe, usable while engaged without randomisation, doubles Blood max 6 or +1 if 0)
     if (hasPower("up_necroticgaze", "necrotic gaze")) {
       const avail = checkSpellEnabled("up_necroticgaze", 0, false);

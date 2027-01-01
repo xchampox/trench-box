@@ -1333,6 +1333,32 @@ export function bootstrap(): BootstrappedApp {
       const topInt = getActiveInterruptFrame(st);
       if (
         topInt &&
+        topInt.kind === "directional_forced_move" &&
+        topInt.forcedMoveSpec &&
+        topInt.forcedMoveSpec.movedUnitId === unitId &&
+        resolveSideController(st, topInt.controllerSide) === "human"
+      ) {
+        const maxDist = topInt.forcedMoveSpec.maxInches;
+        return {
+          innerMoveRadiusInches: maxDist,
+          innerMoveLabel: `${topInt.forcedMoveSpec.label} (${maxDist}")`,
+          innerMoveTone: "retreat",
+          outerDashRadiusInches: null,
+          threatRadiusInches: null,
+          activeDragAllowance: {
+            maxMoveInches: maxDist,
+            effectiveMoveCharacteristicInches: maxDist,
+            modeLabel: `${topInt.forcedMoveSpec.label} (${maxDist}")`,
+            ignoreDifficultTerrain: false,
+            ignoreClimbAndFall: false,
+            suppressFreeStrikes: false,
+            enforceEnemyEngagementBuffer: false,
+            requireEndDisengaged: false,
+          },
+        };
+      }
+      if (
+        topInt &&
         topInt.kind === "evade_reposition" &&
         topInt.evadeSpec &&
         topInt.evadeSpec.rolledAllowanceInches != null &&
@@ -1340,22 +1366,30 @@ export function bootstrap(): BootstrappedApp {
         resolveSideController(st, topInt.controllerSide) === "human"
       ) {
         const d3 = topInt.evadeSpec.rolledAllowanceInches;
+        const forbidEnemy = topInt.evadeSpec.forbidEnemyEngagementZone;
+        const mode = topInt.evadeSpec.mode ?? "skirmisher_evade";
+        const modeLabel =
+          mode === "harrowing_assault"
+            ? `Harrowing Assault (${d3}")`
+            : mode === "loudspeakers"
+            ? `Loudspeakers (${d3}")`
+            : `SKIRMISHER Evade (${d3}")`;
         const evMove = evaluateMove(st, unitId, { ruleset: rs, intent: "move" });
         return {
           innerMoveRadiusInches: d3,
-          innerMoveLabel: `Evade D3" (${d3}")`,
-          innerMoveTone: "retreat",
+          innerMoveLabel: modeLabel,
+          innerMoveTone: mode === "harrowing_assault" || mode === "loudspeakers" ? "charge" : "retreat",
           outerDashRadiusInches: null,
           threatRadiusInches: null,
           activeDragAllowance: {
             maxMoveInches: d3,
             effectiveMoveCharacteristicInches: d3,
-            modeLabel: `SKIRMISHER Evade (${d3}")`,
+            modeLabel,
             ignoreDifficultTerrain: evMove.ignoresDifficultTerrain,
             ignoreClimbAndFall: false,
             suppressFreeStrikes: true,
-            enforceEnemyEngagementBuffer: true,
-            requireEndDisengaged: true,
+            enforceEnemyEngagementBuffer: forbidEnemy,
+            requireEndDisengaged: forbidEnemy,
           },
         };
       }

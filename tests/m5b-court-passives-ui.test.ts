@@ -1348,7 +1348,9 @@ describe("Milestone 5B: Playtest UI Fixes, Auto Activation Ticks & Court/Wrath P
       },
       factionId: COURT_SIN_FACTION_IDS.sloth,
     });
-    assert.equal(excludedNotices.length, 2, "Daemonium Meridianum & Bestial Skin Cloak must stay badged ⚠ v0.1");
+    // eq_bestialskincloak promoted in M8B.3a (all 3 Spirit of the Beast modes + Oracle Cloak block)
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_bestialskincloak"), true);
+    assert.equal(excludedNotices.length, 1, "Daemonium Meridianum must stay badged ⚠ v0.1 (Bestial Skin Cloak promoted in M8B.3a)");
 
     const campaignDir = path.resolve("tests/fixtures/campaign");
     if (!fs.existsSync(campaignDir)) return;

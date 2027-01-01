@@ -570,6 +570,8 @@ export interface SinDonorChipPickerOptions {
   label?: string;
   compact?: boolean;
   shortfallPrompt?: string | null;
+  /** When true (e.g. Brand of Moloch Infanticide), renders a FREE [MAX] banner with 0 marker cost. */
+  freeByBrandOfMoloch?: boolean;
 }
 
 /**
@@ -583,6 +585,19 @@ export function renderSinDonorChipsHtml(
   opts: SinDonorChipPickerOptions
 ): string {
   const { groupKey, donors, cost, label, compact = false } = opts;
+  const cleanLabel = label ? stripTrailingSinCostSuffix(label) : "";
+  if (opts.freeByBrandOfMoloch) {
+    const header = `${
+      cleanLabel ? `${cleanLabel} • ` : ""
+    }🔥 FREE [MAX] • Brand of Moloch (0 Sin/Blood)`;
+    return `
+      <div class="sin-donor-bar ${compact ? "is-compact" : ""} is-complete" data-sin-group="${escapeHtml(
+      groupKey
+    )}">
+        <span class="sin-donor-pool ok">${escapeHtml(header)}</span>
+      </div>
+    `;
+  }
   const needed = Math.max(0, Math.round(cost));
   if (needed <= 0) return "";
 
@@ -603,8 +618,6 @@ export function renderSinDonorChipsHtml(
   const canAfford = totalPool >= needed;
   const canBump =
     isComplete && needed + step <= maxCost && totalPool >= needed + step;
-  const cleanLabel = label ? stripTrailingSinCostSuffix(label) : "";
-
   const unitWord = donors.some((d) => d.markerId === "blood") ? "Blood" : "Sin";
   const headerText = `${
     cleanLabel ? `${cleanLabel} • ` : ""

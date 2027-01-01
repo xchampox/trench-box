@@ -19,7 +19,9 @@ import type {
 import {
   collectUnitTraitTokens,
   countActivationActionsTaken,
+  evaluateActivationEconomy,
   getFriendlyTortureTargets,
+  listUnitKnownSpells,
   unitHasChthonicVessel,
   unitHasSlothful,
   unitHasTortureInstrument,
@@ -39,6 +41,7 @@ import {
   unitHasFadeAction,
   unitHasHideAction,
   unitHasPriceOfGreedAction,
+  unitHasPuppetMasterAction,
   unitHasSharkToothTalisman,
   type HereticSpecialActionId,
 } from "./factions/hereticLegionPassives";
@@ -50,6 +53,7 @@ import {
   unitHasBlessedPsalmAction,
   unitHasFortifyAction,
   unitHasGodIsWithUsAction,
+  unitHasHoldYourFireAction,
   unitHasMediKit,
   unitHasSniperAimAction,
   unitHasSupremePontiffsCrucifix,
@@ -71,28 +75,43 @@ import {
   unitHasHolyDieselEngine,
   unitHasHyssopWeave,
   unitHasLayingOnOfHandsAction,
+  unitHasLoudspeakersAction,
+  unitHasMartyrdomDevice,
+  unitHasMinenhelm,
   unitHasPistonLegs,
+  unitHasWritOfAbsolution,
   type PilgrimSpecialActionId,
 } from "./factions/trenchPilgrimsPassives";
 import {
   getOpponentSpendableSuccessRollPools,
   resolveOpponentSuccessRollMarkerSpend,
+  unitHasCommandBereavedAction,
+  unitIsBereaved,
 } from "./factions/blackGrailPassives";
-import { findOpposingDisturbingPresenceWarlock } from "./factions/courtPassives";
+import {
+  findOpposingDisturbingPresenceWarlock,
+  unitHasPyriteMirrorPavise,
+} from "./factions/courtPassives";
 import {
   unitHasAmmunitionSacramentAction,
   unitHasDivineJudgementAction,
+  unitHasMartyrdomCompanion,
   unitHasMercyCompanionTraining,
   unitHasTemporalFugue,
+  unitHasVoiceOfGodAction,
   type MercenariesSpecialActionId,
 } from "./factions/mercenariesPassives";
 import {
   computeUnitWeregildAndStats,
+  isUnitEquipmentDisabled,
   resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
-import { unitHasTrampleAction } from "./passiveModifiers";
+import {
+  unitHasRuinousGospelAction,
+  unitHasTrampleAction,
+} from "./passiveModifiers";
 import {
   findBaseContactUnits,
   findContactedGroundDrops,
@@ -102,6 +121,10 @@ import {
   isUnitTouchingDzRearLongEdge,
   SCENARIO_CONTACT_TOLERANCE_INCHES,
 } from "./scenarios/fromBelow";
+import {
+  findEligibleInfanticideWretchedTargets,
+  unitHasActiveBrandOfMoloch,
+} from "./goeticRules";
 import {
   findActiveReliquariesWithin1Inch,
   isRelicHuntMatch,
@@ -119,6 +142,10 @@ export type UnitSpecialActionKey =
   | "torture"
   | "trample"
   | "break_vessel"
+  | "infanticide"
+  | "command_bereaved"
+  | "ruinous_gospel"
+  | "mocking_reflection"
   | ScenarioSpecialActionId
   | NewAntiochSpecialActionId
   | HereticSpecialActionId
@@ -130,6 +157,7 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   torture: "Torture",
   trample: "Trample",
   break_vessel: "Break Vessel",
+  infanticide: "Infanticide",
   aim: "Aim",
   fortify: "Fortify",
   god_is_with_us: "God is With Us!",
@@ -137,9 +165,11 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   blessed_psalm: "Blessed Psalm",
   away_serpents: "Away Serpents!",
   treat: "Treat",
+  hold_your_fire: "Hold Your Fire!",
   hide: "Hide",
   fade: "Fade",
   price_of_greed: "Price of Greed",
+  puppet_master: "Puppet Master",
   blood_frenzy: "Blood Frenzy",
   laying_on_of_hands: "Laying on of Hands",
   gift_of_the_sacrament: "Gift of the Sacrament",
@@ -148,8 +178,15 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   purifying_rite: "Purifying Rite",
   grind_to_dust: "Grind to Dust",
   holy_diesel_boost: "Holy Diesel Engine",
+  detonate: "Detonate",
+  words_of_absolution: "Words of Absolution",
+  loudspeakers: "Loudspeakers",
   divine_judgement: "Divine Judgement",
   ammunition_sacrament: "Ammunition Sacrament",
+  voice_of_god: "Voice of God",
+  command_bereaved: "Command Bereaved",
+  ruinous_gospel: "Ruinous Gospel",
+  mocking_reflection: "Mocking Reflection",
   ilm_al_mizan: "'Ilm al-Mīzān",
   school_of_medicine: "School of Medicine",
   othismos: "Othismos",
@@ -441,6 +478,36 @@ export function resolveEquipmentActionGrant(
       tone: "action",
     };
   }
+  if (id === "eq_martyrdomdevice" || /\bmartyrdom\s+device\b/i.test(name)) {
+    return {
+      pillLabel: "💣 ★ Detonate",
+      actionId: "detonate",
+      sourceName: "Martyrdom Device",
+      tooltip:
+        'Unlocks ★ Detonate ACTION in ★ Actions (3" LoS SHRAPNEL blast, +1 InjD within 1", 4D6 self-blast or automatic OoA with Minenhelm).',
+      tone: "action",
+    };
+  }
+  if (id === "eq_writofabsolution" || /\bwrit\s+of\s+absolution\b/i.test(name)) {
+    return {
+      pillLabel: "📜 ★ Words of Absolution",
+      actionId: "words_of_absolution",
+      sourceName: "Writ of Absolution",
+      tooltip:
+        'Unlocks ★ Words of Absolution ACTION (detonate Martyrdom Device / fallen Marker within 8") and +1D Dash for Prisoners within 8".',
+      tone: "action",
+    };
+  }
+  if (id === "eq_pyritemirrorpavise" || /\bpyrite\s+mirror\s+pavise\b/i.test(name)) {
+    return {
+      pillLabel: "🪞 ★ Mocking Reflection",
+      actionId: "mocking_reflection",
+      sourceName: "Pyrite Mirror Pavise",
+      tooltip:
+        'Unlocks ★ Mocking Reflection ACTION (copy any non-Battlekit Entry/Goetic/Skill ACTION from an enemy within 1").',
+      tone: "action",
+    };
+  }
   if (
     id === "eq_shovel" ||
     id === "eq_maridshovel" ||
@@ -465,6 +532,19 @@ export function resolveEquipmentActionGrant(
       sourceName: "Martyrdom Pills",
       tooltip:
         "Activation start toggle: activates Martyrdom Pills (ignore FEAR, -1 INJURY DICE against incoming Injury Rolls).",
+      tone: "action",
+    };
+  }
+  if (
+    id === "eq_brandofmoloch" ||
+    /\bbrand\s+of\s+moloch\b/i.test(name)
+  ) {
+    return {
+      pillLabel: "★ Infanticide",
+      actionId: "infanticide",
+      sourceName: "Brand of Moloch",
+      tooltip:
+        'Unlocks ★ Infanticide ACTION in ★ Actions (sacrifice 1 friendly Wretched ≤1" -> next Goetic Spell this Activation costs 0 and variable spells cast at MAX).',
       tone: "action",
     };
   }
@@ -520,7 +600,7 @@ export interface UnitSpecialActionOption {
   /** Equipment or ability name granting this action (rendered as `via <sourceLabel>` provenance). */
   sourceLabel?: string;
   summary: string;
-  targetKind: "self" | "friendly" | "friendly_self" | "friendly_other" | "enemy";
+  targetKind: "self" | "friendly" | "friendly_self" | "friendly_other" | "enemy" | "any_other";
   rangeInches: number | null;
   requiresLoS: boolean;
   requiresRoll: boolean;
@@ -586,7 +666,7 @@ function collectTargetCandidates(input: {
   ruleset: RulesetConstants;
   actorProfile: UnitProfile;
   actorState: UnitState;
-  sideFilter: "friendly" | "enemy";
+  sideFilter: "friendly" | "enemy" | "any";
   includeSelf: boolean;
   maxRangeInches: number | null;
   requiresLoS?: boolean;
@@ -601,12 +681,12 @@ function collectTargetCandidates(input: {
     maxRangeInches,
     requiresLoS = false,
   } = input;
-  const targetSide =
-    sideFilter === "friendly"
-      ? actorProfile.side
-      : actorProfile.side === "south"
-      ? "north"
-      : "south";
+  const targetSides: Array<"south" | "north"> =
+    sideFilter === "any"
+      ? ["south", "north"]
+      : sideFilter === "friendly"
+      ? [actorProfile.side]
+      : [actorProfile.side === "south" ? "north" : "south"];
   const unitOccluders = requiresLoS
     ? collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags, [
         actorProfile.id,
@@ -614,43 +694,45 @@ function collectTargetCandidates(input: {
     : [];
 
   const out: SpecialActionTargetCandidate[] = [];
-  for (const tp of state.rosters[targetSide].profiles) {
-    const isSelf = tp.id === actorProfile.id;
-    if (isSelf && !includeSelf) continue;
-    const tu = state.units[tp.id];
-    if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
-    const gap = measureUnitGap3D(actorProfile, actorState, tp, tu);
-    if (maxRangeInches !== null && gap > maxRangeInches + 1e-4) continue;
-    if (requiresLoS && !isSelf) {
-      const los = computeLoS25D({
-        observerProfile: actorProfile,
-        observerState: actorState,
-        targetProfile: tp,
-        targetState: tu,
-        terrain: state.terrain,
-        statusFlags: ruleset.statusFlags,
-        infiniteHeightTags: ruleset.los?.infiniteHeightTags,
-        unitOccluders,
+  for (const targetSide of targetSides) {
+    for (const tp of state.rosters[targetSide].profiles) {
+      const isSelf = tp.id === actorProfile.id;
+      if (isSelf && !includeSelf) continue;
+      const tu = state.units[tp.id];
+      if (!tu || isUnitNonBlocking(tu, ruleset.statusFlags)) continue;
+      const gap = measureUnitGap3D(actorProfile, actorState, tp, tu);
+      if (maxRangeInches !== null && gap > maxRangeInches + 1e-4) continue;
+      if (requiresLoS && !isSelf) {
+        const los = computeLoS25D({
+          observerProfile: actorProfile,
+          observerState: actorState,
+          targetProfile: tp,
+          targetState: tu,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+          unitOccluders,
+        });
+        if (los.status === "BLOCKED") continue;
+      }
+      const armourSplit = resolveDefenderArmourSplit(state, ruleset, tp);
+      const armourFlat = Math.max(
+        ruleset.dice.armourCap,
+        armourSplit.totalArmourBeforeIgnore
+      );
+      out.push({
+        unitId: tp.id,
+        code: tp.code,
+        name: tp.name,
+        gapInches: gap,
+        isSelf,
+        isDown: tu.flags.includes("down"),
+        blood: tu.markers.blood ?? 0,
+        infection: tu.markers.infection ?? 0,
+        blessing: tu.markers.blessing ?? 0,
+        armourFlat,
       });
-      if (los.status === "BLOCKED") continue;
     }
-    const armourSplit = resolveDefenderArmourSplit(state, ruleset, tp);
-    const armourFlat = Math.max(
-      ruleset.dice.armourCap,
-      armourSplit.totalArmourBeforeIgnore
-    );
-    out.push({
-      unitId: tp.id,
-      code: tp.code,
-      name: tp.name,
-      gapInches: gap,
-      isSelf,
-      isDown: tu.flags.includes("down"),
-      blood: tu.markers.blood ?? 0,
-      infection: tu.markers.infection ?? 0,
-      blessing: tu.markers.blessing ?? 0,
-      armourFlat,
-    });
   }
 
   out.sort((a, b) => a.gapInches - b.gapInches || a.code.localeCompare(b.code));
@@ -667,7 +749,8 @@ function collectTargetCandidates(input: {
 export function extractUnitSpecialActions(
   state: MatchState,
   ruleset: RulesetConstants,
-  unitId: string
+  unitId: string,
+  opts?: { skipMockingReflection?: boolean }
 ): UnitSpecialActionOption[] {
   const profile = findUnitProfileInState(state, unitId);
   const u = state.units[unitId];
@@ -917,6 +1000,60 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // Brand of Moloch — `Infanticide ACTION` (Envy, Court p. 31)
+  if (unitHasActiveBrandOfMoloch(profile, u, catalog)) {
+    const used = isSpecialActionUsed("infanticide");
+    const wretchedTargets = findEligibleInfanticideWretchedTargets(
+      state,
+      ruleset,
+      unitId
+    );
+    const legalTargets: SpecialActionTargetCandidate[] = wretchedTargets.map((w) => {
+      const wu = state.units[w.unitId];
+      const wp = findUnitProfileInState(state, w.unitId);
+      return {
+        unitId: w.unitId,
+        code: w.code,
+        name: w.name,
+        gapInches: w.gapInches,
+        isSelf: w.unitId === unitId,
+        isDown: Boolean(wu?.flags.includes("down")),
+        blood: wu?.markers.blood ?? 0,
+        infection: wu?.markers.infection ?? 0,
+        blessing: wu?.markers.blessing ?? 0,
+        armourFlat: wp?.stats?.armour ?? 0,
+      };
+    });
+    let enabled = !actEnded && !used && legalTargets.length > 0;
+    let lockReason: string | null = null;
+    if (actEnded) lockReason = actEndedReason;
+    else if (used) lockReason = "Infanticide ACTION already taken this Activation.";
+    else if (legalTargets.length === 0) {
+      lockReason = 'Requires a friendly Wretched of the Court within 1.0".';
+    }
+    out.push({
+      actionId: "infanticide",
+      dispatchKind: "unit_special_action",
+      name: "Infanticide ACTION",
+      shortLabel: "Infanticide",
+      dropdownLabel: '[ACTION] Infanticide • via Brand of Moloch (FREE MAX Spell)',
+      sourceLabel: "Brand of Moloch",
+      summary:
+        'Pick 1 friendly Wretched of the Court ≤1" -> take it Out of Action; your next Goetic Spell this Activation costs 0 (variable spells auto-cast at MAX).',
+      targetKind: "friendly_other",
+      rangeInches: 1.0,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["FREE MAX Goetic Spell"],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets,
+    });
+  }
+
   // Helper for New Antioch / Prussia / Papal / Abyssinia / Éire special actions
   const pushNewAntiochAction = (spec: {
     actionId: NewAntiochSpecialActionId;
@@ -1115,8 +1252,11 @@ export function extractUnitSpecialActions(
     });
   }
 
+  const hasActiveMediKit =
+    unitHasMediKit(profile, catalog) &&
+    !isUnitEquipmentDisabled(u, "eq_medikit", catalog);
   if (
-    unitHasMediKit(profile, catalog) ||
+    hasActiveMediKit ||
     unitHasMercyCompanionTraining(profile, catalog)
   ) {
     const rawTargets = collectTargetCandidates({
@@ -1141,7 +1281,7 @@ export function extractUnitSpecialActions(
         findOpposingDisturbingPresenceWarlock(state, ruleset, cand.unitId) !== null;
       return !blockedFromBloodRemoval;
     });
-    const treatSource = unitHasMediKit(profile, catalog)
+    const treatSource = hasActiveMediKit
       ? "Medi-kit"
       : "Mercy Companion Training";
     pushNewAntiochAction({
@@ -2453,7 +2593,731 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // Helper: check turn-hijack eligibility (alive, !activated, not deferred while non-deferred allies remain)
+  const isHijackEligible = (tpId: string): boolean => {
+    const tp = findUnitProfileInState(state, tpId);
+    const tu = state.units[tpId];
+    if (!tp || !tu || isUnitNonBlocking(tu, ruleset.statusFlags)) return false;
+    if (tu.flags.includes("activated")) return false;
+    if (tu.flags.includes("deferred")) {
+      const hasNonDef = state.rosters[tp.side].profiles.some((o) => {
+        const ou = state.units[o.id];
+        return (
+          ou &&
+          !isUnitNonBlocking(ou, ruleset.statusFlags) &&
+          !ou.flags.includes("activated") &&
+          !ou.flags.includes("deferred")
+        );
+      });
+      if (hasNonDef) return false;
+    }
+    return true;
+  };
+
+  // M8B.2: New Antioch / Prussia `Hold Your Fire! ACTION` (Lieutenant & Hauptmann; excluded on Éire Lieutenant)
+  if (unitHasHoldYourFireAction(profile, catalog)) {
+    const used = isSpecialActionUsed("hold_your_fire");
+    const visibleEnemies = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: null,
+      requiresLoS: true,
+    }).filter((c) => isHijackEligible(c.unitId));
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Hold Your Fire! ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (visibleEnemies.length === 0) {
+        enabled = false;
+        lockReason = "No visible unactivated enemy model eligible to Activate.";
+      }
+    }
+    out.push({
+      actionId: "hold_your_fire",
+      dispatchKind: "unit_special_action",
+      name: "Hold Your Fire!",
+      shortLabel: "Hold Your Fire!",
+      dropdownLabel: "🎯 [ACTION] Hold Your Fire! • via Lieutenant/Hauptmann",
+      sourceLabel: "Hold Your Fire!",
+      summary:
+        "No Roll: pick 1 visible unactivated enemy; ends Activation immediately and forces opponent to Activate that model next.",
+      targetKind: "enemy",
+      rangeInches: null,
+      requiresLoS: true,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["No Roll", "Ends Activation"],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: visibleEnemies,
+    });
+  }
+
+  // M8B.2: Observer `Voice of God ACTION` (Mercenaries p. 10)
+  if (unitHasVoiceOfGodAction(profile, catalog)) {
+    const used = isSpecialActionUsed("voice_of_god");
+    const allUnactivated = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "any",
+      includeSelf: false,
+      maxRangeInches: null,
+      requiresLoS: false,
+    }).filter((c) => isHijackEligible(c.unitId));
+    const rc = computeCommonRollContext(0, ["Risky ACTION", "Board-wide"], true);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Voice of God ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (allUnactivated.length === 0) {
+        enabled = false;
+        lockReason = "No unactivated models remain on the battlefield.";
+      }
+    }
+    out.push({
+      actionId: "voice_of_god",
+      dispatchKind: "unit_special_action",
+      name: "Voice of God",
+      shortLabel: "Voice of God",
+      dropdownLabel: "👁 [RISKY] Voice of God • via Observer",
+      sourceLabel: "Observer",
+      summary:
+        "Risky Roll: on 7+, pick ANY unactivated model (friend or foe, no LoS); ends Observer's Activation and chosen model Activates immediately.",
+      targetKind: "any_other",
+      rangeInches: null,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: rc.diceMod,
+      modifierBadges: rc.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: allUnactivated,
+    });
+  }
+
+  // M8B.2: Dirge of the Lost Hegemon `Command Bereaved ACTION` (Black Grail p. 17)
+  if (unitHasCommandBereavedAction(state, catalog, profile)) {
+    const used = isSpecialActionUsed("command_bereaved");
+    const turnFlag = `bereaved_commanded_turn_${state.turn}`;
+    const oppSide = profile.side === "south" ? "north" : "south";
+    const totalEnemyInfection = state.rosters[oppSide].profiles.reduce((sum, ep) => {
+      const eu = state.units[ep.id];
+      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) return sum;
+      return sum + Math.max(0, Math.round(eu.markers.infection ?? 0));
+    }, 0);
+    const bereavedCandidates = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: false,
+      maxRangeInches: 18.0,
+      requiresLoS: false,
+    }).filter((c) => {
+      const bp = findUnitProfileInState(state, c.unitId);
+      const bu = state.units[c.unitId];
+      return Boolean(
+        bp &&
+          bu &&
+          unitIsBereaved(bp, catalog) &&
+          !bu.flags.includes(turnFlag)
+      );
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Command Bereaved ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (totalEnemyInfection <= 0) {
+        enabled = false;
+        lockReason = "Requires at least 1 enemy INFECTION MARKER on the battlefield.";
+      } else if (bereavedCandidates.length === 0) {
+        enabled = false;
+        lockReason = 'No uncommanded friendly Bereaved within 18".';
+      }
+    }
+    out.push({
+      actionId: "command_bereaved",
+      dispatchKind: "unit_special_action",
+      name: "Command Bereaved",
+      shortLabel: "Command Bereaved",
+      dropdownLabel: "☣ [ACTION] Command Bereaved • via Hegemon's Will",
+      sourceLabel: "Hegemon's Will",
+      summary:
+        'Remove N enemy INFECTION MARKERS to issue 1 out-of-activation Command (Move/Charge/Shoot/Fight) to each of up to N Bereaved within 18" (max 1/Turn each).',
+      targetKind: "friendly_other",
+      rangeInches: 18,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: [`${totalEnemyInfection} Enemy Infect`, `${bereavedCandidates.length} Bereaved ≤18"`],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: bereavedCandidates,
+    });
+  }
+
+  // M8B.2: Patron Skill `Silvered Tongue` — `Ruinous Gospel ACTION` (Rulebook p. 45)
+  if (unitHasRuinousGospelAction(profile, catalog)) {
+    const used = isSpecialActionUsed("ruinous_gospel");
+    const adjacentEnemies = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 1.0,
+      requiresLoS: false,
+    });
+    const rc = computeCommonRollContext(0, ["Success Roll (Non-Risky)", 'Enemy ≤1"'], true);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Ruinous Gospel ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (adjacentEnemies.length === 0) {
+        enabled = false;
+        lockReason = 'No enemy model within ≤1".';
+      }
+    }
+    out.push({
+      actionId: "ruinous_gospel",
+      dispatchKind: "unit_special_action",
+      name: "Ruinous Gospel",
+      shortLabel: "Ruinous Gospel",
+      dropdownLabel: "🗣 [ACTION] Ruinous Gospel • via Silvered Tongue",
+      sourceLabel: "Silvered Tongue",
+      summary:
+        'Success Roll (not Risky): on 7+, force 1 enemy within 1" to make 1 single Melee Attack against itself (no −DICE marker spend on enemy roll).',
+      targetKind: "enemy",
+      rangeInches: 1,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: false,
+      baseDiceMod: rc.diceMod,
+      modifierBadges: rc.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: adjacentEnemies,
+    });
+  }
+
+  // M8B.2: Court Envy `Pyrite Mirror Pavise` — `Mocking Reflection ACTION` (Court p. 31)
+  if (!opts?.skipMockingReflection && unitHasPyriteMirrorPavise(profile, catalog)) {
+    const used = isSpecialActionUsed("mocking_reflection");
+    const copyable = listMockingReflectionCopyableActions(state, ruleset, unitId);
+    const enemyTargetsMap = new Map<string, SpecialActionTargetCandidate>();
+    for (const item of copyable) {
+      if (enemyTargetsMap.has(item.sourceEnemyId)) continue;
+      const ep = findUnitProfileInState(state, item.sourceEnemyId);
+      const eu = state.units[item.sourceEnemyId];
+      if (!ep || !eu) continue;
+      enemyTargetsMap.set(item.sourceEnemyId, {
+        unitId: ep.id,
+        code: ep.code,
+        name: ep.name,
+        gapInches: measureUnitGap3D(profile, u, ep, eu),
+        isSelf: false,
+        isDown: eu.flags.includes("down"),
+        blood: eu.markers.blood ?? 0,
+        infection: eu.markers.infection ?? 0,
+        blessing: eu.markers.blessing ?? 0,
+        armourFlat: 0,
+      });
+    }
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Mocking Reflection ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (copyable.length === 0) {
+        enabled = false;
+        lockReason =
+          'No enemy within ≤1" has a copyable Warband Entry, Goetic Power, or Skill ACTION (Battlekit excluded).';
+      }
+    }
+    out.push({
+      actionId: "mocking_reflection",
+      dispatchKind: "unit_special_action",
+      name: "Mocking Reflection",
+      shortLabel: "Mocking Reflection",
+      dropdownLabel: "🪞 [ACTION] Mocking Reflection • via Pyrite Mirror Pavise",
+      sourceLabel: "Pyrite Mirror Pavise",
+      summary:
+        'Copy & immediately execute 1 Warband Entry, Goetic Power, or Skill ACTION (not Battlekit) from an enemy within 1".',
+      targetKind: "enemy",
+      rangeInches: 1,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: [`${copyable.length} Copyable Action(s)`],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: Array.from(enemyTargetsMap.values()),
+    });
+  }
+
+  // M8B.2: Heretic Priest / Heretic Captain `Puppet Master ACTION` (Heretic Legions p. 8; excluded on Avarice Priest)
+  if (unitHasPuppetMasterAction(profile, catalog)) {
+    const used = isSpecialActionUsed("puppet_master");
+    const visibleModels = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "any",
+      includeSelf: false,
+      maxRangeInches: 12.0,
+      requiresLoS: true,
+    }).filter((c) => !c.isDown);
+    const rc = computeCommonRollContext(0, ["Risky ACTION", '12" LoS • D6"'], true);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Puppet Master ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (visibleModels.length === 0) {
+        enabled = false;
+        lockReason = 'No visible standing model (friend or foe) within 12".';
+      }
+    }
+    out.push({
+      actionId: "puppet_master",
+      dispatchKind: "unit_special_action",
+      name: "Puppet Master",
+      shortLabel: "Puppet Master",
+      dropdownLabel: "🎭 [RISKY] Puppet Master • via Heretic Priest",
+      sourceLabel: "Puppet Master",
+      summary:
+        'Risky Roll: on 7+, force 1 visible standing model within 12" up to D6" in a straight line in any direction.',
+      targetKind: "any_other",
+      rangeInches: 12,
+      requiresLoS: true,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: rc.diceMod,
+      modifierBadges: rc.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: visibleModels,
+    });
+  }
+
+  // M8B.2: Trench Pilgrims `Martyrdom Device` — `Detonate ACTION` (Pilgrims p. 12 / PSA p. 34-35 / Companion)
+  if (
+    (unitHasMartyrdomDevice(profile, catalog) ||
+      unitHasMartyrdomCompanion(profile, catalog)) &&
+    !u.flags.includes("martyrdom_device_spent")
+  ) {
+    const used = isSpecialActionUsed("detonate");
+    const hasMinenhelm = unitHasMinenhelm(profile, catalog);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Martyrdom Device already detonated.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      }
+    }
+    out.push({
+      actionId: "detonate",
+      dispatchKind: "unit_special_action",
+      name: "Detonate",
+      shortLabel: hasMinenhelm ? "Detonate (Minenhelm)" : "Detonate",
+      dropdownLabel: hasMinenhelm
+        ? "💣 [ACTION] Detonate (Minenhelm) • via Martyrdom Device"
+        : "💣 [ACTION] Detonate • via Martyrdom Device",
+      sourceLabel: hasMinenhelm ? "Martyrdom Device + Minenhelm" : "Martyrdom Device",
+      summary: hasMinenhelm
+        ? 'Auto-hits all other visible models within 3" (SHRAPNEL, +2 InjD within 1"); bearer automatically taken OoA (Awaited exempt from Morale).'
+        : 'Auto-hits all other visible models within 3" (SHRAPNEL, +1 InjD within 1"); bearer suffers 4D6 summed Injury Roll.',
+      targetKind: "self",
+      rangeInches: 3,
+      requiresLoS: true,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: [
+        '3" LoS SHRAPNEL',
+        hasMinenhelm ? '+2 InjD ≤1" • Auto-OoA' : '+1 InjD ≤1" • 4D6 Self',
+      ],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: [
+        {
+          unitId: profile.id,
+          code: profile.code,
+          name: profile.name,
+          gapInches: 0,
+          isSelf: true,
+          isDown: u.flags.includes("down"),
+          blood: u.markers.blood ?? 0,
+          infection: u.markers.infection ?? 0,
+          blessing: u.markers.blessing ?? 0,
+          armourFlat: 0,
+        },
+      ],
+    });
+  }
+
+  // M8B.2: `Writ of Absolution` — `Words of Absolution ACTION` (Rulebook p. 75)
+  if (unitHasWritOfAbsolution(profile, catalog)) {
+    const used = isSpecialActionUsed("words_of_absolution");
+    const unitDeviceTargets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: true,
+      maxRangeInches: 8.0,
+      requiresLoS: false,
+    }).filter((c) => {
+      const tp = findUnitProfileInState(state, c.unitId);
+      const tu = state.units[c.unitId];
+      return Boolean(
+        tp &&
+          tu &&
+          (unitHasMartyrdomDevice(tp, catalog) ||
+            unitHasMartyrdomCompanion(tp, catalog)) &&
+          !tu.flags.includes("martyrdom_device_spent")
+      );
+    });
+    const markerTargets: SpecialActionTargetCandidate[] = [];
+    for (const m of state.scenarioMarkers) {
+      if (
+        m.controlledBy !== profile.side ||
+        !m.id.startsWith("martyrdom_marker_")
+      ) {
+        continue;
+      }
+      const dist2D = Math.hypot(m.x - u.x, m.y - u.y);
+      const gap = Math.max(0, roundCoord(Math.hypot(dist2D, m.z - u.z)));
+      if (gap <= 8.0 + 1e-4) {
+        markerTargets.push({
+          unitId: `marker:${m.id}`,
+          code: "💣MKR",
+          name: m.label,
+          gapInches: gap,
+          isSelf: false,
+          isDown: false,
+          blood: 0,
+          infection: 0,
+          blessing: 0,
+          armourFlat: 0,
+        });
+      }
+    }
+    const allTargets = [...unitDeviceTargets, ...markerTargets].sort(
+      (a, b) => a.gapInches - b.gapInches || a.code.localeCompare(b.code)
+    );
+    const rc = computeCommonRollContext(0, ["Success Roll", '8" Range'], true);
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Words of Absolution ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (allTargets.length === 0) {
+        enabled = false;
+        lockReason =
+          'No friendly unspent Martyrdom Device or fallen Martyrdom Device Marker within 8".';
+      }
+    }
+    out.push({
+      actionId: "words_of_absolution",
+      dispatchKind: "unit_special_action",
+      name: "Words of Absolution",
+      shortLabel: "Words of Absolution",
+      dropdownLabel: "📜 [ACTION] Words of Absolution • via Writ of Absolution",
+      sourceLabel: "Writ of Absolution",
+      summary:
+        'Success Roll (7+): immediately detonate 1 friendly unspent Martyrdom Device or fallen Martyrdom Device Marker within 8".',
+      targetKind: "friendly",
+      rangeInches: 8,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: false,
+      baseDiceMod: rc.diceMod,
+      modifierBadges: rc.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: allTargets,
+    });
+  }
+
+  // M8B.2: War Prophet / Lazarist Prophet `Loudspeakers ACTION` (Trench Pilgrims p. 8 / PSA p. 22)
+  if (unitHasLoudspeakersAction(profile, catalog)) {
+    const used = isSpecialActionUsed("loudspeakers");
+    const nearbyAllies = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "friendly",
+      includeSelf: true,
+      maxRangeInches: 8.0,
+      requiresLoS: false,
+    }).filter((c) => !c.isDown);
+    const rc = computeCommonRollContext(
+      2,
+      ["Loudspeakers +2D", "Risky ACTION", '8" Chorus'],
+      true
+    );
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Loudspeakers ACTION already taken this Activation.";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (nearbyAllies.length === 0) {
+        enabled = false;
+        lockReason = 'No standing friendly models within 8".';
+      }
+    }
+    out.push({
+      actionId: "loudspeakers",
+      dispatchKind: "unit_special_action",
+      name: "Loudspeakers",
+      shortLabel: "Loudspeakers",
+      dropdownLabel: "📢 [RISKY +2D] Loudspeakers • via War Prophet",
+      sourceLabel: "Loudspeakers",
+      summary:
+        'Risky Roll (+2D): on 7+, friendly standing models within 8" may each make a 3" forced move toward their nearest visible enemy (may enter ≤1" counting as charging).',
+      targetKind: "self",
+      rangeInches: 8,
+      requiresLoS: false,
+      requiresRoll: true,
+      isRisky: true,
+      baseDiceMod: rc.diceMod,
+      modifierBadges: rc.badges,
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: [
+        {
+          unitId: profile.id,
+          code: profile.code,
+          name: profile.name,
+          gapInches: 0,
+          isSelf: true,
+          isDown: u.flags.includes("down"),
+          blood: u.markers.blood ?? 0,
+          infection: u.markers.infection ?? 0,
+          blessing: u.markers.blessing ?? 0,
+          armourFlat: 0,
+        },
+      ],
+    });
+  }
+
+  // M8B.2 Global Activation Economy Gates for ★ Actions:
+  // 1. Compulsory Start-of-Activation Charge (`Target of Wrath` / `Wrathful`) locks out ★ Actions until Charge is declared.
+  // 2. `Wrathful Cherub Face` (`Cower Before The Lord`) forbids ALL Risky ★ Actions while ≤1" of the Shrine.
+  if (!override) {
+    const econ = act ? evaluateActivationEconomy(state, ruleset, unitId) : null;
+    const cherubNow = findOpposingWrathfulCherubFaceBearer(state, ruleset, unitId);
+    const hasCompulsoryCharge = Boolean(
+      econ && econ.compulsoryChargeTargetIds.length > 0 && econ.compulsoryChargeReason
+    );
+    for (const item of out) {
+      if (hasCompulsoryCharge && item.enabled) {
+        item.enabled = false;
+        item.lockReason = econ!.compulsoryChargeReason;
+      } else if (
+        cherubNow &&
+        item.enabled &&
+        item.requiresRoll &&
+        (item.isRisky || Boolean(econ?.isRollForcedRisky))
+      ) {
+        item.enabled = false;
+        item.lockReason = `Cower Before The Lord (≤1" [${cherubNow.code}] Wrathful Cherub Face): cannot take Risky ACTIONS while within 1".`;
+      }
+    }
+  }
+
   return out;
+}
+
+/* ============================================================================
+ * M8B.2: `Pyrite Mirror Pavise` (`Mocking Reflection ACTION`, Court p. 31)
+ * Lists all copyable Warband Entry, Goetic Power, and Skill `ACTION`s from
+ * enemies within 1.0", strictly EXCLUDING Battlekit-granted `ACTION`s.
+ * ========================================================================== */
+
+const MOCKING_REFLECTION_EXCLUDED_BATTLEKIT_ACTIONS = new Set<string>([
+  "treat",
+  "torture",
+  "break_vessel",
+  "detonate",
+  "words_of_absolution",
+  "mocking_reflection",
+  "ilm_al_mizan",
+  "othismos",
+  "purifying_rite",
+  "grind_to_dust",
+  "holy_diesel_boost",
+  "blood_frenzy",
+  "scenario_take_sample",
+  "scenario_trade_samples",
+  "scenario_steal_samples",
+  "scenario_secure_samples",
+  "scenario_claim_reliquary",
+]);
+
+export interface MockingReflectionCopyableAction {
+  copyKey: string;
+  kind: "special_action" | "goetic_spell";
+  actionId: string;
+  label: string;
+  sourceEnemyId: string;
+  sourceEnemyCode: string;
+  sinCost?: number;
+}
+
+export function listMockingReflectionCopyableActions(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  actorId: string
+): MockingReflectionCopyableAction[] {
+  const actor = findUnitProfileInState(state, actorId);
+  const actorU = state.units[actorId];
+  if (!actor || !actorU || isUnitNonBlocking(actorU, ruleset.statusFlags)) {
+    return [];
+  }
+  const oppSide = actor.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+  const results: MockingReflectionCopyableAction[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const gap = measureUnitGap3D(actor, actorU, enemy, eu);
+    if (gap > meleeRange + 1e-4) continue;
+
+    // 1. Entry & Skill Special ACTIONs (explicitly excluding Battlekit ACTIONs!)
+    const enemySpecials = extractUnitSpecialActions(state, ruleset, enemy.id, {
+      skipMockingReflection: true,
+    });
+    for (const sp of enemySpecials) {
+      if (MOCKING_REFLECTION_EXCLUDED_BATTLEKIT_ACTIONS.has(sp.actionId)) {
+        continue;
+      }
+      const key = `special:${sp.actionId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      results.push({
+        copyKey: key,
+        kind: "special_action",
+        actionId: sp.actionId,
+        label: `${sp.name} (from [${enemy.code}])`,
+        sourceEnemyId: enemy.id,
+        sourceEnemyCode: enemy.code,
+      });
+    }
+
+    // 2. Enemy Goetic Powers (`Cast Spell ACTION` spells)
+    const enemySpells = listUnitKnownSpells(enemy, ruleset.catalog);
+    for (const spell of enemySpells) {
+      const key = `spell:${spell.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      results.push({
+        copyKey: key,
+        kind: "goetic_spell",
+        actionId: spell.id,
+        label: `${spell.name} [Goetic, ${spell.costHint} Sin] (from [${enemy.code}])`,
+        sourceEnemyId: enemy.id,
+        sourceEnemyCode: enemy.code,
+        sinCost: spell.costHint,
+      });
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -2515,6 +3379,7 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "hide" &&
     option.actionId !== "fade" &&
     option.actionId !== "price_of_greed" &&
+    option.actionId !== "puppet_master" &&
     option.actionId !== "blood_frenzy" &&
     option.actionId !== "laying_on_of_hands" &&
     option.actionId !== "gift_of_the_sacrament" &&
@@ -2523,8 +3388,15 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "purifying_rite" &&
     option.actionId !== "grind_to_dust" &&
     option.actionId !== "holy_diesel_boost" &&
+    option.actionId !== "detonate" &&
+    option.actionId !== "words_of_absolution" &&
+    option.actionId !== "loudspeakers" &&
     option.actionId !== "divine_judgement" &&
     option.actionId !== "ammunition_sacrament" &&
+    option.actionId !== "voice_of_god" &&
+    option.actionId !== "command_bereaved" &&
+    option.actionId !== "ruinous_gospel" &&
+    option.actionId !== "mocking_reflection" &&
     option.actionId !== "ilm_al_mizan" &&
     option.actionId !== "school_of_medicine" &&
     option.actionId !== "scenario_take_sample" &&
@@ -2535,7 +3407,8 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "torture" &&
     option.actionId !== "trample" &&
     option.actionId !== "break_vessel" &&
-    option.actionId !== "othismos"
+    option.actionId !== "othismos" &&
+    option.actionId !== "infanticide"
   ) {
     const bonus = evaluateNewAntiochSpecialActionRollBonus({
       state,

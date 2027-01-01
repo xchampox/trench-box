@@ -689,15 +689,21 @@ describe("Milestone 5H — Heretic Legions, Trench Ghosts, Knights of Avarice, N
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} must be in CAMPAIGN_BOOKKEEPING_ONLY_IDS`);
     }
 
-    // eq_unholytrinket promoted to FULLY_SCRIPTED_IN_MATCH_IDS in M8B.1
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_unholytrinket"), true);
+    // eq_unholytrinket promoted in M8B.1; Puppet Master, Tartarus Claws, Tarnished Armour promoted in M8B.2
+    for (const promoted of [
+      "eq_unholytrinket",
+      "ab_puppetmasteraction",
+      "ab_puppetmaster",
+      "eq_tartarusclaws",
+      "eq_tarnishedarmour",
+    ]) {
+      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(promoted), true, `${promoted} promoted by M8B.2`);
+    }
     const mustStayUnscripted = [
-      "ab_puppetmasteraction", "ab_puppetmaster",
       "eq_infernalbomb", "eq_gasbombs",
       "ab_infernalmine", "up_infernalmine",
-      "eq_tormentorchain", "eq_tartarusclaws",
+      "eq_tormentorchain",
       "eq_sarcophagusmine", "eq_goldencalfaltar",
-      "eq_tarnishedarmour",
     ];
     for (const id of mustStayUnscripted) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), false, `${id} must NOT be in FULLY_SCRIPTED_IN_MATCH_IDS`);

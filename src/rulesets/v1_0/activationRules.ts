@@ -44,7 +44,6 @@ import type {
 } from "../../engine/types";
 import {
   resolveCatalogModel,
-  resolveCatalogUpgrade,
   resolveEquipmentDetails,
   v1_0Ruleset,
 } from "./index";
@@ -85,7 +84,7 @@ import {
   unitHasPrideful,
   unitHasProudDefiance,
   unitHasShroudOfBalakPassive,
-  warbandHasVetitiVoluptas,
+  unitHasWrathful,
   type CourtEndTickGroup,
 } from "./factions/courtPassives";
 import {
@@ -135,6 +134,7 @@ import {
   unitHasAbyssalArmour,
   unitHasHereticLevitate,
   unitHasSlowAndCreeping,
+  unitHasTarnishedArmour,
   unitIsTrenchGhostsNonMercenary,
 } from "./factions/hereticLegionPassives";
 import {
@@ -146,18 +146,53 @@ import {
   unitHasGrandAnchorite,
   unitHasMementoMori,
   unitHasSacredCodeNoRetreat,
+  unitHasWhipOfGod,
 } from "./factions/trenchPilgrimsPassives";
 import {
   canElitistUnitIgnoreEngagement,
   findOpposingBarbedEmbraceWarlock,
-  isGoeticWarlockInHereticWarband,
-  isHereticWretchedDonor,
   isVengefulScriptureWeapon,
   isWitchburnerDashBlocked,
   unitHasDignifiedConduct,
   unitHasGoeticMagick,
   unitIsUnarmedAmmoMonk,
 } from "./factions/mercenariesPassives";
+import {
+  canCastDistinctSpell,
+  getEligibleSinBatteries,
+  getEligibleSinDonors,
+  listUnitKnownSpells,
+  NON_CAST_SPELL_ACTION_IDS,
+  planFrontlineFirstSinDeductions,
+  resolveCanonicalSpellId,
+  spellUsesCastSpellAction,
+  unitHasAnyGoeticPower,
+  unitKnowsSpell,
+  validateSinDeductions,
+  type SinBatteryCandidate,
+  type SinDeductionEntry,
+  type SinDonorCandidate,
+  type UnitKnownSpellSummary,
+} from "./goeticRules";
+import { isUnitEquipmentDisabled } from "./loadoutRules";
+
+export {
+  canCastDistinctSpell,
+  getEligibleSinBatteries,
+  getEligibleSinDonors,
+  listUnitKnownSpells,
+  NON_CAST_SPELL_ACTION_IDS,
+  planFrontlineFirstSinDeductions,
+  resolveCanonicalSpellId,
+  spellUsesCastSpellAction,
+  unitHasAnyGoeticPower,
+  unitKnowsSpell,
+  validateSinDeductions,
+  type SinBatteryCandidate,
+  type SinDeductionEntry,
+  type SinDonorCandidate,
+  type UnitKnownSpellSummary,
+};
 
 /* ============================================================================
  * Token / Loadout / Faction Normalization Helpers
@@ -410,6 +445,7 @@ export function unitHasUnholyTrinket(
   catalog?: RulesetCatalog
 ): boolean {
   if (!uState || uState.flags.includes("unholy_trinket_spent")) return false;
+  if (isUnitEquipmentDisabled(uState, "eq_unholytrinket", catalog)) return false;
   const t = collectUnitTraitTokens(profile, catalog);
   return hasAnyIdOrName(t, ["eq_unholytrinket"], ["unholy trinket"]);
 }
@@ -420,6 +456,7 @@ export function unitHasChthonicVessel(
   catalog?: RulesetCatalog
 ): boolean {
   if (!uState || uState.flags.includes("chthonic_vessel_spent")) return false;
+  if (isUnitEquipmentDisabled(uState, "eq_chthonicvessel", catalog)) return false;
   const t = collectUnitTraitTokens(profile, catalog);
   return hasAnyIdOrName(t, ["eq_chthonicvessel"], ["chthonic vessel"]);
 }
@@ -727,101 +764,7 @@ export function unitIsPraetorOrSorcerer(
  * friendly models with Goetic Powers while keeping 0-Goetic DEMONIC units such as
  * Yoke Fiends, Pit Locusts, and Desecrated Saints eligible as Sin batteries).
  */
-export function unitHasAnyGoeticPower(
-  profile: UnitProfile,
-  catalog?: RulesetCatalog
-): boolean {
-  if (profile.modelId && catalog) {
-    const catModel = resolveCatalogModel(catalog, profile.modelId);
-    if ((catModel?.innatePowers?.length ?? 0) > 0) {
-      return true;
-    }
-  }
-
-  const isGoeticToken = (id?: string, name?: string): boolean => {
-    const cleanId = id ? normalizeId(id) : "";
-    if (
-      cleanId.startsWith("ab_demonicaura") ||
-      cleanId === "ab_auraofsin" ||
-      cleanId === "ab_totemic"
-    ) {
-      return false;
-    }
-    if (
-      cleanId.startsWith("up_goetic_") ||
-      cleanId.startsWith("go_") ||
-      cleanId === "up_bloodmagic" ||
-      cleanId === "ab_bloodmagic" ||
-      cleanId === "ab_burninginferno" ||
-      cleanId === "up_lefthandpath" ||
-      cleanId === "ab_lefthandpath" ||
-      cleanId === "up_oraclebeastcloak" ||
-      cleanId === "ab_oraclebeastcloak" ||
-      cleanId === "up_shadowwalker" ||
-      cleanId === "ab_shadowwalker" ||
-      cleanId === "up_entropysarrow" ||
-      cleanId === "up_goeticportal" ||
-      cleanId === "ab_goeticportal" ||
-      cleanId === "ab_goeticgaze" ||
-      cleanId === "ab_reaperofsouls" ||
-      cleanId === "ab_goeticmagick"
-    ) {
-      return true;
-    }
-    if (cleanId && catalog) {
-      const catEntry =
-        catalog.upgrades[cleanId] ?? catalog.abilities[cleanId];
-      if (catEntry) {
-        if (
-          catEntry.powerKind === "spell" ||
-          (cleanId.startsWith("up_") && catEntry.powerKind === "ability")
-        ) {
-          return true;
-        }
-        if (
-          /goetic\s*\(|cast\s+spell\s+action|goetic\s+(?:spell|power)/i.test(
-            catEntry.rulesText ?? ""
-          )
-        ) {
-          return true;
-        }
-      }
-    }
-    if (name) {
-      const normName = normalizeToken(name);
-      if (
-        /\bgoetic\b/.test(normName) ||
-        normName === "burning inferno" ||
-        normName === "blood magic" ||
-        normName === "left hand path" ||
-        normName === "oracle beast cloak" ||
-        normName === "shadow walker" ||
-        normName === "entropys arrow" ||
-        normName === "light of samael" ||
-        normName === "proud defiance" ||
-        normName === "too proud to fall"
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  const t = collectUnitTraitTokens(profile, catalog);
-  for (const id of t.ids) {
-    if (isGoeticToken(id)) return true;
-  }
-  for (const up of profile.loadout?.upgrades ?? []) {
-    if (isGoeticToken(up.id, up.name)) return true;
-  }
-  for (const ab of profile.loadout?.abilities ?? []) {
-    if (isGoeticToken(ab.id, ab.name)) return true;
-  }
-  for (const abName of profile.abilities ?? []) {
-    if (isGoeticToken(abName, abName)) return true;
-  }
-  return false;
-}
+// `unitHasAnyGoeticPower` is now provided by `./goeticRules` and re-exported above.
 
 export function unitIsDemonic(
   profile: UnitProfile,
@@ -1636,216 +1579,8 @@ export function evaluatePilgrimZealousDashPreview(
   };
 }
 
-export interface SinBatteryCandidate {
-  unitId: string;
-  code: string;
-  name: string;
-  sinCount: number;
-  isSelf: boolean;
-  /** Marker pool paid by this donor (`"sin"` for Court; `"blood"` for Heretic Goetic Warlock). */
-  markerId?: "sin" | "blood";
-}
-
-export interface SinDonorCandidate extends SinBatteryCandidate {
-  nearestEnemyDist: number;
-  hasGoeticPowers: boolean;
-}
-
-export interface SinDeductionEntry {
-  unitId: string;
-  amount: number;
-  markerId?: "sin" | "blood";
-}
-
-export function getEligibleSinBatteries(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  side: Side,
-  casterId?: string
-): SinBatteryCandidate[] {
-  const casterProfile = casterId
-    ? state.rosters.south.profiles.find((p) => p.id === casterId) ??
-      state.rosters.north.profiles.find((p) => p.id === casterId)
-    : undefined;
-  const casterFid = casterProfile
-    ? resolveUnitEffectiveFactionId(state, ruleset.catalog, casterProfile)
-    : null;
-
-  // Goetic Warlock `Goetic Magick` in HERETIC warbands (Mercenaries p. 13):
-  // Pays Goetic Spell costs using BLOOD MARKERS on enemy models or friendly Wretched models.
-  if (
-    casterProfile &&
-    isGoeticWarlockInHereticWarband(state, ruleset.catalog, casterProfile)
-  ) {
-    const oppSide: Side = side === "south" ? "north" : "south";
-    const hereticOut: SinBatteryCandidate[] = [];
-    for (const ep of state.rosters[oppSide].profiles) {
-      const eu = state.units[ep.id];
-      if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
-      const blood = eu.markers.blood ?? 0;
-      if (blood <= 0) continue;
-      hereticOut.push({
-        unitId: ep.id,
-        code: ep.code,
-        name: ep.name,
-        sinCount: blood,
-        isSelf: false,
-        markerId: "blood",
-      });
-    }
-    for (const fp of state.rosters[side].profiles) {
-      const fu = state.units[fp.id];
-      if (!fu || isUnitNonBlocking(fu, ruleset.statusFlags)) continue;
-      if (!isHereticWretchedDonor(ruleset.catalog, fp)) continue;
-      const blood = fu.markers.blood ?? 0;
-      if (blood <= 0) continue;
-      hereticOut.push({
-        unitId: fp.id,
-        code: fp.code,
-        name: fp.name,
-        sinCount: blood,
-        isSelf: false,
-        markerId: "blood",
-      });
-    }
-    return hereticOut.sort(
-      (a, b) => b.sinCount - a.sinCount || a.unitId.localeCompare(b.unitId)
-    );
-  }
-  const deadlySin = casterFid
-    ? detectFactionDeadlySin(casterFid)
-    : detectSideDeadlySin(state, ruleset, side);
-  const isLust =
-    deadlySin === "lust" ||
-    warbandHasVetitiVoluptas(state, ruleset.catalog, side, casterProfile);
-  const isPride = deadlySin === "pride";
-  const out: SinBatteryCandidate[] = [];
-
-  for (const p of state.rosters[side].profiles) {
-    const u = state.units[p.id];
-    if (!u || isUnitNonBlocking(u, ruleset.statusFlags)) continue;
-    const sinCount = u.markers.sin ?? 0;
-    if (sinCount <= 0) continue;
-
-    // High Cathedra of Pride (`Non Pavebo`): when casting a spell, cannot spend Sin Markers
-    // from OTHER friendly models that have any Goetic Powers (own Sin + 0-Goetic DEMONIC models remain valid).
-    if (
-      isPride &&
-      casterId &&
-      p.id !== casterId &&
-      unitHasAnyGoeticPower(p, ruleset.catalog)
-    ) {
-      continue;
-    }
-
-    const eligible =
-      p.id === casterId || isLust || unitIsDemonic(p, ruleset.catalog);
-    if (eligible) {
-      out.push({
-        unitId: p.id,
-        code: p.code,
-        name: p.name,
-        sinCount,
-        isSelf: p.id === casterId,
-      });
-    }
-  }
-
-  return out.sort(
-    (a, b) => Number(b.isSelf) - Number(a.isSelf) || b.sinCount - a.sinCount
-  );
-}
-
-/**
- * Centralized v1.1 Court Sin donor resolver (Court Compendium p. 6 & p. 17):
- * - Any live deployed friendly `DEMONIC` model with `sin > 0` anywhere on the battlefield (no LoS required)
- * - Enforces High Cathedra of Pride's `Non Pavebo` restriction (caster cannot spend Sin from OTHER
- *   friendly models with Goetic Powers, while keeping own Sin + non-Goetic `DEMONIC` units eligible)
- * - Supports Lust's `Vetiti Voluptas` (non-`DEMONIC` friendly Sin) when the warband/caster is Lust
- * - Ordered **frontline-first** (closest to nearest live enemy first, preventing opponent Perversion stripping)
- */
-export function getEligibleSinDonors(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  side: Side,
-  casterId?: string
-): SinDonorCandidate[] {
-  const base = getEligibleSinBatteries(state, ruleset, side, casterId);
-  const oppSide: Side = side === "south" ? "north" : "south";
-  const liveEnemies: { x: number; y: number; z: number }[] = [];
-  for (const ep of state.rosters[oppSide].profiles) {
-    const eu = state.units[ep.id];
-    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
-    liveEnemies.push({ x: eu.x, y: eu.y, z: eu.z });
-  }
-
-  const out: SinDonorCandidate[] = base.map((b) => {
-    const u = state.units[b.unitId];
-    const p = state.rosters[side].profiles.find((pr) => pr.id === b.unitId);
-    let bestDist = 999;
-    if (u && liveEnemies.length > 0) {
-      for (const e of liveEnemies) {
-        const d = Math.hypot(u.x - e.x, u.y - e.y, u.z - e.z);
-        if (d < bestDist) bestDist = d;
-      }
-    }
-    return {
-      ...b,
-      nearestEnemyDist: roundCoord(bestDist),
-      hasGoeticPowers: p ? unitHasAnyGoeticPower(p, ruleset.catalog) : false,
-    };
-  });
-
-  return out.sort(
-    (a, b) =>
-      a.nearestEnemyDist - b.nearestEnemyDist ||
-      b.sinCount - a.sinCount ||
-      Number(b.isSelf) - Number(a.isSelf) ||
-      a.unitId.localeCompare(b.unitId)
-  );
-}
-
-/**
- * Smart frontline-first Sin deduction planner shared by Human UI (Spell / Combat / Reaction chips),
- * rules execution, and Tactical AI.
- */
-export function planFrontlineFirstSinDeductions(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  side: Side,
-  casterId: string,
-  sinNeeded: number
-): {
-  totalAvailable: number;
-  canAfford: boolean;
-  donors: SinDonorCandidate[];
-  deductions: SinDeductionEntry[];
-} {
-  const donors = getEligibleSinDonors(state, ruleset, side, casterId);
-  const totalAvailable = donors.reduce((acc, d) => acc + d.sinCount, 0);
-  const needed = Math.max(0, Math.round(sinNeeded));
-  if (needed <= 0) {
-    return { totalAvailable, canAfford: true, donors, deductions: [] };
-  }
-  if (totalAvailable < needed) {
-    return { totalAvailable, canAfford: false, donors, deductions: [] };
-  }
-  let rem = needed;
-  const deductions: SinDeductionEntry[] = [];
-  for (const d of donors) {
-    if (rem <= 0) break;
-    const take = Math.min(rem, d.sinCount);
-    if (take > 0) {
-      deductions.push({
-        unitId: d.unitId,
-        amount: take,
-        ...(d.markerId ? { markerId: d.markerId } : {}),
-      });
-      rem -= take;
-    }
-  }
-  return { totalAvailable, canAfford: rem === 0, donors, deductions };
-}
+// `SinBatteryCandidate`, `SinDonorCandidate`, `SinDeductionEntry`, `getEligibleSinBatteries`,
+// `getEligibleSinDonors`, and `planFrontlineFirstSinDeductions` live in `./goeticRules`.
 
 /**
  * Reconciles a `unitId -> spend` Sin allocation map against live eligible donors and a target spell cost,
@@ -1968,70 +1703,14 @@ export function sinAllocationMapToDeductions(
       out.push({
         unitId: d.unitId,
         amount: amt,
-        ...(d.markerId ? { markerId: d.markerId } : {}),
+        ...(d.markerId === "blood" ? { markerId: "blood" as const } : {}),
       });
     }
   }
   return out;
 }
 
-export function validateSinDeductions(
-  state: MatchState,
-  ruleset: RulesetConstants,
-  side: Side,
-  casterId: string,
-  requiredCost: number,
-  deductions: readonly SinDeductionEntry[]
-): { ok: boolean; reason?: string; deductions: SinDeductionEntry[] } {
-  const needed = Math.max(0, Math.round(requiredCost));
-  if (needed <= 0) return { ok: true, deductions: [] };
-
-  const donors = getEligibleSinDonors(state, ruleset, side, casterId);
-  const byId = new Map(donors.map((d) => [d.unitId, d]));
-  const totalsByUnit = new Map<string, number>();
-
-  for (const entry of deductions) {
-    const amt = Math.round(entry.amount);
-    if (amt <= 0) continue;
-    const donor = byId.get(entry.unitId);
-    if (!donor) {
-      return {
-        ok: false,
-        reason: `Unit "${entry.unitId}" is not an eligible Sin donor for this caster (check DEMONIC / Pride Non Pavebo restriction).`,
-        deductions: [],
-      };
-    }
-    const nextAmt = (totalsByUnit.get(entry.unitId) ?? 0) + amt;
-    if (nextAmt > donor.sinCount) {
-      return {
-        ok: false,
-        reason: `[${donor.code}] only has ${donor.sinCount} Sin (requested ${nextAmt}).`,
-        deductions: [],
-      };
-    }
-    totalsByUnit.set(entry.unitId, nextAmt);
-  }
-
-  let total = 0;
-  const clean: SinDeductionEntry[] = [];
-  for (const [unitId, amount] of totalsByUnit.entries()) {
-    total += amount;
-    const donor = byId.get(unitId);
-    clean.push({
-      unitId,
-      amount,
-      ...(donor?.markerId ? { markerId: donor.markerId } : {}),
-    });
-  }
-  if (total < needed) {
-    return {
-      ok: false,
-      reason: `Selected Sin donors provide ${total} Sin, but ${needed} Sin is required.`,
-      deductions: [],
-    };
-  }
-  return { ok: true, deductions: clean };
-}
+// `validateSinDeductions` lives in `./goeticRules` and is re-exported above.
 
 /* ============================================================================
  * Charge Bonus, Movement Allowance & Stand-Up Halving Math
@@ -4714,6 +4393,7 @@ export function evaluateStartOfActivationHooks(
   }
 
   // 5c. Goetic Warlock `Barbed Embrace` (Mercenaries p. 13): activating within 1" of enemy Goetic Warlock places +1 BLOOD MARKER
+  //     (when Warlock is in Base Court with `Mortal Suffering` and < 6 Sin, converts to +1 SIN MARKER on the Warlock).
   const barbedWarlock = findOpposingBarbedEmbraceWarlock(
     state,
     ruleset,
@@ -4721,14 +4401,40 @@ export function evaluateStartOfActivationHooks(
     u
   );
   if (barbedWarlock) {
-    hooks.push({
-      key: "barbed_embrace_tick",
-      kind: "apply_marker",
-      label: `+1 Blood (Barbed Embrace · ≤1" [${barbedWarlock.code}])`,
-      detail: `Activated within 1" of enemy Goetic Warlock [${barbedWarlock.code}]: +1 BLOOD MARKER.`,
-      markerDelta: { unitId, markerId: "blood", delta: 1 },
-      applied: appliedSet.has("barbed_embrace_tick") || alreadyStartedThisTurn,
-    });
+    const oppSide: Side = profile.side === "south" ? "north" : "south";
+    const warlockProf = state.rosters[oppSide].profiles.find(
+      (p) => p.id === barbedWarlock.unitId
+    );
+    const warlockU = state.units[barbedWarlock.unitId];
+    const warlockFid = warlockProf
+      ? resolveUnitEffectiveFactionId(state, ruleset.catalog, warlockProf)
+      : null;
+    const maxSin = ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
+    const usesCourtMortalSuffering = Boolean(
+      warlockProf &&
+        warlockU &&
+        warlockFid === "fc_courtofthesevenheadedserpent" &&
+        (warlockU.markers.sin ?? 0) < maxSin
+    );
+    if (usesCourtMortalSuffering) {
+      hooks.push({
+        key: "barbed_embrace_tick",
+        kind: "apply_marker",
+        label: `+1 Sin (Barbed Embrace · Mortal Suffering → [${barbedWarlock.code}])`,
+        detail: `Activated within 1" of Court Goetic Warlock [${barbedWarlock.code}]: Mortal Suffering converts +1 Blood into +1 SIN MARKER on [${barbedWarlock.code}].`,
+        markerDelta: { unitId: barbedWarlock.unitId, markerId: "sin", delta: 1 },
+        applied: appliedSet.has("barbed_embrace_tick") || alreadyStartedThisTurn,
+      });
+    } else {
+      hooks.push({
+        key: "barbed_embrace_tick",
+        kind: "apply_marker",
+        label: `+1 Blood (Barbed Embrace · ≤1" [${barbedWarlock.code}])`,
+        detail: `Activated within 1" of enemy Goetic Warlock [${barbedWarlock.code}]: +1 BLOOD MARKER.`,
+        markerDelta: { unitId, markerId: "blood", delta: 1 },
+        applied: appliedSet.has("barbed_embrace_tick") || alreadyStartedThisTurn,
+      });
+    }
   }
 
   // 6. REGENERATE N -> -N Blood (plus Jawed Bascinet REGENERATE 3 <=1" & Blessed Stigmata +1 Blessing if applicable)
@@ -4839,16 +4545,6 @@ export interface UnitRangedWeaponOption {
   lockReason: string | null;
 }
 
-export interface UnitKnownSpellSummary {
-  id: string;
-  name: string;
-  costHint: number;
-  maxCostHint?: number;
-  costStep?: number;
-  usageHint?: string;
-  usesCastSpellAction: boolean;
-}
-
 export interface UnitSpellOption extends UnitKnownSpellSummary {
   castsThisActivation: number;
   maxCastsPerActivation: number;
@@ -4883,6 +4579,15 @@ export interface EvaluatedActivationEconomy {
   riskyReason: string | null;
   cherubMustRetreatPending: boolean;
   cherubMustRetreatReason: string | null;
+  compulsoryChargeTargetIds: string[];
+  compulsoryChargeReason: string | null;
+  callOfTheFleshPending?: {
+    casterId: string;
+    casterCode: string;
+    requiredAction: "move" | "charge" | "retreat";
+    reason: string;
+  } | null;
+  hasFriendlyWhipOfGodTarget: boolean;
   moveStatus: ActionButtonStatus;
   chargeStatus: ActionButtonStatus;
   retreatStatus: ActionButtonStatus;
@@ -4941,423 +4646,8 @@ export function extractUnitRangedWeapons(
   return out;
 }
 
-const INNATE_MODEL_SPELL_IDS: Readonly<Record<string, readonly string[]>> = {
-  md_sorcerer: ["up_goetic_burninginferno"],
-  md_hellknight: ["up_bloodmagic"],
-  md_hunterofthelefthandpath: [
-    "up_lefthandpath",
-    "up_oraclebeastcloak",
-    "up_shadowwalker",
-  ],
-  md_goeticwarlock: ["up_necroticgaze", "up_goeticportal"],
-};
-
-const CANONICAL_SPELL_ID_ALIASES: Readonly<Record<string, string>> = {
-  up_burninginferno: "up_goetic_burninginferno",
-  ab_burninginferno: "up_goetic_burninginferno",
-  up_goetic_burninginferno: "up_goetic_burninginferno",
-  up_blackheart: "up_goetic_greed_blackheart",
-  ab_blackheart: "up_goetic_greed_blackheart",
-  up_goetic_blackheart: "up_goetic_greed_blackheart",
-  up_goetic_greed_blackheart: "up_goetic_greed_blackheart",
-  up_bloodmagic: "up_bloodmagic",
-  ab_bloodmagic: "up_bloodmagic",
-  up_goetic_bloodmagic: "up_bloodmagic",
-  up_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
-  ab_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
-  up_goetic_blessingoftheserpentmoon: "up_blessingoftheserpentmoon",
-  up_rainingblood: "up_rainingblood",
-  ab_rainingblood: "up_rainingblood",
-  up_goetic_rainingblood: "up_rainingblood",
-  up_slavemaster: "up_slavemaster",
-  ab_slavemaster: "up_slavemaster",
-  up_goetic_slavemaster: "up_slavemaster",
-  up_charmofacedia: "up_goetic_sloth_charmofacedia",
-  ab_charmofacedia: "up_goetic_sloth_charmofacedia",
-  up_goetic_charmofacedia: "up_goetic_sloth_charmofacedia",
-  up_goetic_sloth_charmofacedia: "up_goetic_sloth_charmofacedia",
-  up_dispassionategaze: "up_dispassionategaze",
-  ab_dispassionategaze: "up_dispassionategaze",
-  up_goetic_dispassionategaze: "up_dispassionategaze",
-  up_goetic_sloth_dispassionategaze: "up_dispassionategaze",
-  up_entropysarrow: "up_entropysarrow",
-  entropys_arrow: "up_entropysarrow",
-  ab_entropysarrow: "up_entropysarrow",
-  up_goetic_entropysarrow: "up_entropysarrow",
-  up_goetic_sloth_entropysarrow: "up_entropysarrow",
-  up_lightofsamael: "up_goetic_pride_lightofsamael",
-  ab_lightofsamael: "up_goetic_pride_lightofsamael",
-  up_goetic_lightofsamael: "up_goetic_pride_lightofsamael",
-  up_goetic_pride_lightofsamael: "up_goetic_pride_lightofsamael",
-  up_tooproudtofall: "up_goetic_pride_tooproudtofall",
-  ab_tooproudtofall: "up_goetic_pride_tooproudtofall",
-  up_goetic_tooproudtofall: "up_goetic_pride_tooproudtofall",
-  up_goetic_pride_tooproudtofall: "up_goetic_pride_tooproudtofall",
-  up_lefthandpath: "up_lefthandpath",
-  ab_lefthandpath: "up_lefthandpath",
-  up_goetic_lefthandpath: "up_lefthandpath",
-  up_oraclebeastcloak: "up_oraclebeastcloak",
-  ab_oraclebeastcloak: "up_oraclebeastcloak",
-  up_goetic_oraclebeastcloak: "up_oraclebeastcloak",
-  up_shadowwalker: "up_shadowwalker",
-  ab_shadowwalker: "up_shadowwalker",
-  up_goetic_shadowwalker: "up_shadowwalker",
-  up_necroticgaze: "up_necroticgaze",
-  ab_necroticgaze: "up_necroticgaze",
-  up_goeticportal: "up_goeticportal",
-  ab_goeticportal: "up_goeticportal",
-  up_calloftheflesh: "up_calloftheflesh",
-  up_goetic_calloftheflesh: "up_calloftheflesh",
-  up_goetic_lust_calloftheflesh: "up_calloftheflesh",
-  up_exquisitepain: "up_exquisitepain",
-  up_goetic_exquisitepain: "up_exquisitepain",
-  up_goetic_lust_exquisitepain: "up_exquisitepain",
-  up_covetedposition: "up_covetedposition",
-  up_goetic_covetedposition: "up_covetedposition",
-  up_goetic_envy_covetedposition: "up_covetedposition",
-  up_whatisyoursismine: "up_whatisyoursismine",
-  up_goetic_whatisyoursismine: "up_whatisyoursismine",
-  up_goetic_envy_whatisyoursismine: "up_whatisyoursismine",
-  up_undocreation: "up_undocreation",
-  up_goetic_undocreation: "up_undocreation",
-  up_goetic_envy_undocreation: "up_undocreation",
-  up_greedyhearts: "up_greedyhearts",
-  up_goetic_greedyhearts: "up_greedyhearts",
-  up_goetic_greed_greedyhearts: "up_greedyhearts",
-  up_foolsreward: "up_foolsreward",
-  up_goetic_foolsreward: "up_foolsreward",
-  up_goetic_greed_foolsreward: "up_foolsreward",
-  up_uncaringgluttony: "up_uncaringgluttony",
-  up_goetic_uncaringgluttony: "up_uncaringgluttony",
-  up_goetic_gluttony_uncaringgluttony: "up_uncaringgluttony",
-};
-
-const CANONICAL_SPELL_NAME_ALIASES: Readonly<Record<string, string>> = {
-  "burning inferno": "up_goetic_burninginferno",
-  "black heart": "up_goetic_greed_blackheart",
-  "blood magic": "up_bloodmagic",
-  "blessing of the serpent moon": "up_blessingoftheserpentmoon",
-  "raining blood": "up_rainingblood",
-  slavemaster: "up_slavemaster",
-  "charm of acedia": "up_goetic_sloth_charmofacedia",
-  "dispassionate gaze": "up_dispassionategaze",
-  "entropy s arrow": "up_entropysarrow",
-  "entropys arrow": "up_entropysarrow",
-  "light of samael": "up_goetic_pride_lightofsamael",
-  "too proud to fall": "up_goetic_pride_tooproudtofall",
-  "left hand path": "up_lefthandpath",
-  "oracle beast cloak": "up_oraclebeastcloak",
-  "shadow walker": "up_shadowwalker",
-  "necrotic gaze": "up_necroticgaze",
-  "goetic portal": "up_goeticportal",
-  "call of the flesh": "up_calloftheflesh",
-  "exquisite pain": "up_exquisitepain",
-  "coveted position": "up_covetedposition",
-  "what is yours is mine": "up_whatisyoursismine",
-  "undo creation": "up_undocreation",
-  "greedy hearts": "up_greedyhearts",
-  "fool s reward": "up_foolsreward",
-  "fools reward": "up_foolsreward",
-  "uncaring gluttony": "up_uncaringgluttony",
-};
-
-/**
- * Goetic spells that are reactive, roll modifiers, or movement interrupts rather than
- * taking a `Cast Spell ACTION` — `Shroud of Balak` (Court p. 42) NEVER grants double-cast
- * `[0/2]` onto these spells, and casting them does not consume a `Cast Spell ACTION` slot.
- */
-export const NON_CAST_SPELL_ACTION_IDS: ReadonlySet<string> = new Set([
-  "up_blessingoftheserpentmoon",
-  "up_bloodmagic",
-  "up_goetic_greed_blackheart",
-  "up_goetic_pride_tooproudtofall",
-  "up_lefthandpath",
-  "up_oraclebeastcloak",
-  "up_shadowwalker",
-]);
-
-/**
- * Resolves any legacy/TC/shorthand spell ID or normalized spell name to its canonical
- * catalog spell ID (e.g. `up_goetic_sloth_entropysarrow` -> `up_entropysarrow`,
- * `up_blackheart` -> `up_goetic_greed_blackheart`). Returns `null` for passive Goetic
- * Abilities (`powerKind === "ability"`) or non-spell entries.
- */
-export function resolveCanonicalSpellId(
-  rawIdOrName: string | null | undefined,
-  catalog?: RulesetCatalog
-): string | null {
-  if (!rawIdOrName) return null;
-  const trimmed = rawIdOrName.trim();
-  if (!trimmed) return null;
-  const low = normalizeId(trimmed);
-
-  const directAlias = CANONICAL_SPELL_ID_ALIASES[low];
-  if (directAlias) {
-    return directAlias;
-  }
-
-  const normName = normalizeToken(trimmed);
-  const nameAlias = CANONICAL_SPELL_NAME_ALIASES[normName];
-  if (nameAlias) {
-    return nameAlias;
-  }
-
-  if (catalog) {
-    const catUp = resolveCatalogUpgrade(catalog, trimmed);
-    if (catUp) {
-      if (catUp.powerKind === "spell") {
-        return normalizeId(catUp.id);
-      }
-      // Explicitly marked passive Goetic Ability or non-spell upgrade: never a spell.
-      return null;
-    }
-    const catAb = catalog.abilities[trimmed] ?? catalog.abilities[low];
-    if (catAb) {
-      if (catAb.powerKind === "spell") {
-        return normalizeId(catAb.id);
-      }
-      return null;
-    }
-    // Name-based fallback strictly against catalog entries explicitly marked `powerKind === "spell"`
-    for (const entry of Object.values(catalog.upgrades)) {
-      if (entry.powerKind === "spell" && normalizeToken(entry.name) === normName) {
-        return normalizeId(entry.id);
-      }
-    }
-  }
-
-  return null;
-}
-
-/**
- * Returns `true` when `spellIdOrName` requires taking a `Cast Spell ACTION`
- * (eligible for `Shroud of Balak`'s double-cast rule), and `false` for reactive,
- * roll-modifier, or movement-interrupt Goetic Spells.
- */
-export function spellUsesCastSpellAction(
-  spellIdOrName: string,
-  catalog?: RulesetCatalog
-): boolean {
-  const canonical =
-    resolveCanonicalSpellId(spellIdOrName, catalog) ?? normalizeId(spellIdOrName);
-  if (NON_CAST_SPELL_ACTION_IDS.has(canonical)) {
-    return false;
-  }
-  if (catalog) {
-    const catEntry =
-      resolveCatalogUpgrade(catalog, canonical) ?? catalog.abilities[canonical];
-    if (catEntry && catEntry.powerKind === "spell") {
-      return /cast\s+spell\s+action/i.test(catEntry.rulesText ?? "");
-    }
-  }
-  return true;
-}
-
-function unitHasCravenVassalagePledgedToMoloch(profile: UnitProfile): boolean {
-  const checkToken = (id?: string, name?: string): boolean => {
-    const lid = id ? normalizeId(id) : "";
-    const lname = name ? normalizeToken(name) : "";
-    if (
-      lid === "up_pledgedtomoloch" ||
-      lid === "ab_pledgedtomoloch" ||
-      lid === "up_cravenvassalage_moloch" ||
-      lid === "up_cravenvassalage_pledgedtomoloch"
-    ) {
-      return true;
-    }
-    if (
-      (lid === "up_cravenvassalage" || lname.includes("craven vassalage")) &&
-      /\bmoloch\b/.test(lname)
-    ) {
-      return true;
-    }
-    if (lname.includes("pledged to moloch")) {
-      return true;
-    }
-    return false;
-  };
-
-  for (const up of profile.loadout?.upgrades ?? []) {
-    if (checkToken(up.id, up.name)) return true;
-  }
-  for (const ab of profile.loadout?.abilities ?? []) {
-    if (checkToken(ab.id, ab.name)) return true;
-  }
-  for (const pid of profile.purchasedUpgrades ?? []) {
-    if (checkToken(pid, pid)) return true;
-  }
-  for (const rawAb of profile.abilities ?? []) {
-    if (checkToken(rawAb, rawAb)) return true;
-  }
-  return false;
-}
-
-/**
- * Single source of truth for the Goetic Spells a unit actually knows:
- * 1. Innate Warband-Entry spells by archetype `modelId` (`md_sorcerer`, `md_hellknight`,
- *    `md_hunterofthelefthandpath`, `md_goeticwarlock`, plus catalog `innatePowers` spells).
- * 2. Explicitly equipped / purchased spell upgrades & abilities on the unit (including
- *    cross-Sin spells via `Koraktor, the Great Tome of Hell` and `Burning Inferno` granted
- *    by `Craven Vassalage` *Pledged to Moloch*).
- *
- * Passive Goetic Abilities (`Daemonium Meridianum`, `Infernal Challenge`, `Wounded Pride`,
- * `Body of Gold`, etc.) are NEVER returned as spells.
- */
-export function listUnitKnownSpells(
-  profile: UnitProfile,
-  catalog: RulesetCatalog
-): UnitKnownSpellSummary[] {
-  const out: UnitKnownSpellSummary[] = [];
-  const seen = new Set<string>();
-
-  const resolveSpellUsageHint = (normId: string): string | undefined => {
-    if (
-      normId === "up_rainingblood" ||
-      normId === "up_dispassionategaze" ||
-      normId === "up_goetic_burninginferno" ||
-      normId === "up_goetic_pride_lightofsamael" ||
-      normId === "up_goetic_sloth_charmofacedia" ||
-      normId === "up_necroticgaze"
-    ) {
-      return "Use in Shoot / Fight panel";
-    }
-    if (normId === "up_entropysarrow" || normId === "entropys_arrow") {
-      return "Use via ⏳ Defer (2 Sin)";
-    }
-    if (normId === "up_goetic_greed_blackheart" || normId === "up_bloodmagic") {
-      return "Toggle inside Shoot / Fight / Roll panel";
-    }
-    if (normId === "up_lefthandpath") {
-      return 'Use during Move / Dash (24" Teleport)';
-    }
-    if (
-      normId === "up_blessingoftheserpentmoon" ||
-      normId === "up_oraclebeastcloak" ||
-      normId === "up_shadowwalker" ||
-      normId === "up_goetic_pride_tooproudtofall"
-    ) {
-      return "Reactive spell (Injury / Retreat)";
-    }
-    return undefined;
-  };
-
-  const parseSinCostSpec = (
-    sinCost: number | string | null | undefined,
-    fallbackCost: number
-  ): { min: number; max: number; step: number } => {
-    if (typeof sinCost === "number" && Number.isFinite(sinCost) && sinCost >= 0) {
-      const c = Math.round(sinCost);
-      return { min: c, max: c, step: 1 };
-    }
-    if (typeof sinCost === "string") {
-      const trimmed = sinCost.trim();
-      const rangeMatch = trimmed.match(/^(\d+)\s*[-–]\s*(\d+)$/);
-      if (rangeMatch) {
-        const min = Math.max(0, Number.parseInt(rangeMatch[1], 10));
-        const max = Math.max(min, Number.parseInt(rangeMatch[2], 10));
-        return { min, max, step: 1 };
-      }
-      const slashParts = trimmed
-        .split("/")
-        .map((s) => Number.parseInt(s.trim(), 10))
-        .filter((n) => Number.isFinite(n) && n >= 0);
-      if (slashParts.length >= 2) {
-        const min = slashParts[0];
-        const max = slashParts[slashParts.length - 1];
-        const step = Math.max(1, slashParts[1] - slashParts[0]);
-        return { min, max, step };
-      }
-      const single = Number.parseInt(trimmed, 10);
-      if (Number.isFinite(single) && single >= 0) {
-        return { min: single, max: single, step: 1 };
-      }
-    }
-    const c = Math.max(0, Math.round(fallbackCost));
-    return { min: c, max: c, step: 1 };
-  };
-
-  const pushCanonicalSpell = (
-    rawId: string | undefined,
-    rawName?: string
-  ): void => {
-    const canonicalId =
-      resolveCanonicalSpellId(rawId, catalog) ??
-      resolveCanonicalSpellId(rawName, catalog);
-    if (!canonicalId || seen.has(canonicalId)) return;
-
-    const catEntry =
-      resolveCatalogUpgrade(catalog, canonicalId) ??
-      catalog.abilities[canonicalId];
-    if (catEntry && catEntry.powerKind === "ability") {
-      return;
-    }
-
-    seen.add(canonicalId);
-    const displayName = catEntry?.name ?? rawName ?? canonicalId;
-    const rulesText = catEntry?.rulesText ?? "";
-    const costMatch = `${displayName} ${rulesText}`.match(
-      /goetic\s*\((\d+)|cost:\s*(\d+)\s*sin/i
-    );
-    const fallbackCost =
-      canonicalId === "up_necroticgaze"
-        ? 0
-        : costMatch
-        ? Number.parseInt(costMatch[1] ?? costMatch[2], 10)
-        : 1;
-    const spec = parseSinCostSpec(catEntry?.sinCost, fallbackCost);
-    const usageHint = resolveSpellUsageHint(canonicalId);
-    const usesCastSpellAction = spellUsesCastSpellAction(canonicalId, catalog);
-    out.push({
-      id: canonicalId,
-      name: displayName,
-      costHint: spec.min,
-      maxCostHint: spec.max,
-      costStep: spec.step,
-      ...(usageHint ? { usageHint } : {}),
-      usesCastSpellAction,
-    });
-  };
-
-  // 1. Innate Warband-Entry spells strictly by `modelId` + catalog `innatePowers`
-  if (profile.modelId && profile.modelId.trim().length > 0) {
-    const catModel = resolveCatalogModel(catalog, profile.modelId);
-    const archetypeId = normalizeId(
-      catModel?.replacesUnitId
-        ? resolveCatalogModel(catalog, catModel.replacesUnitId)?.id ??
-            catModel.replacesUnitId
-        : catModel?.id ?? profile.modelId
-    );
-    if (INNATE_MODEL_SPELL_IDS[archetypeId]) {
-      for (const pid of INNATE_MODEL_SPELL_IDS[archetypeId]) {
-        pushCanonicalSpell(pid);
-      }
-    }
-    for (const pid of catModel?.innatePowers ?? []) {
-      pushCanonicalSpell(pid);
-    }
-  }
-
-  // 2. Explicitly equipped / purchased spell upgrades & abilities on the unit
-  for (const up of profile.loadout?.upgrades ?? []) {
-    pushCanonicalSpell(up.id, up.name);
-  }
-  for (const ab of profile.loadout?.abilities ?? []) {
-    pushCanonicalSpell(ab.id, ab.name);
-  }
-  for (const pid of profile.purchasedUpgrades ?? []) {
-    pushCanonicalSpell(pid);
-  }
-  for (const rawAb of profile.abilities ?? []) {
-    pushCanonicalSpell(rawAb, rawAb);
-  }
-
-  // 3. Craven Vassalage (Pledged to Moloch, Court p. 31) grants bonus Burning Inferno
-  if (unitHasCravenVassalagePledgedToMoloch(profile)) {
-    pushCanonicalSpell("up_goetic_burninginferno");
-  }
-
-  return out;
-}
+// `NON_CAST_SPELL_ACTION_IDS`, `resolveCanonicalSpellId`, `spellUsesCastSpellAction`,
+// `listUnitKnownSpells`, and `unitKnowsSpell` live in `./goeticRules` and are re-exported above.
 
 /** Backward-compatible alias for `listUnitKnownSpells`. */
 export function extractUnitKnownSpells(
@@ -5365,17 +4655,6 @@ export function extractUnitKnownSpells(
   catalog: RulesetCatalog
 ): UnitKnownSpellSummary[] {
   return listUnitKnownSpells(profile, catalog);
-}
-
-/** Returns `true` iff `profile` actually knows `spellIdOrName` (innate or equipped). */
-export function unitKnowsSpell(
-  profile: UnitProfile,
-  catalog: RulesetCatalog,
-  spellIdOrName: string
-): boolean {
-  const canonical =
-    resolveCanonicalSpellId(spellIdOrName, catalog) ?? normalizeId(spellIdOrName);
-  return listUnitKnownSpells(profile, catalog).some((s) => s.id === canonical);
 }
 
 /**
@@ -5633,6 +4912,150 @@ export function evaluateActivationEconomy(
     ? `Cower Before The Lord (${cherubNowBearer ? `[${cherubNowBearer.code}] ` : ""}Wrathful Cherub Face ≤1"): must take a Retreat ACTION this Activation.`
     : null;
 
+  // M8B.2 Start-of-Activation Compulsions: `Tarnished Armour` (`Target of Wrath`) & Wrath Yoke Fiend `Wrathful`
+  let compulsoryChargeTargetIds: string[] = [];
+  let compulsoryChargeReason: string | null = null;
+  const noActionTakenYet =
+    !override &&
+    !isDownLocked &&
+    !act.dashFailedEndPending &&
+    !act.reloadEndPending &&
+    act.movementSlot === null &&
+    !act.dashAttempted &&
+    !act.shootUsed &&
+    !act.fightUsed &&
+    act.spellsCastIds.length === 0 &&
+    !act.appliedTriggers.some((k) => k.startsWith("special_action:"));
+
+  if (noActionTakenYet && !isEngaged) {
+    const tarnishedTrigger = act.appliedTriggers.find((t) =>
+      t.startsWith("tarnished_must_charge:")
+    );
+    const wrathfulTrigger = act.appliedTriggers.find((t) =>
+      t.startsWith("wrathful_must_charge:")
+    );
+    if (tarnishedTrigger) {
+      const tid = tarnishedTrigger.slice("tarnished_must_charge:".length).trim();
+      const tProf =
+        state.rosters.south.profiles.find((p) => p.id === tid) ??
+        state.rosters.north.profiles.find((p) => p.id === tid);
+      const tU = tid ? state.units[tid] : undefined;
+      if (tProf && tU && !isUnitNonBlocking(tU, ruleset.statusFlags)) {
+        compulsoryChargeTargetIds = [tid];
+        compulsoryChargeReason = `Target of Wrath (Tarnished Armour on [${tProf.code}]): first ACTION must be a Charge targeting [${tProf.code}].`;
+      }
+    } else if (wrathfulTrigger) {
+      const ids = wrathfulTrigger
+        .slice("wrathful_must_charge:".length)
+        .split(",")
+        .map((s) => s.trim())
+        .filter((tid) => {
+          const tU = state.units[tid];
+          return Boolean(tU && !isUnitNonBlocking(tU, ruleset.statusFlags));
+        });
+      if (ids.length > 0) {
+        const codes = ids
+          .map((tid) => {
+            const p =
+              state.rosters.south.profiles.find((x) => x.id === tid) ??
+              state.rosters.north.profiles.find((x) => x.id === tid);
+            return p ? `[${p.code}]` : tid;
+          })
+          .join(" / ");
+        compulsoryChargeTargetIds = ids;
+        compulsoryChargeReason = `Wrathful (Unmuzzled Wrath Yoke Fiend): first ACTION must be a Charge targeting closest visible enemy ${codes}.`;
+      }
+    } else {
+      // Live fallback if activation was constructed directly in sandbox/tests without start_activation triggers
+      const liveCompulsion = evaluateCompulsoryStartOfActivationCharge(
+        state,
+        ruleset,
+        unitId
+      );
+      if (liveCompulsion) {
+        compulsoryChargeTargetIds = liveCompulsion.targetIds;
+        compulsoryChargeReason = liveCompulsion.reason;
+      }
+    }
+  }
+  // M8B.3a: Lust `Call of the Flesh` first-ACTION compulsion (Court p. 25)
+  let callOfTheFleshPending: EvaluatedActivationEconomy["callOfTheFleshPending"] =
+    null;
+  if (noActionTakenYet) {
+    const cotfTrigger = act.appliedTriggers.find((t) =>
+      t.startsWith("call_of_the_flesh_move:")
+    );
+    if (cotfTrigger) {
+      const casterId = cotfTrigger.slice("call_of_the_flesh_move:".length).trim();
+      const casterProf =
+        state.rosters.south.profiles.find((p) => p.id === casterId) ??
+        state.rosters.north.profiles.find((p) => p.id === casterId);
+      const casterU = casterId ? state.units[casterId] : undefined;
+      if (casterProf && casterU && !isUnitNonBlocking(casterU, ruleset.statusFlags)) {
+        const retLock = getVoluntaryRetreatBlockReason(
+          state,
+          ruleset,
+          profile,
+          act,
+          engagedEnemies
+        );
+        if (isEngaged && retLock === null) {
+          callOfTheFleshPending = {
+            casterId,
+            casterCode: casterProf.code,
+            requiredAction: "retreat",
+            reason: `Call of the Flesh ([${casterProf.code}]): engaged ≤1" — first ACTION must be Retreat as close to [${casterProf.code}] as possible.`,
+          };
+        } else if (!isEngaged) {
+          const gap2 = measureBaseEdgeGap2D(
+            { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+            { center: { x: casterU.x, y: casterU.y }, rot: casterU.rot, base: casterProf.base }
+          ).gap2D;
+          const gap3 = measureBaseEdgeGap3D(gap2, u.z, casterU.z);
+          const occluders = collectMatchStateUnitLoSOccluders(
+            state,
+            ruleset.statusFlags
+          );
+          const los = computeLoS25D({
+            observerProfile: profile,
+            observerState: u,
+            targetProfile: casterProf,
+            targetState: casterU,
+            terrain: state.terrain,
+            statusFlags: ruleset.statusFlags,
+            infiniteHeightTags: ruleset.los?.infiniteHeightTags,
+            unitOccluders: occluders,
+          });
+          if (gap3 <= ruleset.movement.maxChargeInches + 1e-4 && los.status !== "BLOCKED") {
+            callOfTheFleshPending = {
+              casterId,
+              casterCode: casterProf.code,
+              requiredAction: "charge",
+              reason: `Call of the Flesh ([${casterProf.code}]): within 12" & LoS — first ACTION must be Charge targeting [${casterProf.code}].`,
+            };
+            compulsoryChargeTargetIds = [casterId];
+            compulsoryChargeReason = callOfTheFleshPending.reason;
+          } else {
+            callOfTheFleshPending = {
+              casterId,
+              casterCode: casterProf.code,
+              requiredAction: "move",
+              reason: `Call of the Flesh ([${casterProf.code}]): first ACTION must be Move as close to [${casterProf.code}] as possible.`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  const compulsoryChargePending =
+    !override &&
+    compulsoryChargeTargetIds.length > 0 &&
+    Boolean(compulsoryChargeReason);
+  const cotfBlocksNonMove = Boolean(
+    !override && callOfTheFleshPending && callOfTheFleshPending.requiredAction !== "charge"
+  );
+
   const gate = (condLocked: boolean, reason: string): ActionButtonStatus => {
     if (!condLocked) return { enabled: true, reason: null };
     if (override) {
@@ -5678,6 +5101,16 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "move") {
     moveStatus = gate(true, slothfulCapReason);
+  } else if (compulsoryChargePending) {
+    moveStatus = gate(
+      true,
+      compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+    );
+  } else if (
+    cotfBlocksNonMove &&
+    callOfTheFleshPending?.requiredAction !== "move"
+  ) {
+    moveStatus = gate(true, callOfTheFleshPending!.reason);
   } else if (cherubMustRetreatPending) {
     moveStatus = gate(
       true,
@@ -5711,6 +5144,10 @@ export function evaluateActivationEconomy(
     );
   } else if (slothfulCapReached && act.movementSlot !== "charge") {
     chargeStatus = gate(true, slothfulCapReason);
+  } else if (compulsoryChargePending) {
+    // Charge is the required compulsory action — keep enabled
+  } else if (cotfBlocksNonMove) {
+    chargeStatus = gate(true, callOfTheFleshPending!.reason);
   } else if (cherubMustRetreatPending) {
     chargeStatus = gate(
       true,
@@ -5732,13 +5169,17 @@ export function evaluateActivationEconomy(
   }
 
   // 3. Retreat (shared single-source-of-truth check with canvas auto-retreat staging)
-  const retreatBlockReason = getVoluntaryRetreatBlockReason(
-    state,
-    ruleset,
-    profile,
-    act,
-    engagedEnemies
-  );
+  const retreatBlockReason = compulsoryChargePending
+    ? compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+    : cotfBlocksNonMove && callOfTheFleshPending?.requiredAction !== "retreat"
+    ? callOfTheFleshPending!.reason
+    : getVoluntaryRetreatBlockReason(
+        state,
+        ruleset,
+        profile,
+        act,
+        engagedEnemies
+      );
   const retreatStatus: ActionButtonStatus = retreatBlockReason
     ? gate(true, retreatBlockReason)
     : { enabled: true, reason: null };
@@ -5765,6 +5206,13 @@ export function evaluateActivationEconomy(
       true,
       "Fired HEAVY weapon/grenade without STRONG — cannot Dash afterward."
     );
+  } else if (compulsoryChargePending) {
+    dashStatus = gate(
+      true,
+      compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+    );
+  } else if (cotfBlocksNonMove) {
+    dashStatus = gate(true, callOfTheFleshPending!.reason);
   } else if (cherubNowBearer && !act.dashPassed) {
     dashStatus = gate(
       true,
@@ -5867,6 +5315,13 @@ export function evaluateActivationEconomy(
       true,
       "Mendelist Ammo Monk has no weapons and cannot attack."
     );
+  } else if (compulsoryChargePending) {
+    shootStatus = gate(
+      true,
+      compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+    );
+  } else if (cotfBlocksNonMove) {
+    shootStatus = gate(true, callOfTheFleshPending!.reason);
   } else if (isEngaged && !hasSpokenEngagedRanged) {
     shootStatus = gate(true, 'Engaged ≤1" in Melee — cannot Shoot.');
   } else if (
@@ -5897,6 +5352,21 @@ export function evaluateActivationEconomy(
     ruleset,
     unitId
   );
+  const hasFriendlyWhipOfGodTarget =
+    unitHasWhipOfGod(profile, ruleset.catalog) &&
+    state.rosters[profile.side].profiles.some((ally) => {
+      if (ally.id === profile.id) return false;
+      const au = state.units[ally.id];
+      if (!au || isUnitNonBlocking(au, ruleset.statusFlags)) return false;
+      const g2 = measureBaseEdgeGap2D(
+        { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+        { center: { x: au.x, y: au.y }, rot: au.rot, base: ally.base }
+      ).gap2D;
+      return (
+        measureBaseEdgeGap3D(g2, u.z, au.z) <=
+        (ruleset.movement.meleeRangeInches ?? 1.0) + 1e-4
+      );
+    });
   const tortureSpentFightSlot = Boolean(
     act.fightWeaponsUsed?.includes("torture") ||
       act.appliedTriggers.includes("special_action:torture")
@@ -5904,6 +5374,13 @@ export function evaluateActivationEconomy(
   let fightStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     fightStatus = gate(true, endReason);
+  } else if (compulsoryChargePending) {
+    fightStatus = gate(
+      true,
+      compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+    );
+  } else if (cotfBlocksNonMove) {
+    fightStatus = gate(true, callOfTheFleshPending!.reason);
   } else if (isAmmoMonkUnarmed) {
     fightStatus = gate(
       true,
@@ -5916,7 +5393,7 @@ export function evaluateActivationEconomy(
     );
   } else if (
     slothfulCapReached &&
-    !(act.fightUsed && (isEngaged || hasMeleeMarkerTarget))
+    !(act.fightUsed && (isEngaged || hasMeleeMarkerTarget || hasFriendlyWhipOfGodTarget))
   ) {
     fightStatus = gate(true, slothfulCapReason);
   } else if (
@@ -5927,7 +5404,7 @@ export function evaluateActivationEconomy(
       true,
       'Charge failed (did not reach ≤1" of declared target) — cannot Fight.'
     );
-  } else if (!isEngaged && !hasMeleeMarkerTarget) {
+  } else if (!isEngaged && !hasMeleeMarkerTarget && !hasFriendlyWhipOfGodTarget) {
     fightStatus = gate(true, 'No enemy within ≤1" Melee range.');
   } else if (act.shootUsed && !act.shootWasAssault) {
     fightStatus = gate(
@@ -5974,6 +5451,13 @@ export function evaluateActivationEconomy(
 
   const castSpellStatus = activationEndedByRollOrReload
     ? gate(true, endReason)
+    : compulsoryChargePending
+    ? gate(
+        true,
+        compulsoryChargeReason ?? "Must declare compulsory Charge as first ACTION."
+      )
+    : cotfBlocksNonMove
+    ? gate(true, callOfTheFleshPending!.reason)
     : slothfulCapReached
     ? gate(true, slothfulCapReason)
     : hasShroudOfBalak && hasDoubleCastSameSpell
@@ -6067,6 +5551,10 @@ export function evaluateActivationEconomy(
     riskyReason,
     cherubMustRetreatPending,
     cherubMustRetreatReason,
+    compulsoryChargeTargetIds,
+    compulsoryChargeReason,
+    callOfTheFleshPending,
+    hasFriendlyWhipOfGodTarget,
     moveStatus,
     chargeStatus,
     retreatStatus,
@@ -6085,133 +5573,7 @@ export function evaluateActivationEconomy(
   };
 }
 
-export function canCastDistinctSpell(
-  spellsCastIds: readonly string[],
-  spellIdOrName: string,
-  hasShroudOfBalak: boolean,
-  refereeOverride = false
-): {
-  allowed: boolean;
-  currentCount: number;
-  maxAllowed: number;
-  lockReason: string | null;
-} {
-  const key = resolveCanonicalSpellId(spellIdOrName) ?? normalizeId(spellIdOrName);
-  // v1.1 Court p. 13: Left-Hand Path can be cast multiple times during a single Move/Dash ACTION
-  if (key === "up_lefthandpath") {
-    const lhpCount = spellsCastIds.filter(
-      (s) => (resolveCanonicalSpellId(s) ?? normalizeId(s)) === "up_lefthandpath"
-    ).length;
-    return {
-      allowed: true,
-      currentCount: lhpCount,
-      maxAllowed: 99,
-      lockReason: null,
-    };
-  }
-
-  const allCounts = new Map<string, number>();
-  const actionCounts = new Map<string, number>();
-  for (const s of spellsCastIds) {
-    const k = resolveCanonicalSpellId(s) ?? normalizeId(s);
-    if (k === "up_lefthandpath") continue;
-    allCounts.set(k, (allCounts.get(k) ?? 0) + 1);
-    if (spellUsesCastSpellAction(k)) {
-      actionCounts.set(k, (actionCounts.get(k) ?? 0) + 1);
-    }
-  }
-  const currentCount = allCounts.get(key) ?? 0;
-
-  // Non-`Cast Spell ACTION` spells (Black Heart, Blessing of the Serpent Moon, Blood Magic,
-  // Oracle Beast Cloak, Shadow-Walker, Too Proud to Fall): Shroud of Balak NEVER grants `[0/2]`.
-  if (!spellUsesCastSpellAction(key)) {
-    const allowed = refereeOverride || currentCount < 1;
-    return {
-      allowed,
-      currentCount,
-      maxAllowed: 1,
-      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
-    };
-  }
-
-  const totalActionCasts = Array.from(actionCounts.values()).reduce((a, b) => a + b, 0);
-
-  if (!hasShroudOfBalak) {
-    const allowed = refereeOverride || currentCount < 1;
-    return {
-      allowed,
-      currentCount,
-      maxAllowed: 1,
-      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
-    };
-  }
-
-  // v1.1 Shroud of Balak (Court p. 42):
-  // If the model has ONLY taken the Cast Spell ACTION once during its Activation, it can take
-  // another Cast Spell ACTION to cast the SAME Goetic Spell a second time. If it does so, it
-  // cannot take the Cast Spell ACTION again for the rest of that Activation.
-  const hasDoubleCastAnySpell = Array.from(actionCounts.values()).some(
-    (c) => c >= 2
-  );
-
-  if (!refereeOverride && hasDoubleCastAnySpell) {
-    return {
-      allowed: false,
-      currentCount,
-      maxAllowed: currentCount >= 2 ? 2 : 0,
-      lockReason:
-        "Shroud of Balak: no further Cast Spell Actions allowed after double-casting.",
-    };
-  }
-
-  // Entropy's Arrow must be the first ACTION and immediately ends Activation (cannot double-cast)
-  if (key === "up_entropysarrow") {
-    const allowed = refereeOverride || currentCount < 1;
-    return {
-      allowed,
-      currentCount,
-      maxAllowed: 1,
-      lockReason: allowed ? null : "Max 1 cast of each spell per activation.",
-    };
-  }
-
-  if (currentCount === 0) {
-    return {
-      allowed: true,
-      currentCount: 0,
-      maxAllowed: totalActionCasts === 0 ? 2 : 1,
-      lockReason: null,
-    };
-  }
-
-  if (currentCount === 1) {
-    if (totalActionCasts === 1) {
-      return {
-        allowed: true,
-        currentCount: 1,
-        maxAllowed: 2,
-        lockReason: null,
-      };
-    }
-    return {
-      allowed: refereeOverride,
-      currentCount: 1,
-      maxAllowed: 1,
-      lockReason: refereeOverride
-        ? null
-        : "Shroud of Balak double-cast requires only 1 Cast Spell Action taken so far.",
-    };
-  }
-
-  return {
-    allowed: refereeOverride,
-    currentCount,
-    maxAllowed: 2,
-    lockReason: refereeOverride
-      ? null
-      : "Shroud of Balak: max 2 casts of the same spell per activation.",
-  };
-}
+// `canCastDistinctSpell` lives in `./goeticRules` and is re-exported above.
 
 /* ============================================================================
  * Morale Phase Evaluator
@@ -6298,7 +5660,10 @@ export function evaluateSideMoraleStatus(
 
     const isOoA = isUnitNonBlocking(u, ruleset.statusFlags);
     if (isOoA) {
-      if (!sultanMorale.isJanissaryMoraleExempt(p)) {
+      if (
+        !sultanMorale.isJanissaryMoraleExempt(p) &&
+        !u.flags.includes("awaited_morale_exempt")
+      ) {
         ooaCount += moraleWeight;
       }
     } else {
@@ -6387,6 +5752,14 @@ export function evaluateSideMoraleStatus(
   if (sultanMorale.philosophyMoraleDiceMod > 0) {
     suggestedDiceMod += sultanMorale.philosophyMoraleDiceMod;
     modifierBadges.push("📜 Philosophy, Poetry & Theology +1D");
+  }
+  const whipOfGodDice = Math.max(
+    0,
+    Math.round(state.sidePools?.[side]?.whipOfGodMoraleDice ?? 0)
+  );
+  if (whipOfGodDice > 0) {
+    suggestedDiceMod += whipOfGodDice;
+    modifierBadges.push(`⛓ Whip of God +${whipOfGodDice}D`);
   }
   if (sultanMorale.hasRegimentalKasik) {
     modifierBadges.push("🥄 Regimental Kaşık (Janissaries Exempt)");
@@ -6964,4 +6337,255 @@ export function buildUnitSpatialOverlaySpec(
       ...(effectiveTerrain ? { effectiveTerrain } : {}),
     },
   };
+}
+
+/* ============================================================================
+ * M8B.2 Start-of-Activation Charge Compulsions:
+ *  - `Tarnished Armour` (`eq_tarnishedarmour`, Heretic Legions p. 16 — Target of Wrath)
+ *  - Wrath Unmuzzled Yoke Fiend `Wrathful` (`ab_wrathful`, Court p. 36)
+ * ========================================================================== */
+
+export interface CompulsoryChargeEvaluation {
+  kind: "tarnished_armour" | "wrathful";
+  targetIds: string[];
+  reason: string;
+}
+
+export function findCompulsoryTarnishedArmourChargeTarget(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): CompulsoryChargeEvaluation | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
+  if (u.flags.includes("down")) return null;
+
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+
+  // Must start unengaged (> 1.0" from all enemies)
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    if (measureBaseEdgeGap3D(g2, u.z, eu.z) <= meleeRange + 1e-4) {
+      return null;
+    }
+  }
+
+  const effFac = resolveUnitEffectiveFactionId(state, ruleset.catalog, profile);
+  const kws = resolveEffectiveUnitKeywords(state, ruleset.catalog, effFac, profile);
+  const carriesHeavy = unitCarriesHeavyBattlekit(profile, ruleset.catalog);
+  const hasStrong = kws.has("STRONG") || unitGrantsStrongKeyword(profile, ruleset.catalog);
+  const moveEval = evaluateMove(state, unitId, {
+    ruleset,
+    intent: "charge",
+    stoodUpFromDown: false,
+    isDownOrStayingDown: false,
+  });
+  const baseM = Math.max(0, moveEval.standardAllowanceInches);
+  const maxChargeReach =
+    carriesHeavy && !hasStrong ? baseM : Math.min(12.0, baseM + 6.0);
+  if (maxChargeReach <= 1e-4) return null;
+
+  const unitOccluders = collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags);
+  const effTerrain = buildEffectiveMoveTerrainForUnit(state, profile, ruleset);
+
+  let best: { target: UnitProfile; gap: number } | null = null;
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    if (!unitHasTarnishedArmour(enemy, ruleset.catalog)) continue;
+
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(g2, u.z, eu.z);
+    if (gap3D > 12.0 + 1e-4) continue;
+
+    // Must be in Line of Sight
+    const los = computeLoS25D({
+      observerProfile: profile,
+      observerState: u,
+      targetProfile: enemy,
+      targetState: eu,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags ?? ["infinite_height"],
+      unitOccluders,
+    });
+    if (los.status === "BLOCKED") continue;
+
+    // Exclude Diving Charge (>= 3" drop) or Jump Down (> 1" drop off ledge)
+    if (u.z - eu.z > (ruleset.movement.freeStepUpMaxInches ?? 1.0) + 1e-4 && !profile.fly) {
+      continue;
+    }
+
+    // Build blockers excluding mover and target
+    const blockers: UnitFootprint3D[] = [];
+    for (const s of ["south", "north"] as const) {
+      for (const other of state.rosters[s].profiles) {
+        if (other.id === profile.id || other.id === enemy.id) continue;
+        const ou = state.units[other.id];
+        if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+        blockers.push({
+          id: other.id,
+          side: other.side,
+          center: { x: ou.x, y: ou.y },
+          rot: ou.rot,
+          base: other.base,
+          z: ou.z,
+          effHeight: getEffectiveSilhouetteHeight(other, ou, ruleset.statusFlags),
+        });
+      }
+    }
+
+    // Compute contact point just outside enemy base rim toward mover
+    const dx = eu.x - u.x;
+    const dy = eu.y - u.y;
+    const cDist = Math.hypot(dx, dy);
+    const rSelf = getBaseRadiiInches(profile.base).rx;
+    const rTgt = getBaseRadiiInches(enemy.base).rx;
+    const contactDist = Math.max(0, cDist - (rSelf + rTgt + 0.02));
+    const destPt: Point2D =
+      cDist > 1e-4
+        ? { x: u.x + (dx / cDist) * contactDist, y: u.y + (dy / cDist) * contactDist }
+        : { x: u.x, y: u.y };
+
+    const pathRes = evaluateMovePath3D({
+      rawPoints: [{ x: u.x, y: u.y }, destPt],
+      startZ: u.z,
+      preferredTargetZ: eu.z,
+      rot: u.rot,
+      base: profile.base,
+      effHeight: getEffectiveSilhouetteHeight(profile, u, ruleset.statusFlags),
+      maxMove: maxChargeReach,
+      fly: Boolean(profile.fly),
+      autoSnapZ: true,
+      clampToMove: true,
+      terrain: effTerrain ?? state.terrain,
+      movementRules: ruleset.movement,
+      blockers,
+      board: state.board,
+    });
+
+    // Must not cross Dangerous Terrain, sheer Climb, Jump, Jump Down, or Diving Charge
+    const hasDangerous = pathRes.dangerousTerrainEvents.length > 0;
+    const hasSheerClimb = pathRes.climbEvents.some(
+      (c) => c.requiresRiskyRoll !== false && (c.edgeKind ?? "sheer") === "sheer"
+    );
+    const hasGapJump = pathRes.gapJumpEvents.length > 0;
+    const hasFallOrDrop =
+      pathRes.fallEvents.length > 0 ||
+      (!profile.fly &&
+        u.z - pathRes.landingZ >
+          (ruleset.movement.freeStepUpMaxInches ?? 1.0) + 1e-4);
+    if (hasDangerous || hasSheerClimb || hasGapJump || hasFallOrDrop) continue;
+
+    // Must actually reach within <= 1.0" melee range within maxChargeReach
+    const landG2 = measureBaseEdgeGap2D(
+      { center: pathRes.landingPos, rot: u.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const landG3 = measureBaseEdgeGap3D(landG2, pathRes.landingZ, eu.z);
+    if (
+      landG3 <= meleeRange + 0.08 &&
+      pathRes.effectiveMoveDist <= maxChargeReach + 0.08
+    ) {
+      if (!best || gap3D < best.gap - 1e-4) {
+        best = { target: enemy, gap: gap3D };
+      }
+    }
+  }
+
+  if (!best) return null;
+  return {
+    kind: "tarnished_armour",
+    targetIds: [best.target.id],
+    reason: `Target of Wrath (Tarnished Armour on [${best.target.code}]): first ACTION must be a Charge targeting [${best.target.code}].`,
+  };
+}
+
+export function findCompulsoryWrathfulChargeTargets(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): CompulsoryChargeEvaluation | null {
+  const profile =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const u = state.units[unitId];
+  if (!profile || !u || isUnitNonBlocking(u, ruleset.statusFlags)) return null;
+  if (u.flags.includes("down")) return null;
+  if (!unitHasWrathful(state, ruleset.catalog, profile)) return null;
+
+  const oppSide: Side = profile.side === "south" ? "north" : "south";
+  const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+
+  // Must start unengaged (> 1.0" from enemies)
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    if (measureBaseEdgeGap3D(g2, u.z, eu.z) <= meleeRange + 1e-4) {
+      return null;
+    }
+  }
+
+  const unitOccluders = collectMatchStateUnitLoSOccluders(state, ruleset.statusFlags);
+  const visibleEnemies: Array<{ profile: UnitProfile; gap: number }> = [];
+  for (const enemy of state.rosters[oppSide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || isUnitNonBlocking(eu, ruleset.statusFlags)) continue;
+    const g2 = measureBaseEdgeGap2D(
+      { center: { x: u.x, y: u.y }, rot: u.rot, base: profile.base },
+      { center: { x: eu.x, y: eu.y }, rot: eu.rot, base: enemy.base }
+    ).gap2D;
+    const gap3D = measureBaseEdgeGap3D(g2, u.z, eu.z);
+    if (gap3D > 12.0 + 1e-4) continue;
+    const los = computeLoS25D({
+      observerProfile: profile,
+      observerState: u,
+      targetProfile: enemy,
+      targetState: eu,
+      terrain: state.terrain,
+      statusFlags: ruleset.statusFlags,
+      infiniteHeightTags: ruleset.los?.infiniteHeightTags ?? ["infinite_height"],
+      unitOccluders,
+    });
+    if (los.status === "BLOCKED") continue;
+    visibleEnemies.push({ profile: enemy, gap: roundCoord(gap3D) });
+  }
+
+  if (visibleEnemies.length === 0) return null;
+  visibleEnemies.sort((a, b) => a.gap - b.gap);
+  const minGap = visibleEnemies[0].gap;
+  const tied = visibleEnemies.filter((e) => e.gap <= minGap + 0.05);
+  const codes = tied.map((e) => `[${e.profile.code}]`).join(" / ");
+  return {
+    kind: "wrathful",
+    targetIds: tied.map((e) => e.profile.id),
+    reason: `Wrathful (Unmuzzled Wrath Yoke Fiend): first ACTION must be a Charge targeting closest visible enemy ${codes}.`,
+  };
+}
+
+export function evaluateCompulsoryStartOfActivationCharge(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): CompulsoryChargeEvaluation | null {
+  return (
+    findCompulsoryTarnishedArmourChargeTarget(state, ruleset, unitId) ??
+    findCompulsoryWrathfulChargeTargets(state, ruleset, unitId)
+  );
 }

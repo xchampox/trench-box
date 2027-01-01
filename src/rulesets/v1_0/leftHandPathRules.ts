@@ -37,6 +37,7 @@ import {
   unitHasShroudOfBalak,
   unitHasStrong,
 } from "./activationRules";
+import { canCastGoeticSpell } from "./goeticRules";
 
 export const LEFT_HAND_PATH_SPELL_ID = "up_lefthandpath";
 export const LEFT_HAND_PATH_SIN_COST = 2;
@@ -113,12 +114,21 @@ export function evaluateLeftHandPathAvailability(
   const hasSpell = unitHasLeftHandPath(profile, ruleset.catalog);
   if (!hasSpell) return empty;
 
+  const goeticCheck = canCastGoeticSpell(
+    state,
+    ruleset,
+    unitId,
+    LEFT_HAND_PATH_SPELL_ID
+  );
+  const effectiveCost = goeticCheck.freeByBrandOfMoloch
+    ? 0
+    : LEFT_HAND_PATH_SIN_COST;
   const sinPlan = planFrontlineFirstSinDeductions(
     state,
     ruleset,
     profile.side,
     unitId,
-    LEFT_HAND_PATH_SIN_COST
+    effectiveCost
   );
   const castsSoFarThisActivation = act.spellsCastIds.filter(
     (s) => s.trim().toLowerCase() === LEFT_HAND_PATH_SPELL_ID

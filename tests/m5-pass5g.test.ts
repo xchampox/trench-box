@@ -1719,18 +1719,24 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `Missing campaign ID ${id}`);
     }
 
-    // 5B. Strict All-or-Nothing Honesty: these 10 MUST stay honestly badged ⚠ v0.1!
-    // (ab_bodyguard & eq_blessedicon promoted to FULLY_SCRIPTED_IN_MATCH_IDS in M8B.1)
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_bodyguard"), true);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blessedicon"), true);
-    const honestV01 = [
-      "ab_brokenonthewheel",
+    // 5B. Strict All-or-Nothing Honesty: remaining deferred Pilgrim rules MUST stay honestly badged ⚠ v0.1!
+    // (ab_bodyguard & eq_blessedicon promoted in M8B.1; ab_whipofgod, ab_loudspeakers, ab_awaited,
+    // eq_martyrdomdevice, eq_minenhelm, eq_writofabsolution, eq_wrathfulcherubface promoted in M8B.2)
+    for (const promoted of [
+      "ab_bodyguard",
+      "eq_blessedicon",
       "ab_whipofgod",
       "ab_loudspeakers",
       "ab_awaited",
       "eq_martyrdomdevice",
       "eq_minenhelm",
       "eq_writofabsolution",
+      "eq_wrathfulcherubface",
+    ]) {
+      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(promoted), true, `${promoted} promoted by M8B.2`);
+    }
+    const honestV01 = [
+      "ab_brokenonthewheel",
       "eq_fieldshrine",
       "eq_armouredsanctum",
       "eq_hornofjoshua",
@@ -1756,7 +1762,7 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
         ],
       },
     });
-    assert.equal(notices.length, 4, "Remaining 4 deferred Pilgrim rules must surface honest ⚠ v0.1 notices (Bodyguard & Blessed Icon now scripted)");
+    assert.equal(notices.length, 1, "Only remaining deferred Pilgrim rule (Broken on the Wheel) must surface honest ⚠ v0.1 notice post-M8B.2");
 
     // 5C. One-way import invariant on trenchPilgrimsPassives.ts
     const leafSrc = fs.readFileSync(
@@ -1816,8 +1822,8 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
       if (wb03Notices >= 0) {
         assert.equal(
           wb03Notices,
-          1,
-          `warband_03.json (Pilgrims) should drop from 7 -> 1 (ab_loudspeakers only), got ${wb03Notices}`
+          0,
+          `warband_03.json (Pilgrims) should drop from 7 -> 0 (ab_loudspeakers now scripted in M8B.2), got ${wb03Notices}`
         );
       }
       console.log(

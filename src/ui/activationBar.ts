@@ -32,10 +32,13 @@ import type {
 import {
   applyMatchAction,
   autoDeployRemainingMatchUnits,
+  buildCovetedPositionOverlaySpec,
+  buildGoeticPortalOverlaySpec,
   buildLeftHandPathOverlaySpec,
   buildSkirmisherDecideFrame,
   canAutoStageRetreatForEngagedUnit,
   canCastDistinctSpell,
+  canCastGoeticSpell,
   canUnitSkirmisherEvade,
   checkDivingChargeEligibility,
   classifyEngagedMoveDestination,
@@ -55,6 +58,8 @@ import {
   evaluateMove,
   evaluateStartOfActivationHooks,
   extractUnitSpecialActions,
+  findLiveFriendlyHornOfLuxuriaBearer,
+  resolveValidForcedNextActivation,
   formatDiceRollBreakdown,
   formatFireteamShortTag,
   findOpposingBannerOfDesertWindBearer,
@@ -67,6 +72,8 @@ import {
   getPendingSpecialChoice,
   getSilverDiceRemaining,
   getUnitTaediumSinGain,
+  hasBrandOfMolochFreeSpell,
+  isBestialSkinCloakAvailableThisTurn,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
   isHumanGameplayDispatchLocked,
   isSideAiControlled,
@@ -75,12 +82,15 @@ import {
   LEFT_HAND_PATH_RANGE_INCHES,
   LEFT_HAND_PATH_SIN_COST,
   LEFT_HAND_PATH_SPELL_ID,
+  markBestialSkinCloakUsedThisTurn,
   reconcileSinDonorAllocation,
   resolveBaseArchetypeModelId,
+  resolveEffectiveGoeticSpellCost,
   resolveSideController,
   resolveUnitEffectiveFactionId,
   sinAllocationMapToDeductions,
   snapLeftHandPathCursor,
+  spendGoeticSpellCost,
   spellUsesCastSpellAction,
   unitHasActiveSacrificialLamb,
   unitHasGures,
@@ -574,6 +584,9 @@ export class ActivationBar {
   // Dash popover transient state
   private dashDiceMod = 0;
   private dashUseHolyDiesel = false;
+  private dashUseBlackHeart = false;
+  private dashUseBlackSerenade = false;
+  private dashUseBestialCloak = false;
   private dashBlessSpent = 0;
   private dashBloodSpent = 0;
   private dashInfectionSpent = 0;
@@ -842,6 +855,22 @@ export class ActivationBar {
         : "dash";
     const u = state.units[pick.unitId];
     if (!u) return null;
+    if (this.selectedSpellId === "up_goeticportal") {
+      return buildGoeticPortalOverlaySpec({
+        state,
+        ruleset,
+        warlockId: pick.unitId,
+        stage: "warlock",
+        cursorWorld: cursorWorld ?? this.lhpTourPreviewPoint,
+      });
+    }
+    if (this.selectedSpellId === "up_covetedposition") {
+      return buildCovetedPositionOverlaySpec({
+        state,
+        ruleset,
+        casterId: pick.unitId,
+      });
+    }
     const originPos =
       (useKind === "dash" ? avail.dashOriginPos : avail.moveOriginPos) ?? {
         x: u.x,
@@ -1032,12 +1061,26 @@ export class ActivationBar {
       return;
     }
 
+    const forcedLock = resolveValidForcedNextActivation(state, ruleset);
+    if (
+      forcedLock &&
+      !this.store.getRefereeOverride() &&
+      (forcedLock.unitId !== profile.id || forcedLock.side !== profile.side)
+    ) {
+      const lp = this.store.findUnitProfile(forcedLock.unitId);
+      this.callbacks.onToast(
+        `Turn order locked (${forcedLock.reason ?? "Forced Activation"}): must Activate [${lp?.code ?? forcedLock.unitId}] next.`,
+        "error"
+      );
+      return;
+    }
+
     const morpheanCheck = isUnitLockedByMorpheanMind(
       state,
       ruleset,
       profile.id
     );
-    if (morpheanCheck.locked) {
+    if (morpheanCheck.locked && !forcedLock) {
       this.callbacks.onToast(
         morpheanCheck.reason ?? "Locked by Morphean Mind.",
         "error"
@@ -2274,8 +2317,49 @@ export class ActivationBar {
       if (this.dashBlessSpent > maxDashBless) this.dashBlessSpent = maxDashBless;
       if (this.dashBloodSpent > maxDashBlood) this.dashBloodSpent = maxDashBlood;
       if (this.dashInfectionSpent > maxDashInfect) this.dashInfectionSpent = maxDashInfect;
+      const dashBhCheck = canCastGoeticSpell(
+        state,
+        ruleset,
+        profile.id,
+        "up_goetic_greed_blackheart"
+      );
+      if (!dashBhCheck.canCast && this.dashUseBlackHeart) {
+        this.dashUseBlackHeart = false;
+      }
+      const dashHornBearer = findLiveFriendlyHornOfLuxuriaBearer(
+        state,
+        ruleset,
+        profile.side
+      );
+      const dashSinPool = getEligibleSinDonors(
+        state,
+        ruleset,
+        profile.side,
+        profile.id
+      ).reduce((s, d) => s + d.sinCount, 0);
+      const canDashBlackSerenade = Boolean(dashHornBearer && dashSinPool >= 1);
+      if (!canDashBlackSerenade && this.dashUseBlackSerenade) {
+        this.dashUseBlackSerenade = false;
+      }
+      const canDashBestial = Boolean(
+        uDash &&
+          isBestialSkinCloakAvailableThisTurn(
+            state,
+            profile,
+            uDash,
+            ruleset.catalog
+          )
+      );
+      if (!canDashBestial && this.dashUseBestialCloak) {
+        this.dashUseBestialCloak = false;
+      }
+      const dashMolochFree = hasBrandOfMolochFreeSpell(state, profile.id);
       const effectiveDashBaseMod = clampInt(
-        this.dashDiceMod + (hasHolyDiesel && this.dashUseHolyDiesel ? 2 : 0),
+        this.dashDiceMod +
+          (hasHolyDiesel && this.dashUseHolyDiesel ? 2 : 0) +
+          (this.dashUseBlackHeart ? 1 : 0) +
+          (this.dashUseBlackSerenade ? 1 : 0) +
+          (this.dashUseBestialCloak ? 1 : 0),
         MIN_DICE_MOD,
         MAX_DICE_MOD
       );
@@ -2378,18 +2462,57 @@ export class ActivationBar {
         `
         : "";
 
-      const holyDieselToggleHtml = hasHolyDiesel
-        ? `
-          <div class="assist-mod-row">
-            <button
-              type="button"
-              id="act-dash-holy-diesel"
-              class="mini-chip ${this.dashUseHolyDiesel ? "active" : ""}"
-              title="Advanced Design (Holy Diesel Engine): add +2 DICE to this Dash roll and place 1 BLOOD MARKER on this Anchorite Shrine"
-            >🔥 Holy Diesel (+2D / +1 🩸)${this.dashUseHolyDiesel ? " ✓" : ""}</button>
-          </div>
-        `
-        : "";
+      const dashExtraToggleChips: string[] = [];
+      if (hasHolyDiesel) {
+        dashExtraToggleChips.push(
+          `<button type="button" id="act-dash-holy-diesel" class="mini-chip ${
+            this.dashUseHolyDiesel ? "active" : ""
+          }" title="Advanced Design (Holy Diesel Engine): add +2 DICE to this Dash roll and place 1 BLOOD MARKER on this Anchorite Shrine">🔥 Holy Diesel (+2D / +1 🩸)${
+            this.dashUseHolyDiesel ? " ✓" : ""
+          }</button>`
+        );
+      }
+      if (dashBhCheck.canCast) {
+        dashExtraToggleChips.push(
+          `<button type="button" id="act-dash-blackheart" class="mini-chip ${
+            this.dashUseBlackHeart ? "active" : ""
+          }" title="Black Heart (${
+            dashMolochFree
+              ? "FREE via Brand of Moloch"
+              : dashBhCheck.fuelKind === "blood"
+              ? "1 Blood"
+              : "1 Sin"
+          } → +1 DICE)">🖤 Black Heart (+1D${
+            dashMolochFree
+              ? " • FREE"
+              : dashBhCheck.fuelKind === "blood"
+              ? " • 1 🩸"
+              : " • 1 Sin"
+          })${this.dashUseBlackHeart ? " ✓" : ""}</button>`
+        );
+      }
+      if (canDashBlackSerenade) {
+        dashExtraToggleChips.push(
+          `<button type="button" id="act-dash-blackserenade" class="mini-chip ${
+            this.dashUseBlackSerenade ? "active" : ""
+          }" title="Horn of Luxuria (Black Serenade): spend 1 Sin Marker for +1 DICE on this Dash roll">🎺 Black Serenade (+1D • 1 Sin)${
+            this.dashUseBlackSerenade ? " ✓" : ""
+          }</button>`
+        );
+      }
+      if (canDashBestial) {
+        dashExtraToggleChips.push(
+          `<button type="button" id="act-dash-bestialcloak" class="mini-chip ${
+            this.dashUseBestialCloak ? "active" : ""
+          }" title="Bestial Skin Cloak (Spirit of the Beast, 1/Turn): +1 DICE on this Dash roll">🐺 Bestial Cloak (+1D)${
+            this.dashUseBestialCloak ? " ✓" : ""
+          }</button>`
+        );
+      }
+      const holyDieselToggleHtml =
+        dashExtraToggleChips.length > 0
+          ? `<div class="assist-mod-row">${dashExtraToggleChips.join(" ")}</div>`
+          : "";
 
       const dashBlessStepperHtml =
         maxDashBless > 0
@@ -2661,6 +2784,7 @@ export class ActivationBar {
           "up_dispassionategaze",
           "up_goetic_sloth_charmofacedia",
           "up_goetic_pride_lightofsamael",
+          "up_foolsreward",
           "up_necroticgaze",
         ].includes(this.selectedSpellId);
 
@@ -3458,37 +3582,58 @@ export class ActivationBar {
               .join(", ")}) before moving — end &gt;1.0"!</span>`
           );
         }
-        if (hasShadowWalker && shadowWalkerDonors.length > 0) {
-          if (Object.keys(this.shadowWalkerSinAlloc).length === 0) {
-            this.shadowWalkerSinAlloc = seedFrontlineSinAllocation(
+        const swCostEval = resolveEffectiveGoeticSpellCost({
+          state,
+          casterId: profile.id,
+          spellId: "up_shadowwalker",
+          catalog: ruleset.catalog,
+        });
+        const swNeeded = swCostEval.effectiveCost;
+        const swFree = swCostEval.freeByBrandOfMoloch;
+        const swTotalPool = shadowWalkerDonors.reduce((s, d) => s + d.sinCount, 0);
+        if (hasShadowWalker && (swFree || swTotalPool >= swNeeded)) {
+          if (!swFree) {
+            if (Object.keys(this.shadowWalkerSinAlloc).length === 0) {
+              this.shadowWalkerSinAlloc = seedFrontlineSinAllocation(
+                shadowWalkerDonors,
+                swNeeded
+              );
+            } else {
+              this.shadowWalkerSinAlloc = clampManualSinAllocation(
+                shadowWalkerDonors,
+                swNeeded,
+                this.shadowWalkerSinAlloc
+              );
+            }
+          }
+          const swReady =
+            swFree ||
+            isSinAllocationComplete(
               shadowWalkerDonors,
-              1
-            );
-          } else {
-            this.shadowWalkerSinAlloc = clampManualSinAllocation(
-              shadowWalkerDonors,
-              1,
+              swNeeded,
               this.shadowWalkerSinAlloc
             );
-          }
-          const swReady = isSinAllocationComplete(
-            shadowWalkerDonors,
-            1,
-            this.shadowWalkerSinAlloc
-          );
+          const swUnitWord = shadowWalkerDonors.some((d) => d.markerId === "blood")
+            ? "Blood"
+            : "Sin";
           stripParts.push(`
             <div class="act-shadow-walker-row">
               ${renderSinDonorChipsHtml({
                 groupKey: "act-sw-sin",
                 donors: shadowWalkerDonors,
-                cost: 1,
+                cost: swNeeded,
                 allocation: this.shadowWalkerSinAlloc,
                 label: "Shadow-Walker",
                 compact: true,
+                freeByBrandOfMoloch: swFree,
               })}
               <button type="button" id="act-cast-shadow-walker" class="mini-btn primary-mini" ${
                 !swReady ? "disabled" : ""
-              } title="Spend 1 Sin to cast Shadow-Walker and retreat without Free Strikes">🌑 Cast Shadow-Walker (1 Sin)</button>
+              } title="Cast Shadow-Walker (${
+            swFree ? "FREE via Brand of Moloch" : `${swNeeded} ${swUnitWord}`
+          }) to retreat without Free Strikes">🌑 Cast Shadow-Walker (${
+            swFree ? "FREE" : `${swNeeded} ${swUnitWord}`
+          })</button>
             </div>
           `);
         }
@@ -4432,18 +4577,24 @@ export class ActivationBar {
       });
     }
 
-    // Shadow-Walker Retreat 1-Sin chip events
+    // Shadow-Walker Retreat (Cost 2 Sin/Blood, or FREE via Brand of Moloch)
     const swDonorsBind = getEligibleSinDonors(
       state,
       ruleset,
       profile.side,
       profile.id
     );
-    if (swDonorsBind.length > 0) {
+    const swCostBind = resolveEffectiveGoeticSpellCost({
+      state,
+      casterId: profile.id,
+      spellId: "up_shadowwalker",
+      catalog: ruleset.catalog,
+    });
+    if (!swCostBind.freeByBrandOfMoloch && swDonorsBind.length > 0) {
       bindSinDonorChipEvents(this.rootEl, {
         groupKey: "act-sw-sin",
         donors: swDonorsBind,
-        cost: 1,
+        cost: swCostBind.effectiveCost,
         currentAllocation: this.shadowWalkerSinAlloc,
         onChange: (next) => {
           this.shadowWalkerSinAlloc = next;
@@ -4454,21 +4605,39 @@ export class ActivationBar {
     this.rootEl
       .querySelector<HTMLButtonElement>("#act-cast-shadow-walker")
       ?.addEventListener("click", () => {
-        const deds = sinAllocationMapToDeductions(
-          swDonorsBind,
-          reconcileSinDonorAllocation(swDonorsBind, 1, this.shadowWalkerSinAlloc)
-        );
-        if (deds.reduce((s, d) => s + d.amount, 0) < 1) return;
+        const needed = swCostBind.effectiveCost;
+        const deds = swCostBind.freeByBrandOfMoloch
+          ? []
+          : sinAllocationMapToDeductions(
+              swDonorsBind,
+              reconcileSinDonorAllocation(
+                swDonorsBind,
+                needed,
+                this.shadowWalkerSinAlloc
+              )
+            );
+        if (!swCostBind.freeByBrandOfMoloch && deds.reduce((s, d) => s + d.amount, 0) < needed) {
+          return;
+        }
+        const donorMarkerById = new Map(swDonorsBind.map((d) => [d.unitId, d.markerId]));
+        const nextTriggers =
+          swCostBind.freeByBrandOfMoloch && act
+            ? act.appliedTriggers.filter((t) => t !== "brand_of_moloch_free_spell")
+            : undefined;
         this.store.castActivationSpell({
           spellId: "up_shadowwalker",
           deductions: deds.map((d) => ({
             unitId: d.unitId,
-            markerId: "sin",
+            markerId: donorMarkerById.get(d.unitId) ?? "sin",
             amount: d.amount,
           })),
+          ...(nextTriggers ? { activationPatch: { appliedTriggers: nextTriggers } } : {}),
         });
+        const swWord = swDonorsBind.some((d) => d.markerId === "blood") ? "Blood" : "Sin";
         this.callbacks.onToast(
-          `🌑 [${profile.code}] cast Shadow-Walker (−1 Sin) — Retreat without Free Strikes!`,
+          `🌑 [${profile.code}] cast Shadow-Walker (${
+            swCostBind.freeByBrandOfMoloch ? "FREE via Brand of Moloch" : `−${needed} ${swWord}`
+          }) — Retreat without Free Strikes!`,
           "success"
         );
       });
@@ -5043,6 +5212,27 @@ export class ActivationBar {
         });
 
       this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-blackheart")
+        ?.addEventListener("click", () => {
+          this.dashUseBlackHeart = !this.dashUseBlackHeart;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-blackserenade")
+        ?.addEventListener("click", () => {
+          this.dashUseBlackSerenade = !this.dashUseBlackSerenade;
+          this.render();
+        });
+
+      this.rootEl
+        .querySelector<HTMLButtonElement>("#act-dash-bestialcloak")
+        ?.addEventListener("click", () => {
+          this.dashUseBestialCloak = !this.dashUseBestialCloak;
+          this.render();
+        });
+
+      this.rootEl
         .querySelector<HTMLButtonElement>("#act-dash-roll")
         ?.addEventListener("click", () => {
           const curStateDash = this.store.getState();
@@ -5080,15 +5270,70 @@ export class ActivationBar {
                 Math.min(dashPoolsNow.infectionMax, this.dashInfectionSpent)
               )
             : 0;
+          const useDashBh = Boolean(
+            this.dashUseBlackHeart &&
+              canCastGoeticSpell(
+                curStateDash,
+                ruleset,
+                profile.id,
+                "up_goetic_greed_blackheart"
+              ).canCast
+          );
+          const useDashSerenade = Boolean(
+            this.dashUseBlackSerenade &&
+              findLiveFriendlyHornOfLuxuriaBearer(
+                curStateDash,
+                ruleset,
+                profile.side
+              )
+          );
+          const useDashBestial = Boolean(
+            this.dashUseBestialCloak &&
+              uNowDash &&
+              isBestialSkinCloakAvailableThisTurn(
+                curStateDash,
+                profile,
+                uNowDash,
+                ruleset.catalog
+              )
+          );
           const effectiveDashMod = clampInt(
             this.dashDiceMod +
               (usesHolyDiesel ? 2 : 0) +
+              (useDashBh ? 1 : 0) +
+              (useDashSerenade ? 1 : 0) +
+              (useDashBestial ? 1 : 0) +
               spendBless -
               spendBlood -
               spendInfect,
             MIN_DICE_MOD,
             MAX_DICE_MOD
           );
+          if (useDashBh || useDashSerenade || useDashBestial) {
+            const dashMutDraft = structuredClone(this.store.getState());
+            if (useDashBh) {
+              spendGoeticSpellCost({
+                draft: dashMutDraft,
+                ruleset,
+                casterId: profile.id,
+                spellId: "up_goetic_greed_blackheart",
+              });
+            }
+            if (useDashSerenade) {
+              spendGoeticSpellCost({
+                draft: dashMutDraft,
+                ruleset,
+                casterId: profile.id,
+                spellId: "eq_hornofluxuria",
+                customCostOverride: 1,
+                skipRecordSpellCast: true,
+              });
+            }
+            if (useDashBestial) {
+              markBestialSkinCloakUsedThisTurn(dashMutDraft, profile.id);
+            }
+            this.store.replaceMatchState(dashMutDraft);
+          }
           let holyDieselBloodNote = "";
           if (usesHolyDiesel) {
             if (!unitHasPilgrimBloodMarkerImmunity(profile, ruleset.catalog)) {
@@ -5126,6 +5371,9 @@ export class ActivationBar {
             this.store.adjustUnitMarker(profile.id, "infection", -spendInfect);
           }
           this.dashUseHolyDiesel = false;
+          this.dashUseBlackHeart = false;
+          this.dashUseBlackSerenade = false;
+          this.dashUseBestialCloak = false;
           this.dashBlessSpent = 0;
           this.dashBloodSpent = 0;
           this.dashInfectionSpent = 0;

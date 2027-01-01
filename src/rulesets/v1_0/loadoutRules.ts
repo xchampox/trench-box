@@ -1099,6 +1099,162 @@ export function isUnitUpgradePurchased(
   return false;
 }
 
+export function isUnitEquipmentDisabled(
+  uState: UnitState | null | undefined,
+  equipmentIdOrName: string,
+  catalog?: RulesetCatalog
+): boolean {
+  const disabled = uState?.disabledEquipmentIds;
+  if (!disabled || disabled.length === 0) return false;
+  const rawLow = equipmentIdOrName.trim().toLowerCase();
+  const canon = catalog
+    ? (resolveCatalogEquipment(catalog, equipmentIdOrName)?.id ?? rawLow).toLowerCase()
+    : rawLow;
+  for (const d of disabled) {
+    const dLow = d.trim().toLowerCase();
+    if (dLow === rawLow || dLow === canon) return true;
+    if (catalog) {
+      const dCanon = (resolveCatalogEquipment(catalog, d)?.id ?? dLow).toLowerCase();
+      if (dCanon === canon || dCanon === rawLow) return true;
+    }
+  }
+  return false;
+}
+
+export function unitHasCravenVassalage(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const baseId = catalog
+    ? resolveBaseArchetypeModelId(catalog, profile)
+    : (profile.modelId ?? "").trim().toLowerCase();
+  const check = (id?: string, name?: string): boolean => {
+    const lid = (id ?? "").trim().toLowerCase();
+    const ln = normText(name ?? "");
+    return (
+      lid === "eq_cravenvassalage" ||
+      lid === "up_cravenvassalage" ||
+      lid === "up_cravenvassalage_moloch" ||
+      lid === "up_cravenvassalage_leviathan" ||
+      lid === "up_cravenvassalage_pledgedtomoloch" ||
+      lid === "up_cravenvassalage_pledgedtoleviathan" ||
+      ln.includes("craven vassalage")
+    );
+  };
+  for (const eq of profile.loadout?.equipment ?? []) {
+    if (check(eq.id, eq.name)) return true;
+  }
+  for (const eq of profile.equipment ?? []) {
+    if (check(eq, eq)) return true;
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    if (check(up.id, up.name)) return true;
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    if (check(pid, pid)) return true;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    if (check(ab.id, ab.name)) return true;
+  }
+  for (const rawAb of profile.abilities ?? []) {
+    if (check(rawAb, rawAb)) return true;
+  }
+  // Craven Vassalage is Hell Knight only; allow token detection above even if archetype is custom
+  void baseId;
+  return false;
+}
+
+export function resolveCravenVassalagePledge(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): "leviathan" | "moloch" | null {
+  const checkToken = (id?: string, name?: string): "leviathan" | "moloch" | null => {
+    const lid = (id ?? "").trim().toLowerCase();
+    const ln = normText(name ?? "");
+    if (
+      lid === "up_pledgedtomoloch" ||
+      lid === "ab_pledgedtomoloch" ||
+      lid === "up_cravenvassalage_moloch" ||
+      lid === "up_cravenvassalage_pledgedtomoloch" ||
+      ln.includes("pledged to moloch") ||
+      ((lid === "up_cravenvassalage" ||
+        lid === "eq_cravenvassalage" ||
+        ln.includes("craven vassalage")) &&
+        /\bmoloch\b/.test(ln))
+    ) {
+      return "moloch";
+    }
+    if (
+      lid === "up_pledgedtoleviathan" ||
+      lid === "ab_pledgedtoleviathan" ||
+      lid === "up_cravenvassalage_leviathan" ||
+      lid === "up_cravenvassalage_pledgedtoleviathan" ||
+      ln.includes("pledged to leviathan") ||
+      ((lid === "up_cravenvassalage" ||
+        lid === "eq_cravenvassalage" ||
+        ln.includes("craven vassalage")) &&
+        /\bleviathan\b/.test(ln))
+    ) {
+      return "leviathan";
+    }
+    return null;
+  };
+
+  for (const eq of profile.loadout?.equipment ?? []) {
+    const r = checkToken(eq.id, eq.name);
+    if (r) return r;
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    const r = checkToken(up.id, up.name);
+    if (r) return r;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    const r = checkToken(ab.id, ab.name);
+    if (r) return r;
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    const r = checkToken(pid, pid);
+    if (r) return r;
+  }
+  for (const rawAb of profile.abilities ?? []) {
+    const r = checkToken(rawAb, rawAb);
+    if (r) return r;
+  }
+  void catalog;
+  return null;
+}
+
+export function unitHasGiftedFamiliar(
+  profile: UnitProfile,
+  _catalog?: RulesetCatalog
+): boolean {
+  const check = (id?: string, name?: string): boolean => {
+    const lid = (id ?? "").trim().toLowerCase();
+    const ln = normText(name ?? "");
+    return (
+      lid === "sk_giftedfamiliar" ||
+      lid === "ab_giftedfamiliar" ||
+      ln === "gifted familiar"
+    );
+  };
+  for (const adv of profile.loadout?.advancements ?? []) {
+    if (check(adv.id, adv.name)) return true;
+  }
+  for (const ab of profile.loadout?.abilities ?? []) {
+    if (check(ab.id, ab.name)) return true;
+  }
+  for (const up of profile.loadout?.upgrades ?? []) {
+    if (check(up.id, up.name)) return true;
+  }
+  for (const rawAb of profile.abilities ?? []) {
+    if (check(rawAb, rawAb)) return true;
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    if (check(pid, pid)) return true;
+  }
+  return false;
+}
+
 export function isFirstPromotedGreedWarlock(
   state: MatchState | null | undefined,
   catalog: RulesetCatalog,
@@ -1451,7 +1607,13 @@ export function resolveEffectiveUnitKeywords(
     }
   }
 
+  // Craven Vassalage (Envy, Court p. 31): Hell Knight gains FLYING
+  if (unitHasCravenVassalage(profile, catalog)) {
+    out.add("FLYING");
+  }
+
   // Non-weapon equipment keywords (Rulebook p. 33: Other Battlekit Keywords apply to the model profile)
+  const liveUnitState = state?.units[profile.id];
   const ARMOUR_PROFILE_PASSIVE_KWS = new Set([
     "NEGATE FIRE",
     "NEGATE GAS",
@@ -1467,6 +1629,9 @@ export function resolveEffectiveUnitKeywords(
   let hasSaintsReliquary = false;
   let hasLockOfSamsonsHair = false;
   for (const eqRef of profile.loadout?.equipment ?? []) {
+    if (isUnitEquipmentDisabled(liveUnitState, eqRef.id, catalog)) {
+      continue;
+    }
     const eqLow = eqRef.id.trim().toLowerCase();
     const eqNorm = normText(eqRef.name);
     if (
@@ -1523,14 +1688,18 @@ export function resolveEffectiveUnitKeywords(
     }
   }
   const allEquipTokens: Array<{ id: string; norm: string }> = [
-    ...(profile.loadout?.equipment ?? []).map((e) => ({
-      id: e.id.trim().toLowerCase(),
-      norm: normText(e.name),
-    })),
-    ...(profile.equipment ?? []).map((e) => ({
-      id: e.trim().toLowerCase(),
-      norm: normText(e),
-    })),
+    ...(profile.loadout?.equipment ?? [])
+      .filter((e) => !isUnitEquipmentDisabled(liveUnitState, e.id, catalog))
+      .map((e) => ({
+        id: e.id.trim().toLowerCase(),
+        norm: normText(e.name),
+      })),
+    ...(profile.equipment ?? [])
+      .filter((e) => !isUnitEquipmentDisabled(liveUnitState, e, catalog))
+      .map((e) => ({
+        id: e.trim().toLowerCase(),
+        norm: normText(e),
+      })),
   ];
   let hasElixirOfAlKhidr = false;
   for (const eq of allEquipTokens) {
@@ -4194,12 +4363,23 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
   // Koraktor, the Great Tome of Hell (Rulebook p. 71): +1 Goetic slot & cross-Sin / stipulation bypass on Sorcerer
   const hasKoraktor =
     baseId === "md_sorcerer" &&
-    (profile.loadout?.equipment ?? []).some(
+    ((profile.loadout?.equipment ?? []).some(
       (e) =>
         e.id.trim().toLowerCase() === "eq_koraktorthegreattomeofhell" ||
         normText(e.name).startsWith("koraktor")
-    );
+    ) ||
+      (profile.equipment ?? []).some(
+        (e) =>
+          e.trim().toLowerCase() === "eq_koraktorthegreattomeofhell" ||
+          normText(e).startsWith("koraktor")
+      ));
   if (hasKoraktor) {
+    maxSlots += 1;
+  }
+
+  // Gifted Familiar (Diabolic Circle Patron Skill, Rulebook p. 46): +1 Goetic Power slot even from 0
+  const hasGiftedFamiliar = unitHasGiftedFamiliar(profile, catalog);
+  if (hasGiftedFamiliar) {
     maxSlots += 1;
   }
 
@@ -4208,6 +4388,11 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
   );
   if (baseId === "md_goeticwarlock") {
     innateSet.add("up_goeticportal");
+    innateSet.add("up_necroticgaze");
+  }
+  // Craven Vassalage (Pledged to Moloch, Court p. 31): innate Burning Inferno (0 slots used)
+  if (resolveCravenVassalagePledge(profile, catalog) === "moloch") {
+    innateSet.add("up_goetic_burninginferno");
   }
 
   const equippedSet = new Set<string>(innateSet);
@@ -4233,7 +4418,8 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
       "fc_courtofthesevenheadedserpent"
     ) ||
     unitKws.has("THE COURT") ||
-    baseId === "md_goeticwarlock";
+    baseId === "md_goeticwarlock" ||
+    hasGiftedFamiliar;
 
   if (!isCourtLineage && !sandboxOverride && equippedSet.size === 0) {
     return {
@@ -4329,7 +4515,13 @@ export function resolveUnitGoeticSlotsAndChoices(input: {
     const slotsFull = !isEquipped && usedPurchasable >= maxSlots;
     const zeroCostInnateOtherUnit =
       !isInnate && entry.cost === null && !sandboxOverride;
-    const effectiveStipEligible = stipEval.eligible || koraktorAllows;
+    const effectiveStipEligible =
+      stipEval.eligible ||
+      koraktorAllows ||
+      (hasGiftedFamiliar &&
+        inNormalFaction &&
+        isAnyCourtPower &&
+        entry.cost !== null);
 
     let lockReason: string | null = null;
     if (isInnate) lockReason = "Innate Goetic Power";
@@ -5487,6 +5679,9 @@ export function validateWarbandRoster(input: {
       if (mid === "md_lazaristcastigator") return "1-3";
       if (mid === "md_lazaristcommunicant") return "1-6";
     }
+    if (factionId === "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed") {
+      if (mid === "md_goeticwarlock") return "0-2";
+    }
     return undefined;
   };
   for (const m of rosterPool.inFactionModels) {
@@ -5511,10 +5706,15 @@ export function validateWarbandRoster(input: {
   for (const m of rosterPool.mercenaryModels) {
     const count = modelCounts.get(m.id.toLowerCase()) ?? 0;
     if (count === 0) continue;
-    const range = parseModelLimitRange(m.limit ?? "0-1");
+    const effMercLimit =
+      factionId === "fc_courtofthesevenheadedserpent_fv_thegoldenseatofgreed" &&
+      m.id.toLowerCase() === "md_goeticwarlock"
+        ? "0-2"
+        : m.limit ?? "0-1";
+    const range = parseModelLimitRange(effMercLimit);
     if (range && count > range.max) {
       rosterViolations.push(
-        `Mercenary "${m.name}" exceeds limit ${m.limit ?? "0-1"} (has ${count}).`
+        `Mercenary "${m.name}" exceeds limit ${effMercLimit} (has ${count}).`
       );
     }
   }
@@ -5545,7 +5745,20 @@ export function validateWarbandRoster(input: {
     }
   }
 
-  // Per-upgrade Goetic Power limits (e.g. Black Heart Limit: 2, Raining Blood Limit: 3)
+  // Per-upgrade Goetic Power limits (e.g. Black Heart Limit: 2, Raining Blood Limit: 3),
+  // honoring Koraktor, the Great Tome of Hell (Rulebook p. 71: Sorcerer's Koraktor slot ignores Limit).
+  const koraktorCountOnSide = profiles.filter((p) => {
+    const bId = resolveBaseArchetypeModelId(catalog, p);
+    if (bId !== "md_sorcerer") return false;
+    return (
+      (p.loadout?.equipment ?? []).some(
+        (e) => e.id.trim().toLowerCase() === "eq_koraktorthegreattomeofhell"
+      ) ||
+      (p.equipment ?? []).some(
+        (e) => e.trim().toLowerCase() === "eq_koraktorthegreattomeofhell"
+      )
+    );
+  }).length;
   for (const [lowUp, cnt] of upgradeCounts.entries()) {
     const upEntry = catalog.upgrades[lowUp];
     if (!upEntry) continue;
@@ -5553,7 +5766,12 @@ export function validateWarbandRoster(input: {
       const m = stip.match(/limit\s*:\s*(\d+)/i);
       if (m) {
         const lim = Number(m[1]);
-        if (cnt > lim) {
+        const effLim =
+          koraktorCountOnSide > 0 &&
+          (upEntry.powerKind === "spell" || upEntry.powerKind === "ability")
+            ? lim + koraktorCountOnSide
+            : lim;
+        if (cnt > effLim) {
           rosterViolations.push(
             `Goetic Power "${upEntry.name}" exceeds Limit: ${lim} (has ${cnt}).`
           );

@@ -51,6 +51,7 @@ export {
   resolveRulesetForcedDisplacement,
   type OthismosPushResult,
   resolveOthismosPush,
+  runForcedDisplacementPostHooks,
 } from "./combat/forcedDisplacement";
 export {
   type PreComputedCombatHitSlot,
@@ -102,6 +103,7 @@ export {
   isCombatOwnedInterruptFrame,
   resolveCombatInterruptFrame,
   drainPendingMultiStepCombat,
+  spawnFallenMartyrdomDeviceMarkerIfNeeded,
 } from "./combat/multiStepCombat";
 export {
   type RetreatFreeStrikeStepSummary,

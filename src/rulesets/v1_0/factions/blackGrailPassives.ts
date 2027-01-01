@@ -81,6 +81,10 @@ export const BLACK_GRAIL_SCRIPTED_IDS: readonly string[] = [
   "up_strain_papillalhide",
   "up_plagueknightrankplaguealmoner",
   "up_plagueknightrankofferocity",
+  "ab_commandbereavedaction",
+  "ab_commandbereaved",
+  "rl_hegemonswill",
+  "eq_parasitegrenades",
 ];
 
 export const BLACK_GRAIL_BAKED_IDS: readonly string[] = [
@@ -1621,4 +1625,69 @@ export function evaluateBlackGrailPostInjuryHooks(input: {
     attackerInfectionHeal,
     notes,
   };
+}
+
+/* ============================================================================
+ * M8B.2: Dirge `Command Bereaved ACTION` & `Parasite Grenades`
+ * ========================================================================== */
+
+export function unitIsBereaved(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId ?? "");
+  if (rawId === "md_grailthrall_bereaved") return true;
+  if (normName(profile.name).includes("bereaved")) return true;
+  if (catalog && resolveBaseArchetypeModelId(catalog, profile) === "md_grailthrall_bereaved") {
+    return true;
+  }
+  return false;
+}
+
+export function unitHasCommandBereavedAction(
+  state: MatchState | null,
+  catalog: RulesetCatalog,
+  profile: UnitProfile
+): boolean {
+  if (
+    hasToken(
+      profile,
+      catalog,
+      ["ab_commandbereavedaction", "ab_commandbereaved", "rl_hegemonswill"],
+      ["command bereaved", "command bereaved action", "hegemon s will"]
+    )
+  ) {
+    return true;
+  }
+  const effFac = normId(resolveUnitEffectiveFactionId(state, catalog, profile) ?? "");
+  const isDirge = effFac === "fc_cultoftheblackgrail_fv_dirgeofthelosthegemon";
+  if (!isDirge) return false;
+  const rawId = normId(profile.modelId ?? "");
+  const baseId = normId(resolveBaseArchetypeModelId(catalog, profile) ?? "");
+  return (
+    rawId === "md_plagueknight_executor" ||
+    rawId === "md_plagueknight" ||
+    baseId === "md_plagueknight"
+  );
+}
+
+export function isParasiteGrenadesWeapon(
+  sourceId: string | undefined | null,
+  weaponName?: string | null
+): boolean {
+  const sid = normId(sourceId ?? "");
+  if (sid === "eq_parasitegrenades") return true;
+  return normName(weaponName ?? "").includes("parasite grenade");
+}
+
+export function unitHasParasiteGrenades(
+  profile: UnitProfile,
+  catalog?: RulesetCatalog
+): boolean {
+  return hasToken(
+    profile,
+    catalog,
+    ["eq_parasitegrenades"],
+    ["parasite grenades", "parasite grenade"]
+  );
 }

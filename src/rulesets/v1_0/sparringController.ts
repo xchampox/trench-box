@@ -325,6 +325,8 @@ export function formatBotPacketHeadline(
       return `Slavemaster (${packet.command}) ${unitTag(state, packet.yokeFiendId)}`;
     case "cast_left_hand_path":
       return `Left-Hand Path (${packet.actionKind}) ${unitTag(state, packet.unitId)}`;
+    case "cast_goetic_spell":
+      return `Cast ${packet.spellId.replace(/^up_/, "").replace(/_/g, " ")} (${unitTag(state, packet.unitId)})`;
     case "unit_special_action":
       return `${packet.actionId} (${unitTag(state, packet.unitId)})`;
     case "declare_attack": {
@@ -371,6 +373,8 @@ export function formatBotPacketHeadline(
       return "Resolve Post-Damage Choice";
     case "referee_reset_activation":
       return `Referee Reset Activation (${unitTag(state, packet.unitId)})`;
+    case "use_iscariots_rope":
+      return `🪢 Unsummon (${unitTag(state, packet.unitId)})`;
     case "end_activation":
       return `End Activation (${unitTag(state, packet.unitId)})`;
     case "end_turn":
@@ -1338,6 +1342,10 @@ export function formatBotActivationStepLabel(
       return "Cast Left-Hand Path";
     case "cast_slavemaster":
       return `Slavemaster (${packet.command})`;
+    case "cast_goetic_spell": {
+      const cleaned = rawSummary.replace(/^🌀\s*/, "").replace(/^\[[^\]]+\]\s*/, "").trim();
+      return cleaned || "Cast Goetic Spell";
+    }
     case "unit_special_action": {
       const cleaned = rawSummary.replace(/^\[[^\]]+\]\s*/, "").trim();
       return cleaned || humanizeRawOutcomeEnum(packet.actionId.toUpperCase());
@@ -2094,6 +2102,7 @@ export function classifyPacketBotBeatKind(
     case "declare_attack":
     case "unit_special_action":
     case "cast_slavemaster":
+    case "cast_goetic_spell":
     case "resolve_combat_scatter":
     case "resolve_combat_pre_injury":
     case "resolve_ledge_fall":

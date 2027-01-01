@@ -49,13 +49,15 @@ import {
   isActiveJointActivationNonRisky,
 } from "../fireteamRules";
 import {
-  canCastDistinctSpell,
   collectUnitTraitTokens,
   getSideCritThreshold,
-  unitHasShroudOfBalak,
   unitHasSlothful,
   unitKnowsSpell,
 } from "../activationRules";
+import {
+  canCastGoeticSpell,
+  isBestialSkinCloakAvailableThisTurn,
+} from "../goeticRules";
 import {
   resolveCatalogModel,
   v1_0Ruleset,
@@ -139,6 +141,7 @@ import {
   isUnitSufferingBlessedFlockGuidanceRisky,
   unitHasMementoMori,
   unitHasUnusedMementoMori,
+  unitHasWhipOfGod,
   unitIsEligibleForMartyrdomPills,
 } from "../factions/trenchPilgrimsPassives";
 import {
@@ -190,6 +193,10 @@ export interface CombatAttackToggles {
   /** Optional `Piece of Silver` fixed `6` pre-roll substitution on Step 1 Action Success Roll (never Injury/Bloodbath). */
   usePieceOfSilver?: boolean;
   useBlackHeart?: boolean; // 1 Sin -> +1 DICE
+  /** `Bestial Skin Cloak` (Rulebook p. 68, 1/Turn): +1D to Melee Attack Success Roll. */
+  useBestialSkinCloakHit?: boolean;
+  /** `Bestial Skin Cloak` (Rulebook p. 68, 1/Turn): +1 INJURY DICE to Melee Attack Injury Roll. */
+  useBestialSkinCloakInjury?: boolean;
   useCharmOfAcedia?: boolean; // auto-Success if active on activation
   useTaediumRisky?: boolean; // +0 DICE, +2/+1 Sin + RISKY (Sloth DEMONIC only; disabled out of activation & on roll-less spells)
   useBloodMagic?: boolean; // 1 Sin -> +1 INJURY DICE on all hits
@@ -217,11 +224,20 @@ export interface CombatAttackToggles {
   /** Per-target injury modifiers keyed by target `unitId` (supports multi-target BLAST / splash). */
   perTargetModifiers?: Readonly<Record<string, PerTargetInjuryModifiers>>;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  serpentMoonAlreadyPaid?: boolean;
   oracleBeastCloakPreview?: boolean;
   naamahriteOpponentIgnoreArmour?: boolean;
   /** sequential multi-attack tracking */
   previousTargetId?: string | null;
   lockedSameTargetId?: string | null;
+  /** M8B.2: Optional Whip of God friendly-target `-1 INJURY DICE` toggle (defaults true when striking friendly). */
+  whipOfGodReduceInjury?: boolean;
+  /** M8B.2 (Rulebook pp. 13, 15): Out-of-activation command context disables once-per-Activation abilities & never ends active turn-owner. */
+  isOutOfActivationCommand?: boolean;
+  /** M8B.2 (Rulebook p. 15): Forced enemy Success Roll forbids spending Blood/Infection markers for `-DICE`. */
+  forbidEnemyMarkerDebuffs?: boolean;
+  /** M8B.2 (`Ruinous Gospel`): Permit single self-targeted Melee Attack against self. */
+  allowSelfTargetMelee?: boolean;
 }
 
 export interface FlatInjuryPresentationBreakdown {
@@ -315,7 +331,10 @@ export interface CombatPreviewContext {
   taediumIsOn: boolean;
   taediumArmedFromBar: boolean;
   blackHeartAvailable: boolean;
+  blackHeartFreeByMoloch?: boolean;
   bloodMagicAvailable: boolean;
+  bloodMagicFreeByMoloch?: boolean;
+  bestialSkinCloakAvailable?: boolean;
   mortalSufferingAvailable: boolean;
   mortalSufferingRecipients: { unitId: string; code: string; name: string }[];
   divingChargeBonusActive: boolean;
@@ -660,6 +679,20 @@ export function buildTargetDefenseProfile(input: {
   for (const term of pilgrimInjury.injuryTerms) {
     injuryModifiers.push(term);
   }
+  // Whip of God (TP p. 10 / PSA p. 28): striking a friendly model applies optional -1 INJURY DICE (default ON)
+  if (
+    action.isMeleeAttack &&
+    action.actionMode === "fight" &&
+    targetProfile.side === attackerProfile.side &&
+    targetProfile.id !== attackerProfile.id &&
+    unitHasWhipOfGod(attackerProfile, catalog) &&
+    toggles.whipOfGodReduceInjury !== false
+  ) {
+    injuryModifiers.push({
+      label: "Whip of God (Friendly)",
+      value: -1,
+    });
+  }
   const mercInjury = evaluateMercenariesInjuryModifiers({
     attackerState: state.units[attackerProfile.id] ?? targetState,
     targetState,
@@ -671,6 +704,17 @@ export function buildTargetDefenseProfile(input: {
   });
   for (const term of mercInjury.injuryDiceTerms) {
     injuryModifiers.push(term);
+  }
+
+  if (
+    toggles.useBestialSkinCloakInjury &&
+    action.isMeleeAttack &&
+    action.actionMode !== "torture"
+  ) {
+    injuryModifiers.push({
+      label: "Bestial Skin Cloak (+1 InjD)",
+      value: 1,
+    });
   }
 
   if (toggles.manualInjuryDiceMod) {
@@ -709,6 +753,7 @@ export function buildTargetDefenseProfile(input: {
 
   const surgicalStrikeIgnore = Boolean(
     toggles.useSurgicalStrike &&
+      !toggles.isOutOfActivationCommand &&
       action.isMeleeAttack &&
       action.actionMode !== "torture"
   );
@@ -733,24 +778,27 @@ export function buildTargetDefenseProfile(input: {
           mercInjury.critIgnoreArmour))
   );
 
-  // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER)
+  // Blessing of the Serpent Moon (Sorcerer defender: 2/4/6 Sin -> -1/-2/-3 INJURY MODIFIER; Brand of Moloch -> FREE 6)
   let serpentMoonMaxSin: 0 | 2 | 4 | 6 = 0;
-  if (unitKnowsSpell(targetProfile, catalog, "up_blessingoftheserpentmoon")) {
-    const sinPool = planDefaultSinDeductions(
-      state,
-      ruleset,
-      targetProfile.side,
-      targetProfile.id,
-      1
-    ).totalAvailable;
-    if (sinPool >= 6) serpentMoonMaxSin = 6;
-    else if (sinPool >= 4) serpentMoonMaxSin = 4;
-    else if (sinPool >= 2) serpentMoonMaxSin = 2;
-  }
-  const actualSerpentSin = Math.min(
-    serpentMoonMaxSin,
-    toggles.serpentMoonSinSpent ?? 0
+  const smCheck = canCastGoeticSpell(
+    state,
+    ruleset,
+    targetProfile.id,
+    "up_blessingoftheserpentmoon",
+    { requestedTier: 2 }
   );
+  if (smCheck.canCast) {
+    if (smCheck.freeByBrandOfMoloch || smCheck.totalAvailableFuel >= 6) {
+      serpentMoonMaxSin = 6;
+    } else if (smCheck.totalAvailableFuel >= 4) {
+      serpentMoonMaxSin = 4;
+    } else if (smCheck.totalAvailableFuel >= 2) {
+      serpentMoonMaxSin = 2;
+    }
+  }
+  const actualSerpentSin = toggles.serpentMoonAlreadyPaid
+    ? Math.min(6, Math.max(0, toggles.serpentMoonSinSpent ?? 0))
+    : Math.min(serpentMoonMaxSin, toggles.serpentMoonSinSpent ?? 0);
   const rawDefenderReactionFlatMod = -Math.floor(actualSerpentSin / 2);
 
   // Lust Desecrated Saint `Penetrating Gaze` (<=4.0"): strips enemy negative -INJURY MODIFIERS unless IMPERVIOUS
@@ -948,26 +996,14 @@ export function buildTargetDefenseProfile(input: {
   const maxExtraBloodDice = markerPool.maxExtraBloodDice;
   const maxExtraInfectionDice = markerPool.maxExtraInfectionDice;
 
-  // Oracle Beast Cloak (3 Sin, once per Turn)
-  const hasOracleCloak = unitKnowsSpell(
-    targetProfile,
-    catalog,
+  // Oracle Beast Cloak (3 Sin, once per Turn, blocked by Bestial Skin Cloak)
+  const oracleCheck = canCastGoeticSpell(
+    state,
+    ruleset,
+    targetProfile.id,
     "up_oraclebeastcloak"
   );
-  const oracleSinPlan = hasOracleCloak
-    ? planDefaultSinDeductions(
-        state,
-        ruleset,
-        targetProfile.side,
-        targetProfile.id,
-        3
-      )
-    : null;
-  const oracleBeastCloakAvailable = Boolean(
-    hasOracleCloak &&
-      targetState.oracleCloakUsedTurn !== state.turn &&
-      oracleSinPlan?.canAfford
-  );
+  const oracleBeastCloakAvailable = oracleCheck.canCast;
 
   // Perversion of God's Laws: opponent choice whenever DEMONIC Court target (or Goetic Warlock in Court) has >= 1 Sin
   const targetIsNonWarlockMerc =
@@ -2035,6 +2071,79 @@ export function evaluateAttack(
     }
   }
 
+  // M8B.3a: `Call of the Flesh` (Lust, Court p. 25) turn-long attack ban against the spellcaster
+  if (
+    targetUnit &&
+    (action.isRangedAttack || action.isMeleeAttack) &&
+    attackerState.flags.includes(
+      `forbid_attack_target:${targetUnit.profile.id}:${state.turn}`
+    )
+  ) {
+    legality.legal = false;
+    legality.reason = `Call of the Flesh: [${attackerProfile.code}] cannot target [${targetUnit.profile.code}] with Ranged or Melee Attacks this Turn.`;
+  }
+
+  // M8B.2: `Whip of God` friendly melee targeting (Castigator / Lazarist Castigator ≤1" friendly non-self)
+  if (
+    action.isMeleeAttack &&
+    action.actionMode === "fight" &&
+    targetUnit &&
+    targetUnit.profile.side === attackerProfile.side &&
+    targetUnit.profile.id !== attackerProfile.id &&
+    unitHasWhipOfGod(attackerProfile, catalog)
+  ) {
+    if (isUnitNonBlocking(targetUnit.state, ruleset.statusFlags)) {
+      legality.legal = false;
+      legality.reason = "Target is Out of Action.";
+    } else {
+      const trueGeo = computeTrueTargetGapAndLos(targetUnit);
+      legality.gap2D = trueGeo.gap2D;
+      legality.gap3D = trueGeo.gap3D;
+      legality.losStatus = trueGeo.losStatus;
+      if (trueGeo.gap3D <= (ruleset.movement.meleeRangeInches ?? 1.0) + 1e-4) {
+        legality.legal = true;
+        legality.reason = null;
+      } else {
+        legality.legal = false;
+        legality.reason = `Whip of God: friendly target [${targetUnit.profile.code}] is beyond 1.0" (${trueGeo.gap3D.toFixed(1)}").`;
+      }
+    }
+  }
+
+  // M8B.2: `Ruinous Gospel` self-targeted Melee Attack (`allowSelfTargetMelee`)
+  if (
+    toggles.allowSelfTargetMelee &&
+    action.isMeleeAttack &&
+    targetUnit &&
+    targetUnit.profile.id === attackerProfile.id
+  ) {
+    legality.gap2D = 0;
+    legality.gap3D = 0;
+    legality.losStatus = "CLEAR";
+    legality.legal = !isUnitNonBlocking(targetUnit.state, ruleset.statusFlags);
+    legality.reason = legality.legal ? null : "Target is Out of Action.";
+  }
+
+  // M8B.2: `Tartarus Claws` `Harrowing Assault` bonus Fight must target a different enemy than the downed/killed victim
+  if (
+    legality.legal &&
+    action.isMeleeAttack &&
+    targetUnit &&
+    state.activeActivation?.unitId === attackerProfile.id
+  ) {
+    const haBonus = state.activeActivation.appliedTriggers.find((t) =>
+      t.startsWith("harrowing_assault_bonus_fight:")
+    );
+    if (haBonus) {
+      const excludedVictimId = haBonus.slice("harrowing_assault_bonus_fight:".length);
+      if (excludedVictimId && targetUnit.profile.id === excludedVictimId) {
+        legality.legal = false;
+        legality.reason =
+          "Harrowing Assault bonus Fight ACTION must target a different enemy model.";
+      }
+    }
+  }
+
   // Trench Mortar (`High Trajectory`, TP p. 17): target model or ground point cannot be within 6"
   if (
     legality.legal &&
@@ -2814,12 +2923,14 @@ export function evaluateAttack(
       oppSideForOverindulgence,
       targetUnit?.profile ?? null
     );
-    const atkSpend = resolveOpponentSuccessRollMarkerSpend({
-      pools: atkPools,
-      requestedBlood: toggles.attackerBloodSpentByOpponent,
-      requestedInfection: toggles.attackerInfectionSpentByOpponent,
-      oppHasOverindulgence,
-    });
+    const atkSpend = toggles.forbidEnemyMarkerDebuffs
+      ? { bloodSpent: 0, infectionSpent: 0 }
+      : resolveOpponentSuccessRollMarkerSpend({
+          pools: atkPools,
+          requestedBlood: toggles.attackerBloodSpentByOpponent,
+          requestedInfection: toggles.attackerInfectionSpentByOpponent,
+          oppHasOverindulgence,
+        });
     if (atkSpend.bloodSpent > 0) {
       actionModifiers.push({
         label: `Blood Spent on Attacker (${atkSpend.bloodSpent})`,
@@ -2848,7 +2959,21 @@ export function evaluateAttack(
     }
 
     if (toggles.useBlackHeart) {
-      actionModifiers.push({ label: "Black Heart (1 Sin)", value: 1 });
+      actionModifiers.push({ label: "Black Heart", value: 1 });
+    }
+
+    if (
+      toggles.useBestialSkinCloakHit &&
+      action.isMeleeAttack &&
+      action.actionMode !== "torture" &&
+      isBestialSkinCloakAvailableThisTurn(
+        state,
+        attackerProfile,
+        attackerState,
+        catalog
+      )
+    ) {
+      actionModifiers.push({ label: "Bestial Skin Cloak (1/Turn)", value: 1 });
     }
 
     if (toggles.manualActionDiceMod) {
@@ -3012,13 +3137,21 @@ export function evaluateAttack(
       1
     ).totalAvailable - baseSpellSinCost;
 
-  const hasBlackHeart = unitKnowsSpell(
-    attackerProfile,
-    catalog,
-    "up_goetic_greed_blackheart"
+  const bhSpellCheck = canCastGoeticSpell(
+    state,
+    ruleset,
+    attackerId,
+    "up_goetic_greed_blackheart",
+    { excludePrimaryTargetId: targetUnit?.profile.id ?? null }
   );
-  const blackHeartAvailable =
-    effectiveRollKind === "2d6" && hasBlackHeart && sinAvailAfterBase >= 1;
+  const blackHeartFreeByMoloch = Boolean(
+    bhSpellCheck.freeByBrandOfMoloch && baseSpellSinCost === 0
+  );
+  const blackHeartAvailable = Boolean(
+    effectiveRollKind === "2d6" &&
+      bhSpellCheck.canCast &&
+      (blackHeartFreeByMoloch || sinAvailAfterBase >= 1)
+  );
   const effectiveBlackHeart = Boolean(
     toggles.useBlackHeart && blackHeartAvailable
   );
@@ -3035,30 +3168,53 @@ export function evaluateAttack(
         )
       : 0;
 
-  const hasBloodMagic = unitKnowsSpell(
+  const bloodMagicAlreadyCast = Boolean(
+    state.activeActivation?.unitId === attackerId &&
+      !state.activeActivation.refereeOverride &&
+      state.activeActivation.spellsCastIds.includes("up_bloodmagic")
+  );
+  const attackerKnowsBloodMagic = unitKnowsSpell(
     attackerProfile,
     catalog,
     "up_bloodmagic"
   );
-  const bloodMagicCastAllowed =
-    !activeActForAttacker ||
-    canCastDistinctSpell(
-      activeActForAttacker.spellsCastIds,
-      "up_bloodmagic",
-      unitHasShroudOfBalak(attackerProfile, catalog),
-      activeActForAttacker.refereeOverride
-    ).allowed;
+  const bmSpellCheck = canCastGoeticSpell(
+    state,
+    ruleset,
+    attackerId,
+    "up_bloodmagic",
+    { excludePrimaryTargetId: targetUnit?.profile.id ?? null }
+  );
+  const bloodMagicFreeByMoloch = Boolean(
+    bmSpellCheck.freeByBrandOfMoloch &&
+      baseSpellSinCost === 0 &&
+      !effectiveBlackHeart
+  );
   const sinAvailBeforeInjury =
     sinAvailAfterBase -
-    (effectiveBlackHeart ? 1 : 0) +
+    (effectiveBlackHeart && !blackHeartFreeByMoloch ? 1 : 0) +
     pendingTaediumSinCredit;
-  const bloodMagicAvailable =
+  const bloodMagicAvailable = Boolean(
     action.actionMode !== "torture" &&
-    !action.isRainingBlood &&
-    !action.isDispassionateGaze &&
-    hasBloodMagic &&
-    bloodMagicCastAllowed &&
-    sinAvailBeforeInjury >= 1;
+      !action.isRainingBlood &&
+      !action.isDispassionateGaze &&
+      !action.isNecroticGaze &&
+      attackerKnowsBloodMagic &&
+      !bloodMagicAlreadyCast &&
+      (bmSpellCheck.canCast ||
+        bloodMagicFreeByMoloch ||
+        (pendingTaediumSinCredit > 0 && sinAvailBeforeInjury >= 1))
+  );
+  const bestialSkinCloakAvailable = Boolean(
+    action.isMeleeAttack &&
+      action.actionMode !== "torture" &&
+      isBestialSkinCloakAvailableThisTurn(
+        state,
+        attackerProfile,
+        attackerState,
+        catalog
+      )
+  );
 
   // Mortal Suffering (Base Court ONLY; excludes non-Warlock MERCENARY per Page 5 & Page 13)
   // OR Greed `Avaritian Audit` (friendly DEMONIC activation vs Weregild-qualifying enemy)
@@ -3491,7 +3647,10 @@ export function evaluateAttack(
     taediumIsOn,
     taediumArmedFromBar,
     blackHeartAvailable,
+    blackHeartFreeByMoloch,
     bloodMagicAvailable,
+    bloodMagicFreeByMoloch,
+    bestialSkinCloakAvailable,
     mortalSufferingAvailable,
     mortalSufferingRecipients,
     divingChargeBonusActive,

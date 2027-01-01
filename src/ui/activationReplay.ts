@@ -158,6 +158,9 @@ export function shallowCloneReplayState(state: MatchState): MatchState {
     jointActivation: state.jointActivation
       ? structuredClone(state.jointActivation)
       : null,
+    ...(state.forcedNextActivation
+      ? { forcedNextActivation: { ...state.forcedNextActivation } }
+      : {}),
     pendingReaction: state.pendingReaction
       ? structuredClone(state.pendingReaction)
       : null,

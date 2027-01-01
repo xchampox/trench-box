@@ -50,7 +50,9 @@ import type {
 import { formatToastActionOutcome, formatDiceRollBreakdown } from "../diceToastFormat";
 import {
   buildBlackGrailShieldInterruptFrame,
+  buildDirectionalForcedMoveFrame,
   buildEyeOfGodInterruptFrame,
+  buildHarrowingAssaultFrame,
   buildHitSwapInterruptFrame,
   buildTalismanInterruptFrame,
   canOfferEyeOfGodReroll,
@@ -64,11 +66,11 @@ import {
   type HitSwapCandidate,
   type UnspentTalismanSpec,
 } from "../interruptRules";
+import { canUnitBeForcedMoved } from "./keywordsAndArmour";
 import { runForcedDisplacementPostHooks } from "./forcedDisplacement";
 import { executeRetreatFreeStrikes } from "./retreatFreeStrikes";
 import { isActiveJointActivationNonRisky } from "../fireteamRules";
 import {
-  canCastDistinctSpell,
   closeInProgressMovementActions,
   collectUnitTraitTokens,
   computeChargeMoveAllowance,
@@ -76,9 +78,7 @@ import {
   computeStandardMoveAllowance,
   resolveEffectiveUnitMoveCharacteristic,
   spellUsesCastSpellAction,
-  unitHasShroudOfBalak,
   unitHasUnholyTrinket,
-  unitKnowsSpell,
   validateSinDeductions,
 } from "../activationRules";
 import {
@@ -86,6 +86,14 @@ import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "../loadoutRules";
+import {
+  BRAND_OF_MOLOCH_FREE_SPELL_TRIGGER,
+  canCastGoeticSpell,
+  hasBrandOfMolochFreeSpell,
+  isBestialSkinCloakAvailableThisTurn,
+  markBestialSkinCloakUsedThisTurn,
+  spendGoeticSpellCost,
+} from "../goeticRules";
 import { unitHasSurgicalStrike } from "../passiveModifiers";
 import {
   evaluateUnitStuntModifiers,
@@ -103,16 +111,19 @@ import {
 import {
   getOpponentSpendableSuccessRollPools,
   getTargetInjuryMarkerPool,
+  isParasiteGrenadesWeapon,
   resolveOpponentSuccessRollMarkerSpend,
   unitHasParasiteHost,
 } from "../factions/blackGrailPassives";
 import {
+  isAtonementBellWeapon,
   unitBlocksOpponentBloodSpendOnAttack,
   unitHasEireBerserker,
   unitHasSupremePontiffsCrucifix,
 } from "../factions/newAntiochPassives";
 import {
   clearBrokenStealthFlagsOnDraft,
+  isTartarusClawsWeapon,
   STEALTH_FLAGS,
   unitHasStealthFlag,
 } from "../factions/hereticLegionPassives";
@@ -121,10 +132,15 @@ import {
   shouldTriggerBlessedMillstoneUnburden,
   shouldTrenchantGaleroGrantPreInjuryBlessing,
   unitHasActiveSacrificialLamb,
+  unitHasMartyrdomDevice,
   unitHasPilgrimBloodMarkerImmunity,
+  unitHasWhipOfGod,
   type KnightlyCodeWoundedAllyOption,
 } from "../factions/trenchPilgrimsPassives";
-import { isGoeticWarlockInHereticWarband } from "../factions/mercenariesPassives";
+import {
+  isGoeticWarlockInHereticWarband,
+  unitHasMartyrdomCompanion,
+} from "../factions/mercenariesPassives";
 import { findUnitProfile, listAllBoardUnits } from "./keywordsAndArmour";
 import {
   buildStateWithPendingSinDeltas,
@@ -427,6 +443,7 @@ export function isNoInjuryRollAttack(
   if (
     action.actionMode === "torture" ||
     action.isTormentorChain ||
+    action.isAtonementBell ||
     action.isNecroticGaze ||
     action.isRainingBlood ||
     action.isDispassionateGaze ||
@@ -545,6 +562,39 @@ function adjustDraftMarker(
   else u.markers[markerId] = next;
 }
 
+export function spawnFallenMartyrdomDeviceMarkerIfNeeded(
+  draft: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): boolean {
+  const u = draft.units[unitId];
+  const prof = findUnitProfile(draft, unitId);
+  if (!u || !prof) return false;
+  if (!u.flags.includes("ooa")) return false;
+  if (
+    u.flags.includes("martyrdom_device_spent") ||
+    u.flags.includes("awaited_morale_exempt")
+  ) {
+    return false;
+  }
+  const hasDevice =
+    unitHasMartyrdomDevice(prof, ruleset.catalog) ||
+    unitHasMartyrdomCompanion(prof, ruleset.catalog);
+  if (!hasDevice) return false;
+  const markerId = `martyrdom_marker_${unitId}`;
+  if (draft.scenarioMarkers.some((m) => m.id === markerId)) return false;
+  draft.scenarioMarkers.push({
+    id: markerId,
+    label: `💣 Martyrdom Device (${prof.code})`,
+    kind: "interactable",
+    x: roundCoord(u.x),
+    y: roundCoord(u.y),
+    z: roundCoord(u.z),
+    controlledBy: prof.side,
+  });
+  return true;
+}
+
 function applyDraftUnitDelta(
   draft: MatchState,
   ruleset: RulesetConstants,
@@ -566,6 +616,7 @@ function applyDraftUnitDelta(
   if (u.flags.includes("ooa")) {
     u.flags = u.flags.filter((f) => f !== "down");
     syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
+    spawnFallenMartyrdomDeviceMarkerIfNeeded(draft, ruleset, delta.unitId);
   }
   if (typeof delta.setOracleCloakUsedTurn === "number") {
     u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
@@ -1281,16 +1332,9 @@ function buildPreInjuryEvaluation(input: {
 
   const bloodMagicAvailable = Boolean(
     injuryHitSlots.length > 0 &&
-      unitKnowsSpell(attackerProfile, ruleset.catalog, "up_bloodmagic") &&
-      (draft.activeActivation?.unitId !== fin.attackerId ||
-        canCastDistinctSpell(
-          draft.activeActivation.spellsCastIds,
-          "up_bloodmagic",
-          unitHasShroudOfBalak(attackerProfile, ruleset.catalog),
-          draft.activeActivation.refereeOverride
-        ).allowed) &&
-      planDefaultSinDeductions(draft, ruleset, attackerSide, fin.attackerId, 1)
-        .canAfford
+      canCastGoeticSpell(draft, ruleset, fin.attackerId, "up_bloodmagic", {
+        excludePrimaryTargetId: fin.effectiveTargetUnitId ?? null,
+      }).canCast
   );
 
   const bowOfLetheAvailable = Boolean(
@@ -1589,10 +1633,15 @@ function finalizeDeferredCombatSubAttack(input: {
 
   const attackerProf = findUnitProfile(draft, fin.attackerId);
   const act = draft.activeActivation;
+  const isOutOfActivationCmd = Boolean(fin.toggles?.isOutOfActivationCommand);
   let endsReason: string | null = null;
   let talismanPrompted = false;
 
-  if (attackerSelfIncapacitated) {
+  if (isOutOfActivationCmd) {
+    // Rulebook p. 13 Law 4: failing a Risky roll or RELOAD during an out-of-activation
+    // commanded ACTION ends ONLY that out-of-activation command, never the active turn-owner.
+    endsReason = null;
+  } else if (attackerSelfIncapacitated) {
     endsReason = "Attacker incapacitated by self-hit";
   } else if (fin.puntGunOverchargeExecuted) {
     endsReason = "Punt Gun Overcharge completed";
@@ -1651,7 +1700,7 @@ function finalizeDeferredCombatSubAttack(input: {
   }
 
   let endedAttackerActivation = false;
-  if (act && act.unitId === fin.attackerId) {
+  if (!isOutOfActivationCmd && act && act.unitId === fin.attackerId) {
     // RAW non-BG3 cross-partner movement closure: Partner B committing an attack closes Partner A's in-progress movement
     if (act.fireteamPartnerSnapshot) {
       if (
@@ -1758,7 +1807,7 @@ function finalizeDeferredCombatSubAttack(input: {
       if (spellUsesCastSpellAction(fin.sourceId, ruleset.catalog)) {
         closeInProgressMovementActions(act, "cast_spell");
       }
-      if (!act.spellsCastIds.includes(fin.sourceId)) {
+      if (fin.subAttackIndex <= 1) {
         act.spellsCastIds.push(fin.sourceId);
       }
     }
@@ -1795,6 +1844,12 @@ function finalizeDeferredCombatSubAttack(input: {
       if (k && !act.appliedTriggers.includes(k)) {
         act.appliedTriggers.push(k);
       }
+    }
+
+    if (fin.actionMode === "fight") {
+      act.appliedTriggers = act.appliedTriggers.filter(
+        (t) => !t.startsWith("harrowing_assault_bonus_fight:")
+      );
     }
 
     const selfU = draft.units[fin.attackerId];
@@ -1892,6 +1947,162 @@ function finalizeDeferredCombatSubAttack(input: {
     }
   }
 
+  // M8B.2 Post-Hit / Post-Damage Hooks:
+  // 1. `Whip of God`: friendly Melee OoA banks +1D for Warband's next Morale Check
+  // 2. `Atonement Bell` (`Channelled Sorrow`): hit pushes D3" directional forced move
+  // 3. `Parasite Grenades` (`Terrifying Hallucinations`): hit pushes 3" directional forced move
+  // 4. `Tartarus Claws` (`Harrowing Assault`): once/Turn 3" reposition + bonus Fight on Down/OoA
+  const attackLanded =
+    fin.actionOutcome === "SUCCESS" ||
+    fin.actionOutcome === "CRITICAL" ||
+    fin.actionOutcome === "AUTO_SUCCESS";
+  const resolvedHitIds =
+    hitTargetIds && hitTargetIds.length > 0
+      ? hitTargetIds
+      : attackLanded && (fin.effectiveTargetUnitId ?? fin.targetUnitId)
+      ? [(fin.effectiveTargetUnitId ?? fin.targetUnitId)!]
+      : [];
+
+  if (attackerProf && resolvedHitIds.length > 0) {
+    // 1. Whip of God Morale D6 bank
+    if (
+      fin.isMeleeAttack &&
+      fin.actionMode === "fight" &&
+      unitHasWhipOfGod(attackerProf, ruleset.catalog)
+    ) {
+      for (const tid of resolvedHitIds) {
+        if (tid === attackerProf.id) continue;
+        const tp = findUnitProfile(draft, tid);
+        const tu = draft.units[tid];
+        if (
+          tp &&
+          tu &&
+          tp.side === attackerProf.side &&
+          tu.flags.includes("ooa") &&
+          !tu.flags.includes("whip_of_god_counted")
+        ) {
+          tu.flags.push("whip_of_god_counted");
+          draft.sidePools[attackerProf.side].whipOfGodMoraleDice =
+            Math.max(
+              0,
+              Math.round(draft.sidePools[attackerProf.side].whipOfGodMoraleDice ?? 0)
+            ) + 1;
+        }
+      }
+    }
+
+    // 2. Atonement Bell (`Channelled Sorrow`) D3" directional forced move
+    if (
+      attackLanded &&
+      isAtonementBellWeapon(fin.sourceId, fin.shortLabel)
+    ) {
+      const rngBell = nextDeterministicMatchRng(
+        draft,
+        `atonement_bell_${fin.attackerId}_s${fin.subAttackIndex}`
+      );
+      for (const tid of resolvedHitIds) {
+        const tp = findUnitProfile(draft, tid);
+        const tu = draft.units[tid];
+        if (
+          !tp ||
+          !tu ||
+          isUnitNonBlocking(tu, ruleset.statusFlags) ||
+          tu.flags.includes("down") ||
+          !canUnitBeForcedMoved(tp, ruleset.catalog)
+        ) {
+          continue;
+        }
+        const d3 = Math.floor(rngBell() * 3) + 1;
+        pushInterruptFrame(
+          draft,
+          buildDirectionalForcedMoveFrame({
+            frameId: makeId("int_bell", draft),
+            dedupKey: `bell_move:${draft.turn}:${fin.attackerId}:${tid}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+            controllerSide: attackerProf.side,
+            actorProfile: attackerProf,
+            movedProfile: tp,
+            maxInches: d3,
+            sourceLabel: "Atonement Bell (Channelled Sorrow)",
+          })
+        );
+      }
+    }
+
+    // 3. Parasite Grenades (`Terrifying Hallucinations`) 3" directional forced move after Injury Roll
+    if (
+      attackLanded &&
+      isParasiteGrenadesWeapon(fin.sourceId, fin.shortLabel)
+    ) {
+      for (const tid of resolvedHitIds) {
+        const tp = findUnitProfile(draft, tid);
+        const tu = draft.units[tid];
+        if (
+          !tp ||
+          !tu ||
+          isUnitNonBlocking(tu, ruleset.statusFlags) ||
+          tu.flags.includes("down") ||
+          !canUnitBeForcedMoved(tp, ruleset.catalog)
+        ) {
+          continue;
+        }
+        pushInterruptFrame(
+          draft,
+          buildDirectionalForcedMoveFrame({
+            frameId: makeId("int_para", draft),
+            dedupKey: `parasite_move:${draft.turn}:${fin.attackerId}:${tid}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+            controllerSide: attackerProf.side,
+            actorProfile: attackerProf,
+            movedProfile: tp,
+            maxInches: 3,
+            sourceLabel: "Parasite Grenades (Terrifying Hallucinations)",
+          })
+        );
+      }
+    }
+
+    // 4. Tartarus Claws (`Harrowing Assault`) once/Turn 3" follow-up + bonus Fight on Down/OoA
+    if (
+      attackLanded &&
+      !isOutOfActivationCmd &&
+      fin.isMeleeAttack &&
+      isTartarusClawsWeapon(fin.sourceId, fin.shortLabel)
+    ) {
+      const atkU = draft.units[attackerProf.id];
+      const turnFlag = `harrowing_assault_turn_${draft.turn}`;
+      if (
+        atkU &&
+        !isUnitNonBlocking(atkU, ruleset.statusFlags) &&
+        !atkU.flags.includes("down") &&
+        !atkU.flags.includes(turnFlag) &&
+        draft.activeActivation?.unitId === attackerProf.id &&
+        !endedAttackerActivation
+      ) {
+        const downedOrKilledEnemyId = resolvedHitIds.find((tid) => {
+          const tp = findUnitProfile(draft, tid);
+          const tu = draft.units[tid];
+          return Boolean(
+            tp &&
+              tu &&
+              tp.side !== attackerProf.side &&
+              (tu.flags.includes("down") || tu.flags.includes("ooa"))
+          );
+        });
+        if (downedOrKilledEnemyId) {
+          const victimProf = findUnitProfile(draft, downedOrKilledEnemyId)!;
+          pushInterruptFrame(
+            draft,
+            buildHarrowingAssaultFrame({
+              frameId: makeId("int_ha", draft),
+              dedupKey: `harrowing_assault:${draft.turn}:${attackerProf.id}:${downedOrKilledEnemyId}`,
+              attackerProfile: attackerProf,
+              victimProfile: victimProf,
+            })
+          );
+        }
+      }
+    }
+  }
+
   checkImmediateTableWipe(draft, ruleset);
 
   const nextSubAttackRecommended =
@@ -1944,6 +2155,7 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
   step2Selection: {
     useBloodMagic?: boolean;
     bloodMagicSinDeductions?: readonly { unitId: string; amount: number }[];
+    useBestialSkinCloakInjury?: boolean;
     bowOfLetheMode?: "injury_dice" | "ignore_armour";
     useSurgicalStrike?: boolean;
     useVileFerment?: boolean;
@@ -2095,6 +2307,9 @@ function proceedFromPreInjuryToInjuryAndPostDamage(input: {
     toggles: {
       ...fin.toggles,
       useBloodMagic: effectiveUseBloodMagic,
+      ...(step2Selection.useBestialSkinCloakInjury
+        ? { useBestialSkinCloakInjury: true }
+        : {}),
       ...(effectiveBowMode ? { bowOfLetheMode: effectiveBowMode } : {}),
       useSurgicalStrike: effectiveSurgicalStrike,
       useVileFerment: effectiveVileFerment,
@@ -2816,13 +3031,22 @@ export function startMultiStepCombatSubAttack(
       rangeInches: preview.legality.gap3D,
     };
 
+    const noInjHitIds =
+      plan.targetInjuries.length > 0
+        ? plan.targetInjuries.map((t) => t.targetProfile.id)
+        : plan.actionRoll &&
+          plan.actionRoll.outcome !== "FAIL" &&
+          plan.actionRoll.outcome !== "FUMBLE" &&
+          input.targetUnitId
+        ? [input.targetUnitId]
+        : [];
     const finalRes = finalizeDeferredCombatSubAttack({
       draft,
       ruleset,
       fin,
       attackerSelfIncapacitated: false,
       bloodMagicCastSpent: false,
-      hitTargetIds: plan.targetInjuries.map((t) => t.targetProfile.id),
+      hitTargetIds: noInjHitIds,
     });
     const isFail =
       plan.actionRoll?.outcome === "FAIL" ||
@@ -2982,13 +3206,48 @@ export function startMultiStepCombatSubAttack(
   }
 
   // 1b. Hit-stage Sin cost (Spell base Sin + Black Heart 1 Sin — NEVER Blood Magic here!)
-  let preRollSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
-  if (
+  const baseMolochFreeMs = Boolean(
+    subIdx === 1 &&
+      (action.sinCostFixed ?? 0) > 0 &&
+      (action.freeByBrandOfMoloch || hasBrandOfMolochFreeSpell(draft, attackerId))
+  );
+  let preRollSinCost =
+    subIdx === 1 ? (baseMolochFreeMs ? 0 : action.sinCostFixed ?? 0) : 0;
+  const bhUsedMs = Boolean(
     toggles.useBlackHeart &&
-    preview.blackHeartAvailable &&
-    preview.effectiveRollKind === "2d6"
-  ) {
+      preview.blackHeartAvailable &&
+      preview.effectiveRollKind === "2d6"
+  );
+  const bhMolochFreeMs = Boolean(
+    !baseMolochFreeMs && bhUsedMs && preview.blackHeartFreeByMoloch
+  );
+  if (bhUsedMs && !bhMolochFreeMs) {
     preRollSinCost += 1;
+  }
+  if (
+    (baseMolochFreeMs || bhMolochFreeMs) &&
+    draft.activeActivation?.unitId === attackerId
+  ) {
+    draft.activeActivation.appliedTriggers =
+      draft.activeActivation.appliedTriggers.filter(
+        (t) => t !== BRAND_OF_MOLOCH_FREE_SPELL_TRIGGER
+      );
+  }
+  if (bhUsedMs && draft.activeActivation?.unitId === attackerId) {
+    draft.activeActivation.spellsCastIds.push("up_goetic_greed_blackheart");
+  }
+  if (
+    toggles.useBestialSkinCloakHit &&
+    action.isMeleeAttack &&
+    action.actionMode !== "torture" &&
+    isBestialSkinCloakAvailableThisTurn(
+      draft,
+      attackerProfile,
+      draft.units[attackerId],
+      ruleset.catalog
+    )
+  ) {
+    markBestialSkinCloakUsedThisTurn(draft, attackerId);
   }
   if (preRollSinCost > 0) {
     const defaultMarker = isGoeticWarlockInHereticWarband(
@@ -4648,6 +4907,7 @@ export function resolveMultiStepCombatPreInjury(input: {
   reactionId?: string;
   useBloodMagic?: boolean;
   bloodMagicSinDeductions?: readonly { unitId: string; amount: number }[];
+  useBestialSkinCloakInjury?: boolean;
   bowOfLetheMode?: "injury_dice" | "ignore_armour";
   useSurgicalStrike?: boolean;
   useVileFerment?: boolean;
@@ -4717,6 +4977,7 @@ export function resolveMultiStepCombatPreInjury(input: {
     step2Selection: {
       useBloodMagic: input.useBloodMagic,
       bloodMagicSinDeductions: input.bloodMagicSinDeductions,
+      useBestialSkinCloakInjury: input.useBestialSkinCloakInjury,
       bowOfLetheMode: input.bowOfLetheMode,
       useSurgicalStrike: input.useSurgicalStrike,
       useVileFerment: input.useVileFerment,
@@ -4903,12 +5164,15 @@ export function resolveMultiStepCombatLedgeFall(input: {
   if (stuntMods.actualInfectionSpent > 0) {
     adjustDraftMarker(draft, input.ruleset, chk.unitId, "infection", -stuntMods.actualInfectionSpent);
   }
-  if (stuntMods.blackHeartApplied && stuntMods.sinDeductions.length > 0) {
-    for (const sd of stuntMods.sinDeductions) {
-      if (sd.amount > 0) {
-        adjustDraftMarker(draft, input.ruleset, sd.unitId, "sin", -sd.amount);
-      }
-    }
+  if (stuntMods.blackHeartApplied) {
+    spendGoeticSpellCost({
+      draft,
+      ruleset: input.ruleset,
+      casterId: chk.unitId,
+      spellId: "up_goetic_greed_blackheart",
+      donorDeductions:
+        stuntMods.sinDeductions.length > 0 ? stuntMods.sinDeductions : undefined,
+    });
   }
 
   let silverUsedOnLedgeSave = false;

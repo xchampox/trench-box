@@ -35,7 +35,6 @@ import type {
 } from "../../engine/types";
 import {
   collectUnitTraitTokens,
-  getEligibleSinDonors,
   isWithinOpposingChoristerAura,
   reconcileSinDonorAllocation,
   sinAllocationMapToDeductions,
@@ -47,6 +46,11 @@ import {
 } from "./combat/keywordsAndArmour";
 import { planDefaultSinDeductions } from "./combat/actionExtractor";
 import { isTargetInOpposingSlothSoporificSmog } from "./combat/previewAndOdds";
+import {
+  canCastGoeticSpell,
+  hasBrandOfMolochFreeSpell,
+  unitHasActiveBestialSkinCloak,
+} from "./goeticRules";
 import {
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
@@ -339,9 +343,11 @@ export function buildEnvironmentalTargetDefenseSpec(
     tokens.names.has("oracle beast cloak");
   const canAffordOracle =
     hasOracle &&
+    !unitHasActiveBestialSkinCloak(profile, uState, catalog) &&
     uState.oracleCloakUsedTurn !== state.turn &&
-    planDefaultSinDeductions(state, ruleset, profile.side, profile.id, 3)
-      .canAfford;
+    (hasBrandOfMolochFreeSpell(state, profile.id) ||
+      planDefaultSinDeductions(state, ruleset, profile.side, profile.id, 3)
+        .canAfford);
 
   const isAlreadyDown =
     opts?.overrideAlreadyDown ?? uState.flags.includes("down");
@@ -582,36 +588,36 @@ export function evaluateUnitStuntModifiers(
     badges.push("💥 Shell-shocked −1D");
   }
 
-  const sinDonors =
-    isSuccessRollStunt && hasBlackHeart
-      ? getEligibleSinDonors(state, ruleset, profile.side, unitId)
-      : [];
-  const totalWarbandSin = sinDonors.reduce((s, d) => s + d.sinCount, 0);
-  const blackHeartAvailable = Boolean(
-    isSuccessRollStunt &&
-      !charmOfAcediaActive &&
-      hasBlackHeart &&
-      totalWarbandSin >= 1
-  );
+  const bhCheck =
+    isSuccessRollStunt && !charmOfAcediaActive && hasBlackHeart
+      ? canCastGoeticSpell(state, ruleset, unitId, "up_goetic_greed_blackheart")
+      : null;
+  const sinDonors = bhCheck?.donors ?? [];
+  const blackHeartAvailable = Boolean(bhCheck?.canCast);
   let blackHeartApplied = false;
-  let sinDeductions: Array<{ unitId: string; amount: number }> = [];
-  if (opts?.useBlackHeart && blackHeartAvailable) {
+  let sinDeductions: Array<{ unitId: string; amount: number; markerId?: "sin" | "blood" }> = [];
+  if (opts?.useBlackHeart && blackHeartAvailable && bhCheck) {
     blackHeartApplied = true;
     diceMod += 1;
-    badges.push("🖤 Black Heart (1 Sin) +1D");
-    const preferredAlloc: Record<string, number> = {};
-    for (const d of opts.sinDeductionsOverride ?? []) {
-      if (d.amount > 0) {
-        preferredAlloc[d.unitId] =
-          (preferredAlloc[d.unitId] ?? 0) + Math.round(d.amount);
+    if (bhCheck.freeByBrandOfMoloch) {
+      badges.push("🖤 Black Heart (FREE • Brand of Moloch) +1D");
+    } else {
+      const fuelWord = bhCheck.fuelKind === "blood" ? "Blood" : "Sin";
+      badges.push(`🖤 Black Heart (1 ${fuelWord}) +1D`);
+      const preferredAlloc: Record<string, number> = {};
+      for (const d of opts.sinDeductionsOverride ?? []) {
+        if (d.amount > 0) {
+          preferredAlloc[d.unitId] =
+            (preferredAlloc[d.unitId] ?? 0) + Math.round(d.amount);
+        }
       }
+      const reconciled = reconcileSinDonorAllocation(
+        sinDonors,
+        1,
+        Object.keys(preferredAlloc).length > 0 ? preferredAlloc : undefined
+      );
+      sinDeductions = sinAllocationMapToDeductions(sinDonors, reconciled);
     }
-    const reconciled = reconcileSinDonorAllocation(
-      sinDonors,
-      1,
-      Object.keys(preferredAlloc).length > 0 ? preferredAlloc : undefined
-    );
-    sinDeductions = sinAllocationMapToDeductions(sinDonors, reconciled);
   }
 
   const actualBlessingSpent = Math.max(
@@ -1161,7 +1167,7 @@ export function executeV1DivingCharge(
     !autoSuccessByCharm && mods.blackHeartApplied && mods.sinDeductions.length > 0
       ? mods.sinDeductions.map((d) => ({
           unitId: d.unitId,
-          markerId: "sin",
+          markerId: (d as { markerId?: string }).markerId ?? "sin",
           amount: d.amount,
         }))
       : undefined;

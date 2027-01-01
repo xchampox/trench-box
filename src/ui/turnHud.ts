@@ -5,6 +5,7 @@ import {
   getBaseRadiiInches,
   isUnitNonBlocking,
 } from "../engine/geometry";
+import { hasPendingInterrupt } from "../engine/interruptStack";
 import {
   applyMorpheanMindDecision,
   autoDeployTurnReinforcements,
@@ -44,6 +45,7 @@ import type {
   UnitProfile,
 } from "../engine/types";
 import {
+  applyMatchAction,
   autoDeployRemainingMatchUnits,
   collectObjectiveGroups,
   collectUnitTraitTokens,
@@ -67,9 +69,12 @@ import {
   readScenarioCustomData,
   readSupplyRaidData,
   resolveBaseArchetypeModelId,
+  resolveSideController,
+  resolveValidForcedNextActivation,
   SUPPLY_RAID_CACHE_RADIUS_INCHES,
   unitCarriesHolySmoke,
   unitCarriesHolyWaterOfLalibela,
+  unitHasIscariotsRope,
   validateSideFireteamPairings,
 } from "../rulesets/v1_0";
 import type { ToastTone } from "./rightSidebar";
@@ -2258,6 +2263,54 @@ export class TurnHud {
           })
           .join("") + reinfChipHtml;
 
+    const forcedNext = resolveValidForcedNextActivation(state, ruleset);
+    const forcedNextChipHtml =
+      sc.phase === "activation" && forcedNext && !state.activeActivation
+        ? (() => {
+            const fp =
+              state.rosters[forcedNext.side].profiles.find(
+                (p) => p.id === forcedNext.unitId
+              ) ?? null;
+            return `<span class="thud-obj-pip pip-contested" data-thud-forced-next="${escapeHtml(
+              forcedNext.unitId
+            )}" title="${escapeHtml(
+              `${forcedNext.reason ?? "Forced Activation"}: ${forcedNext.side.toUpperCase()} must Activate [${fp?.code ?? forcedNext.unitId}] next.`
+            )}">🎯 Next: [${escapeHtml(fp?.code ?? forcedNext.unitId)}]</span>`;
+          })()
+        : "";
+
+    // M8B.2: Compact between-action `[🪢 Unsummon: <Code>]` chips for human-controlled Iscariot's Rope bearers
+    const iscariotsRopeChipsHtml =
+      sc.phase === "activation" &&
+      !state.pendingReaction &&
+      !hasPendingInterrupt(state)
+        ? (["south", "north"] as const)
+            .filter((s) => resolveSideController(state, s) === "human")
+            .flatMap((s) =>
+              state.rosters[s].profiles
+                .filter((p) => {
+                  const u = state.units[p.id];
+                  return Boolean(
+                    u &&
+                      !isUnitNonBlocking(u, ruleset.statusFlags) &&
+                      unitHasIscariotsRope(p, ruleset.catalog) &&
+                      !u.flags.includes("iscariots_rope_unsummoned")
+                  );
+                })
+                .map(
+                  (p) =>
+                    `<button type="button" class="mini-btn thud-iscariot-chip" data-iscariot-unit="${escapeHtml(
+                      p.id
+                    )}" data-iscariot-side="${p.side}" title="Iscariot's Rope (Unsummon): between any ACTIONS, take [${escapeHtml(
+                      p.code
+                    )}] Out of Action (Full Recovery in Trauma Step)">🪢 Unsummon: ${escapeHtml(
+                      p.code
+                    )}</button>`
+                )
+            )
+            .join("")
+        : "";
+
     const endTurnBtnHtml =
       sc.phase === "activation"
         ? `
@@ -2324,6 +2377,8 @@ export class TurnHud {
         </div>
 
         <div class="thud-right">
+          ${forcedNextChipHtml}
+          ${iscariotsRopeChipsHtml}
           ${endTurnBtnHtml}
           ${
             activeDeeds.length > 0
@@ -2387,6 +2442,27 @@ export class TurnHud {
     const sc = state.scenarioState;
     if (!cfg || !sc) return;
     const descriptor = getScenarioDescriptor(cfg.scenarioId);
+
+    this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-iscariot-unit]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const uid = btn.dataset.iscariotUnit ?? "";
+          const side = btn.dataset.iscariotSide as Side | undefined;
+          if (!uid || (side !== "south" && side !== "north")) return;
+          const res = applyMatchAction(
+            this.store.getState(),
+            { type: "use_iscariots_rope", side, unitId: uid },
+            this.store.getRuleset()
+          );
+          if (!res.ok) {
+            this.callbacks.onToast(res.reason, "error");
+            return;
+          }
+          this.store.replaceMatchState(res.state);
+          this.callbacks.onToast(res.summary, "info");
+        });
+      });
 
     this.rootEl
       .querySelector<HTMLButtonElement>("#thud-toggle-deeds")

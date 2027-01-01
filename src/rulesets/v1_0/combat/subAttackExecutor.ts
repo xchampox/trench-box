@@ -45,6 +45,11 @@ import {
   validateSinDeductions,
 } from "../activationRules";
 import {
+  bestialSkinCloakTurnFlag,
+  hasBrandOfMolochFreeSpell,
+  isBestialSkinCloakAvailableThisTurn,
+} from "../goeticRules";
+import {
   computeUnitWeregildAndStats,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
@@ -152,6 +157,7 @@ export interface PerTargetInjuryDecision {
   manualInjuryDiceMod?: number;
   manualFlatInjuryMod?: number;
   serpentMoonSinSpent?: 0 | 2 | 4 | 6;
+  serpentMoonAlreadyPaid?: boolean;
   serpentMoonSinDeductions?: readonly { unitId: string; amount: number }[];
   oracleBeastCloakUsed?: boolean;
   oracleCloakSinDeductions?: readonly { unitId: string; amount: number }[];
@@ -375,15 +381,20 @@ export function executeCombatSubAttack(
   // Self-buff spell: Charm of Acedia (no target required)
   if (action.isCharmOfAcedia) {
     const attackerProfile = findUnitProfile(state, attackerId)!;
+    const isFreeMoloch =
+      action.freeByBrandOfMoloch || hasBrandOfMolochFreeSpell(state, attackerId);
+    const sinCost = isFreeMoloch ? 0 : action.sinCostFixed ?? 1;
     const sinDeductions =
-      input.sinDeductionsOverride ??
-      planDefaultSinDeductions(
-        state,
-        ruleset,
-        attackerProfile.side,
-        attackerId,
-        action.sinCostFixed ?? 1
-      ).deductions;
+      sinCost > 0
+        ? input.sinDeductionsOverride ??
+          planDefaultSinDeductions(
+            state,
+            ruleset,
+            attackerProfile.side,
+            attackerId,
+            sinCost
+          ).deductions
+        : [];
     for (const sd of sinDeductions) {
       const donorMarker =
         sd.markerId ??
@@ -595,12 +606,14 @@ export function executeCombatSubAttack(
     oppSideForResolveOverindulgence,
     input.targetUnitId ? findUnitProfile(state, input.targetUnitId) ?? null : null
   );
-  const atkSplit = resolveOpponentSuccessRollMarkerSpend({
-    pools: atkPools,
-    requestedBlood: toggles.attackerBloodSpentByOpponent,
-    requestedInfection: toggles.attackerInfectionSpentByOpponent,
-    oppHasOverindulgence: oppHasResolveOverindulgence,
-  });
+  const atkSplit = toggles.forbidEnemyMarkerDebuffs
+    ? { bloodSpent: 0, infectionSpent: 0 }
+    : resolveOpponentSuccessRollMarkerSpend({
+        pools: atkPools,
+        requestedBlood: toggles.attackerBloodSpentByOpponent,
+        requestedInfection: toggles.attackerInfectionSpentByOpponent,
+        oppHasOverindulgence: oppHasResolveOverindulgence,
+      });
   if (atkSplit.bloodSpent > 0) {
     addMarkerDelta(
       getOrCreateDelta(deltaMap, attackerId),
@@ -616,13 +629,49 @@ export function executeCombatSubAttack(
     );
   }
 
-  let preRollSinCostToPay = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+  const baseMolochFreeOuter = Boolean(
+    subIdx === 1 &&
+      (action.sinCostFixed ?? 0) > 0 &&
+      (action.freeByBrandOfMoloch || hasBrandOfMolochFreeSpell(state, attackerId))
+  );
+  const bhMolochFreeOuter = Boolean(
+    !baseMolochFreeOuter &&
+      toggles.useBlackHeart &&
+      preview.blackHeartAvailable &&
+      preview.effectiveRollKind === "2d6" &&
+      preview.blackHeartFreeByMoloch
+  );
+  const baseMolochFree = baseMolochFreeOuter;
+  const bhMolochFree = bhMolochFreeOuter;
+  let preRollSinCostToPay =
+    subIdx === 1 ? (baseMolochFree ? 0 : action.sinCostFixed ?? 0) : 0;
   if (
     toggles.useBlackHeart &&
     preview.blackHeartAvailable &&
-    preview.effectiveRollKind === "2d6"
+    preview.effectiveRollKind === "2d6" &&
+    !bhMolochFree
   ) {
     preRollSinCostToPay += 1;
+  }
+
+  // Bestial Skin Cloak (Rulebook p. 68, 1/Turn): mark used if applied to Melee Hit or Melee Injury
+  const bestialCloakReady = isBestialSkinCloakAvailableThisTurn(
+    state,
+    attackerProfile,
+    attackerState,
+    ruleset.catalog
+  );
+  if (
+    bestialCloakReady &&
+    action.isMeleeAttack &&
+    action.actionMode !== "torture" &&
+    (toggles.useBestialSkinCloakHit || toggles.useBestialSkinCloakInjury)
+  ) {
+    const aDelta = getOrCreateDelta(deltaMap, attackerId);
+    const bFlag = bestialSkinCloakTurnFlag(state.turn);
+    if (!aDelta.addFlags.includes(bFlag)) {
+      aDelta.addFlags.push(bFlag);
+    }
   }
 
   // Carry any unused portion of `sinDeductionsOverride` forward to Blood Magic (e.g. normal weapon + Blood Magic)
@@ -1305,11 +1354,22 @@ export function executeCombatSubAttack(
       );
       if (checkBm.ok) {
         let remBm = 1;
+        const defaultBmMarker = isGoeticWarlockInHereticWarband(
+          state,
+          ruleset.catalog,
+          attackerProfile
+        )
+          ? "blood"
+          : "sin";
         for (const sd of checkBm.deductions) {
           if (remBm <= 0) break;
           const take = Math.min(remBm, sd.amount);
           if (take > 0) {
-            addMarkerDelta(getOrCreateDelta(deltaMap, sd.unitId), "sin", -take);
+            addMarkerDelta(
+              getOrCreateDelta(deltaMap, sd.unitId),
+              sd.markerId ?? defaultBmMarker,
+              -take
+            );
             remBm -= take;
           }
         }
@@ -1347,22 +1407,49 @@ export function executeCombatSubAttack(
         };
       }
     } else {
-      const bmPlan = planDefaultSinDeductions(
-        stateAfterRoll,
-        ruleset,
-        attackerProfile.side,
-        attackerId,
-        1
+      const bmFreeByMoloch = Boolean(
+        !(
+          subIdx === 1 &&
+          (action.sinCostFixed ?? 0) > 0 &&
+          (action.freeByBrandOfMoloch ||
+            hasBrandOfMolochFreeSpell(state, attackerId))
+        ) &&
+          !(
+            toggles.useBlackHeart &&
+            preview.blackHeartAvailable &&
+            preview.effectiveRollKind === "2d6" &&
+            preview.blackHeartFreeByMoloch
+          ) &&
+          hasBrandOfMolochFreeSpell(state, attackerId)
       );
-      if (bmPlan.canAfford) {
-        for (const sd of bmPlan.deductions) {
-          addMarkerDelta(
-            getOrCreateDelta(deltaMap, sd.unitId),
-            "sin",
-            -sd.amount
-          );
-        }
+      if (bmFreeByMoloch) {
         bloodMagicCastSpent = true;
+      } else {
+        const bmPlan = planDefaultSinDeductions(
+          stateAfterRoll,
+          ruleset,
+          attackerProfile.side,
+          attackerId,
+          1,
+          { excludePrimaryTargetId: input.targetUnitId ?? null }
+        );
+        if (bmPlan.canAfford) {
+          const defaultBmMarker = isGoeticWarlockInHereticWarband(
+            state,
+            ruleset.catalog,
+            attackerProfile
+          )
+            ? "blood"
+            : "sin";
+          for (const sd of bmPlan.deductions) {
+            addMarkerDelta(
+              getOrCreateDelta(deltaMap, sd.unitId),
+              sd.markerId ?? defaultBmMarker,
+              -sd.amount
+            );
+          }
+          bloodMagicCastSpent = true;
+        }
       }
     }
   }
@@ -1732,6 +1819,9 @@ export function executeCombatSubAttack(
       serpentMoonSinSpent:
         explicitDec?.serpentMoonSinSpent ??
         (isPrimarySlot ? toggles.serpentMoonSinSpent : 0),
+      serpentMoonAlreadyPaid:
+        explicitDec?.serpentMoonAlreadyPaid ??
+        (isPrimarySlot ? toggles.serpentMoonAlreadyPaid : false),
       oracleBeastCloakUsed: explicitDec?.oracleBeastCloakUsed ?? false,
       naamahriteOpponentIgnoreArmour:
         explicitDec?.naamahriteOpponentIgnoreArmour ??
@@ -1808,6 +1898,7 @@ export function executeCombatSubAttack(
         manualInjuryDiceMod: tDecision.manualInjuryDiceMod,
         manualInjuryFlatMod: tDecision.manualFlatInjuryMod,
         serpentMoonSinSpent: tDecision.serpentMoonSinSpent,
+        serpentMoonAlreadyPaid: tDecision.serpentMoonAlreadyPaid,
         naamahriteOpponentIgnoreArmour:
           tDecision.naamahriteOpponentIgnoreArmour,
       },
@@ -1821,11 +1912,10 @@ export function executeCombatSubAttack(
       addMarkerDelta(getOrCreateDelta(deltaMap, attackerId), "sin", 1);
     }
 
-    // Deduct Serpent Moon Sin if defender Sorcerer cast it
-    const serpentSin = Math.min(
-      def.serpentMoonMaxSin,
-      tDecision.serpentMoonSinSpent ?? 0
-    );
+    // Deduct Serpent Moon Sin if defender Sorcerer cast it (skip if already paid via interruptStack `spendGoeticSpellCost`)
+    const serpentSin = tDecision.serpentMoonAlreadyPaid
+      ? 0
+      : Math.min(def.serpentMoonMaxSin, tDecision.serpentMoonSinSpent ?? 0);
     if (serpentSin > 0) {
       const sValid =
         tDecision.serpentMoonSinDeductions &&
@@ -2126,6 +2216,24 @@ export function executeCombatSubAttack(
           recordPull: true,
         });
       }
+    }
+
+    // Red Brigade p. 10 (`Atonement Bell` — Channelled Sorrow):
+    // On hit, do NOT make an Injury Roll; instead move target D3" in a straight line (handled via interruptStack).
+    if (action.isAtonementBell) {
+      logTargets.push({
+        unitId: slot.profile.id,
+        code: slot.profile.code,
+        name: slot.profile.name,
+        outcome: "NO_EFFECT",
+        outcomeLabel: 'Channelled Sorrow (D3" Forced Move)',
+        bloodPlaced: 0,
+        isFriendlySplash: slot.isFriendlySplash,
+        notes: [
+          'Channelled Sorrow: Hit! Skip Injury Roll — move target up to D3" in any straight-line direction.',
+        ],
+      });
+      continue;
     }
 
     const injury = resolveTargetInjury({

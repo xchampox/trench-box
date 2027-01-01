@@ -199,6 +199,18 @@ export const TC_PREBAKED_DELTAS: readonly TcPrebakedDeltaRule[] = [
       'Replaces baseline Move with 6"/Flying when omitted or at <6" catalog baseline without double-dipping TC stat-move.',
   },
   {
+    id: "craven_vassalage_move_fly",
+    label: 'Craven Vassalage (6"/Flying, 50mm)',
+    stat: "move",
+    strategy: "replace_move_and_fly",
+    fixedMoveInches: 6,
+    grantsFly: true,
+    triggerTokenIds: ["eq_cravenvassalage", "up_cravenvassalage"],
+    triggerTokenNames: ["craven vassalage"],
+    description:
+      'Upgrades Hell Knight with Craven Vassalage to 6"/Flying (and 50mm base) without double-dipping TC stat-move.',
+  },
+  {
     id: "hellfly_host_move_fly",
     label: 'Hellfly Host (6"/Flying)',
     stat: "move",
@@ -541,12 +553,14 @@ export function reconcileTcPrebakedModelStats(
 
   // 1. Move & Fly (`replace_move_and_fly` + `normalize_characteristic_once`)
   const locustRule = TC_PREBAKED_DELTAS.find((r) => r.id === "locust_gait_move_fly")!;
+  const cravenRule = TC_PREBAKED_DELTAS.find((r) => r.id === "craven_vassalage_move_fly")!;
   const hellflyRule = TC_PREBAKED_DELTAS.find((r) => r.id === "hellfly_host_move_fly")!;
   const lustSaintRule = TC_PREBAKED_DELTAS.find(
     (r) => r.id === "lust_desecrated_saint_profile"
   )!;
 
   const carriesLocustGait = entryMatchesRuleTokens(equipment, locustRule);
+  const carriesCravenVassalage = entryMatchesRuleTokens(allEntries, cravenRule);
   const carriesHellflyHost = entryMatchesRuleTokens(upgrades, hellflyRule);
   const carriesArmourOfTheFly = equipment.some(
     (e) =>
@@ -565,6 +579,7 @@ export function reconcileTcPrebakedModelStats(
         entryMatchesRuleTokens(abilities, lustSaintRule)));
 
   if (carriesLocustGait) appliedRuleIds.push(locustRule.id);
+  if (carriesCravenVassalage) appliedRuleIds.push(cravenRule.id);
   if (carriesHellflyHost) appliedRuleIds.push(hellflyRule.id);
   if (isLustSaintImport) appliedRuleIds.push(lustSaintRule.id);
 
@@ -572,7 +587,8 @@ export function reconcileTcPrebakedModelStats(
     ? 8
     : matchedCatalogModel?.movement ?? matchedCatalogModel?.defaultMove ?? 6;
   const hasSixInchFlyReplacement =
-    !carriesArmourOfTheFly && (carriesLocustGait || carriesHellflyHost);
+    !carriesArmourOfTheFly &&
+    (carriesLocustGait || carriesCravenVassalage || carriesHellflyHost);
   const charBaseMove = carriesArmourOfTheFly
     ? Math.max(8, rawCatalogMove)
     : hasSixInchFlyReplacement
@@ -582,6 +598,7 @@ export function reconcileTcPrebakedModelStats(
     matchedCatalogModel?.fly ||
       carriesArmourOfTheFly ||
       carriesLocustGait ||
+      carriesCravenVassalage ||
       carriesHellflyHost ||
       isLustSaintImport
   );
@@ -980,6 +997,9 @@ export const FULLY_SCRIPTED_IN_MATCH_IDS: ReadonlySet<string> = new Set([
   "eq_mamlukgreatsword",
   "eq_spearofthesynod",
   "eq_unarmed_nopenalty",
+  "sk_silveredtongue",
+  "sk_ruinousgospelaction",
+  "ab_ruinousgospel",
   ...CORE_GEAR_SCRIPTED_IDS,
   ...MUSICAL_INSTRUMENT_SCRIPTED_IDS,
   ...COURT_SCRIPTED_IDS,
@@ -2347,12 +2367,16 @@ export function parseTrenchCompanionWarband(
       (equipment.some(
         (eq) =>
           eq.id.toLowerCase() === "eq_tankpalanquin" ||
-          eq.name.toLowerCase() === "tank palanquin"
+          eq.name.toLowerCase() === "tank palanquin" ||
+          eq.id.toLowerCase() === "eq_cravenvassalage" ||
+          eq.name.toLowerCase().includes("craven vassalage")
       ) ||
         upgrades.some(
           (up) =>
             up.id.toLowerCase() === "up_tankpalanquin" ||
-            up.name.toLowerCase() === "tank palanquin"
+            up.name.toLowerCase() === "tank palanquin" ||
+            up.id.toLowerCase() === "up_cravenvassalage" ||
+            up.name.toLowerCase().includes("craven vassalage")
         ))
     ) {
       base = { kind: "round", mm: 50 };

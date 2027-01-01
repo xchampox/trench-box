@@ -29,8 +29,11 @@ import {
   evaluateScatterRing,
   extractUnitCombatActions,
   extractUnitSpecialActions,
+  evaluateDirectionalForcedMovePath,
   filterCombatActionsForMenuGroup,
   getActiveInterruptFrame,
+  validateHarrowingAssaultDestination,
+  validateLoudspeakersMoveDestination,
   validateSkirmisherEvadeDestination,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
@@ -60,6 +63,7 @@ import {
   sinAllocationMapToDeductions,
   startMultiStepCombatSubAttack,
   unitBlocksOpponentBloodSpendOnAttack,
+  unitHasWhipOfGod,
   validateScatterCandidatePoint,
   validateSupplyCacheAttackTarget,
   type CombatPreviewContext,
@@ -1406,6 +1410,55 @@ export class CombatPanel {
     cursorWorld: Point2D | null
   ): CombatCanvasOverlaySpec | null {
     const liveState = this.store.getState();
+    const topInt = getActiveInterruptFrame(liveState);
+    if (
+      topInt &&
+      topInt.kind === "directional_forced_move" &&
+      topInt.forcedMoveSpec &&
+      resolveSideController(liveState, topInt.controllerSide) === "human"
+    ) {
+      const movedId = topInt.forcedMoveSpec.movedUnitId;
+      const movedU = liveState.units[movedId];
+      const probePt = this.interruptState.stagedEvadeDest ?? cursorWorld;
+      if (movedU && probePt) {
+        const ev = evaluateDirectionalForcedMovePath(
+          liveState,
+          this.store.getRuleset(),
+          movedId,
+          topInt.forcedMoveSpec.maxInches,
+          probePt
+        );
+        const badges: CombatCanvasBadge[] = [
+          {
+            text: `${topInt.forcedMoveSpec.label} ${ev.spentInches.toFixed(1)}" / ${topInt.forcedMoveSpec.maxInches}"`,
+            tone: ev.ok ? "good" : "bad",
+          },
+        ];
+        if (ev.freeStrikeEnemyIds.length > 0) {
+          badges.push({
+            text: `⚠ ${ev.freeStrikeEnemyIds.length} Free Strike(s)`,
+            tone: "warn",
+          });
+        }
+        if (ev.fallEvent) {
+          badges.push({
+            text: `⚠ Fall ${ev.fallEvent.dropInches.toFixed(1)}"`,
+            tone: "bad",
+          });
+        }
+        return {
+          attackerId: movedId,
+          fromWorld: { x: movedU.x, y: movedU.y },
+          toWorld: { x: ev.x, y: ev.y },
+          legal: ev.ok,
+          lineTone: ev.ok ? "clear" : "blocked",
+          maxRangeInches: topInt.forcedMoveSpec.maxInches,
+          badges,
+          blastCircle: null,
+          affectedSpokes: null,
+        };
+      }
+    }
     const pendingScatter = getPendingCombatScatter(liveState);
     if (pendingScatter) {
       const ruleset = this.store.getRuleset();
@@ -1805,20 +1858,65 @@ export class CombatPanel {
     const topInt = getActiveInterruptFrame(this.store.getState());
     if (
       topInt &&
+      topInt.kind === "directional_forced_move" &&
+      topInt.forcedMoveSpec &&
+      resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
+    ) {
+      const ev = evaluateDirectionalForcedMovePath(
+        this.store.getState(),
+        this.store.getRuleset(),
+        topInt.forcedMoveSpec.movedUnitId,
+        topInt.forcedMoveSpec.maxInches,
+        picked.worldPoint
+      );
+      if (!ev.ok) {
+        this.callbacks.onToast(`⛔ ${ev.reason ?? "Illegal forced move destination"}`, "error");
+        return true;
+      }
+      this.setStagedInterruptEvadeDestination({
+        x: ev.x,
+        y: ev.y,
+        z: ev.z,
+        rot: ev.rot,
+      });
+      this.callbacks.onFocusRequested?.();
+      return true;
+    }
+    if (
+      topInt &&
       topInt.kind === "evade_reposition" &&
       topInt.evadeSpec &&
       topInt.evadeSpec.rolledAllowanceInches != null &&
       resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
     ) {
-      const evCheck = validateSkirmisherEvadeDestination(
-        this.store.getState(),
-        this.store.getRuleset(),
-        topInt.evadeSpec.evadeUnitId,
-        topInt.evadeSpec.rolledAllowanceInches,
-        picked.worldPoint
-      );
+      const mode = topInt.evadeSpec.mode ?? "skirmisher_evade";
+      const payload = (topInt.payload ?? {}) as Record<string, unknown>;
+      const evCheck =
+        mode === "harrowing_assault"
+          ? validateHarrowingAssaultDestination(
+              this.store.getState(),
+              this.store.getRuleset(),
+              topInt.evadeSpec.evadeUnitId,
+              String(payload.victimId ?? ""),
+              picked.worldPoint
+            )
+          : mode === "loudspeakers"
+          ? validateLoudspeakersMoveDestination(
+              this.store.getState(),
+              this.store.getRuleset(),
+              topInt.evadeSpec.evadeUnitId,
+              (payload.nearestVisibleEnemyId as string | null) ?? null,
+              picked.worldPoint
+            )
+          : validateSkirmisherEvadeDestination(
+              this.store.getState(),
+              this.store.getRuleset(),
+              topInt.evadeSpec.evadeUnitId,
+              topInt.evadeSpec.rolledAllowanceInches,
+              picked.worldPoint
+            );
       if (!evCheck.ok) {
-        this.callbacks.onToast(`⛔ ${evCheck.reason ?? "Illegal evade destination"}`, "error");
+        this.callbacks.onToast(`⛔ ${evCheck.reason ?? "Illegal reposition destination"}`, "error");
         return true;
       }
       this.setStagedInterruptEvadeDestination({
@@ -1933,10 +2031,17 @@ export class CombatPanel {
 
     if (picked.unitId && picked.unitId !== ct.attackerId) {
       // Clicking a non-target-side unit exits Targeting Mode cleanly instead of locking selection
+      // (Explicitly bypassed for `Whip of God` Castigators targeting a friendly model within 1"!)
       if (attackerProfile && pickedProfile && !action.isNecroticGaze) {
         const isSameSide = pickedProfile.side === attackerProfile.side;
         const targetsFriendlyOnly = action.actionMode === "torture";
-        const isWrongSideTarget = targetsFriendlyOnly ? !isSameSide : isSameSide;
+        const allowsFriendlyWhipOfGod =
+          action.isMeleeAttack &&
+          action.actionMode === "fight" &&
+          unitHasWhipOfGod(attackerProfile, ruleset.catalog);
+        const isWrongSideTarget = targetsFriendlyOnly
+          ? !isSameSide
+          : isSameSide && !allowsFriendlyWhipOfGod;
         if (isWrongSideTarget) {
           this.store.clearCombatTargeting();
           return true;
@@ -2014,6 +2119,8 @@ export class CombatPanel {
     this.ui.toggles.attackerInfectionSpentByOpponent = 0;
     this.ui.toggles.manualActionDiceMod = 0;
     this.ui.toggles.useBlackHeart = false;
+    this.ui.toggles.useBestialSkinCloakHit = false;
+    this.ui.toggles.useBestialSkinCloakInjury = false;
     this.ui.toggles.useTaediumRisky = false;
     this.ui.toggles.useBloodMagic = false;
     this.ui.toggles.useBloodbath = false;
@@ -2498,8 +2605,21 @@ export class CombatPanel {
     const attackerDonors = attackerProf
       ? getEligibleSinDonors(state, ruleset, attackerProf.side, ct.attackerId)
       : [];
-    const baseSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
-    const blackHeartCost = this.ui.toggles.useBlackHeart ? 1 : 0;
+    const baseSinCost =
+      subIdx === 1
+        ? action.freeByBrandOfMoloch
+          ? 0
+          : action.sinCostFixed ?? 0
+        : 0;
+    const blackHeartCost =
+      this.ui.toggles.useBlackHeart &&
+      !(
+        state.activeActivation?.unitId === ct.attackerId &&
+        state.activeActivation.appliedTriggers.includes("brand_of_moloch_free_spell") &&
+        !action.freeByBrandOfMoloch
+      )
+        ? 1
+        : 0;
     const totalAttackerSinCost = baseSinCost + blackHeartCost;
     let sinDeductionsOverride: { unitId: string; amount: number }[] | undefined;
     if (totalAttackerSinCost > 0) {

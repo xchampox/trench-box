@@ -59,12 +59,6 @@ export const PILGRIM_FACTION_IDS = {
  * Strict All-or-Nothing Honesty:
  * Excluded from all 3 sets (stay honestly badged `⚠ v0.1`):
  * - ab_brokenonthewheel (pre-game victim removal / phase swap)
- * - ab_whipofgod (friendly-fire Morale D6 bank)
- * - ab_loudspeakers / ab_loudspeakersaction (multi-unit 3" forced-charge chorus)
- * - ab_awaited (Martyrdom Device Morale exemption)
- * - eq_martyrdomdevice (Detonate ACTION / 4D6 self-blast)
- * - eq_minenhelm (Last Act Martyrdom Device upgrade; Minenhelm Slam is wired)
- * - eq_writofabsolution (Words of Absolution ACTION; Rhadamanthine Presence Dash +1D is wired)
  * - eq_fieldshrine (Tear It Down! destructible terrain / Morale tally)
  * - eq_armouredsanctum (Deployable terrain + voluntary Down prayer)
  * - eq_hornofjoshua (terrain destruction Blow Thy Horn ACTION)
@@ -73,6 +67,10 @@ export const PILGRIM_FACTION_IDS = {
 export const PILGRIM_SCRIPTED_IDS: readonly string[] = [
   // Base Trench Pilgrims & Sacred Affliction Abilities / Actions
   "ab_bodyguard",
+  "ab_whipofgod",
+  "ab_awaited",
+  "ab_loudspeakersaction",
+  "ab_loudspeakers",
   "ab_mementomori",
   "ab_layingonofhandsaction",
   "ab_layingonhands",
@@ -98,6 +96,9 @@ export const PILGRIM_SCRIPTED_IDS: readonly string[] = [
   "eq_holyrelic",
   "eq_holygrenade",
   "eq_trenchantgalero",
+  "eq_martyrdomdevice",
+  "eq_minenhelm",
+  "eq_writofabsolution",
   // Cavalcade of the Tenth Plague
   "ab_dayofhiswrathaction",
   "ab_dayofhiswrath",
@@ -193,7 +194,10 @@ export type PilgrimSpecialActionId =
   | "day_of_his_wrath"
   | "purifying_rite"
   | "grind_to_dust"
-  | "holy_diesel_boost";
+  | "holy_diesel_boost"
+  | "detonate"
+  | "words_of_absolution"
+  | "loudspeakers";
 
 export interface PilgrimModifierTerm {
   label: string;
@@ -1061,6 +1065,7 @@ export function findNearbyWritOfAbsolutionBearer(
   const u = state.units[unitId];
   if (!profile || !u || !isUnitAliveOnBoard(u, ruleset.statusFlags)) return null;
   if (!unitIsEcclesiasticPrisoner(profile, ruleset.catalog)) return null;
+  if (u.flags.includes("martyrdom_device_spent")) return null;
   const hasMartyrdomDevice = hasAnyToken(
     profile,
     ruleset.catalog,
@@ -1590,4 +1595,98 @@ export function evaluatePilgrimStartOfTurnTicks(
   }
 
   return ticks;
+}
+
+/* ============================================================================
+ * M8B.2: Whip of God, Martyrdom Device / Minenhelm / Awaited & Loudspeakers
+ * ========================================================================== */
+
+/**
+ * Trench Pilgrims p. 10 / Sacred Affliction p. 28 (`Whip of God`):
+ * Castigator (`md_castigator`) & Lazarist Castigator (`md_lazaristcastigator`),
+ * explicitly EXCLUDED on `md_leperknight` (replaces Whip of God with Knightly Code).
+ */
+export function unitHasWhipOfGod(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId);
+  if (rawId === "md_leperknight") return false;
+  if (rawId === "md_castigator" || rawId === "md_lazaristcastigator") {
+    return true;
+  }
+  return hasAnyToken(profile, catalog, ["ab_whipofgod"], ["whip of god"]);
+}
+
+export function unitHasMartyrdomDevice(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasAnyToken(
+    profile,
+    catalog,
+    [
+      "eq_martyrdomdevice",
+      "ab_martyrdomcompanion",
+      "up_martyrdomcompanion",
+      "up_companion_martyrdom",
+    ],
+    ["martyrdom device", "martyrdom companion"]
+  );
+}
+
+export function unitHasMinenhelm(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  return hasAnyToken(profile, catalog, ["eq_minenhelm"], ["minenhelm"]);
+}
+
+export function unitHasAwaited(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId);
+  if (
+    rawId === "md_ecclesiasticprisoner" ||
+    rawId === "md_ecclesiasticprisoner_processionofthesacredaffliction"
+  ) {
+    return true;
+  }
+  if (
+    hasAnyToken(
+      profile,
+      catalog,
+      [
+        "ab_awaited",
+        "ab_martyrdomcompanion",
+        "up_martyrdomcompanion",
+        "up_companion_martyrdom",
+      ],
+      ["awaited", "martyrdom companion"]
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function unitHasLoudspeakersAction(
+  profile: UnitProfile,
+  catalog: RulesetCatalog
+): boolean {
+  const rawId = normId(profile.modelId);
+  if (
+    rawId === "md_warprophet" ||
+    rawId === "md_warprophet_tenthplague" ||
+    rawId === "md_lazaristprophet"
+  ) {
+    return true;
+  }
+  return hasAnyToken(
+    profile,
+    catalog,
+    ["ab_loudspeakersaction", "ab_loudspeakers"],
+    ["loudspeakers", "loudspeakers action"]
+  );
 }

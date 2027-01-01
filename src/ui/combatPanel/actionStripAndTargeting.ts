@@ -22,6 +22,7 @@ import {
   getOpponentSpendableSuccessRollPools,
   getSilverDiceRemaining,
   getTargetInjuryMarkerPool,
+  hasBrandOfMolochFreeSpell,
   isSupplyRaidMatch,
   listAttackableSupplyCachesForUnit,
   resolveEffectiveTenderiserMaulMode,
@@ -622,18 +623,33 @@ export function renderCombatActionPanel(
     attacker.side,
     attacker.id
   );
-  const spellBaseSinCost = subIdx === 1 ? action.sinCostFixed ?? 0 : 0;
+  const attackerMolochFree = hasBrandOfMolochFreeSpell(state, attacker.id);
+  const spellBaseSinCost =
+    subIdx === 1
+      ? action.freeByBrandOfMoloch
+        ? 0
+        : action.sinCostFixed ?? 0
+      : 0;
   const spellMaxSinCost =
     subIdx === 1 &&
+    !action.freeByBrandOfMoloch &&
     (action.isBurningInferno || action.isRainingBlood) &&
     !biCastLocked
       ? Math.max(spellBaseSinCost, action.sinCostMax ?? spellBaseSinCost)
       : spellBaseSinCost;
   const activeBlackHeartSin =
-    ui.toggles.useBlackHeart && preview?.blackHeartAvailable ? 1 : 0;
+    ui.toggles.useBlackHeart && preview?.blackHeartAvailable
+      ? attackerMolochFree && !action.freeByBrandOfMoloch
+        ? 0
+        : 1
+      : 0;
   const activeBloodMagicSin =
     subIdx === 1 && ui.toggles.useBloodMagic && preview?.bloodMagicAvailable
-      ? 1
+      ? attackerMolochFree &&
+        !action.freeByBrandOfMoloch &&
+        !ui.toggles.useBlackHeart
+        ? 0
+        : 1
       : 0;
   const totalAttackerSinCost =
     spellBaseSinCost + activeBlackHeartSin + activeBloodMagicSin;
@@ -697,13 +713,13 @@ export function renderCombatActionPanel(
     : null;
 
   const attackerSinLabels: string[] = [];
-  if (spellBaseSinCost > 0) {
+  if (spellBaseSinCost > 0 || action.freeByBrandOfMoloch) {
     attackerSinLabels.push(stripTrailingSinCostSuffix(action.shortLabel));
   }
   if (activeBlackHeartSin > 0) attackerSinLabels.push("Black Heart");
   if (activeBloodMagicSin > 0) attackerSinLabels.push("Blood Magic");
   const attackerSinChipsHtml =
-    totalAttackerSinCost > 0
+    totalAttackerSinCost > 0 || action.freeByBrandOfMoloch
       ? renderSinDonorChipsHtml({
           groupKey: "cbt-atk-sin",
           donors: attackerSinDonors,
@@ -716,6 +732,9 @@ export function renderCombatActionPanel(
           label: attackerSinLabels.join(" + "),
           shortfallPrompt: attackerSinShortfallPrompt,
           compact: true,
+          freeByBrandOfMoloch: Boolean(
+            action.freeByBrandOfMoloch && totalAttackerSinCost === 0
+          ),
         })
       : "";
 
@@ -988,7 +1007,20 @@ export function renderCombatActionPanel(
             preview?.blackHeartAvailable
               ? `<button type="button" class="mini-chip ${
                   ui.toggles.useBlackHeart ? "active" : ""
-                }" id="cbt-tog-blackheart">🖤 Black Heart (1 Sin → +1D)</button>`
+                }" id="cbt-tog-blackheart">🖤 Black Heart (${
+                  attackerMolochFree && !action.freeByBrandOfMoloch
+                    ? "FREE"
+                    : attackerSinDonors.some((d) => d.markerId === "blood")
+                    ? "1 🩸"
+                    : "1 Sin"
+                } → +1D)</button>`
+              : ""
+          }
+          ${
+            preview?.bestialSkinCloakAvailable
+              ? `<button type="button" class="mini-chip ${
+                  ui.toggles.useBestialSkinCloakHit ? "active" : ""
+                }" id="cbt-tog-bestial-hit" title="Spirit of the Beast (Bestial Skin Cloak, 1/Turn): +1 DICE to this Melee Attack Roll">🐺 Bestial Cloak (+1D)</button>`
               : ""
           }
           ${(() => {
@@ -1352,7 +1384,18 @@ export function renderCombatActionPanel(
           preview?.blackHeartAvailable
             ? `<button type="button" class="mini-chip ${
                 ui.toggles.useBlackHeart ? "active" : ""
-              }" id="cbt-tog-blackheart" title="Black Heart (1 Sin → +1 DICE)">🖤 Black Heart</button>`
+              }" id="cbt-tog-blackheart" title="Black Heart (${
+                attackerMolochFree && !action.freeByBrandOfMoloch
+                  ? "FREE via Brand of Moloch"
+                  : attackerSinDonors.some((d) => d.markerId === "blood")
+                  ? "1 Blood"
+                  : "1 Sin"
+              } → +1 DICE)">🖤 Black Heart</button>`
+            : "",
+          preview?.bestialSkinCloakAvailable
+            ? `<button type="button" class="mini-chip ${
+                ui.toggles.useBestialSkinCloakHit ? "active" : ""
+              }" id="cbt-tog-bestial-hit" title="Spirit of the Beast (Bestial Skin Cloak, 1/Turn): +1 DICE to this Melee Attack Roll">🐺 Bestial Cloak</button>`
             : "",
           (() => {
             const silverRem =
@@ -2359,6 +2402,13 @@ export function bindCombatActionPanelEvents(
     .querySelector<HTMLButtonElement>("#cbt-tog-silver")
     ?.addEventListener("click", () => {
       ui.toggles.usePieceOfSilver = !ui.toggles.usePieceOfSilver;
+      rerender();
+    });
+
+  panelEl
+    .querySelector<HTMLButtonElement>("#cbt-tog-bestial-hit")
+    ?.addEventListener("click", () => {
+      ui.toggles.useBestialSkinCloakHit = !ui.toggles.useBestialSkinCloakHit;
       rerender();
     });
 

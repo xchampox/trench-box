@@ -823,13 +823,14 @@ describe("Milestone 5C: Court Other Sins (Greed, Lust, Envy, Gluttony)", () => {
     for (const id of COURT_OTHER_SINS_CAMPAIGN_IDS) {
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} must be spread into CAMPAIGN_BOOKKEEPING_ONLY_IDS`);
     }
+    // M8B.3a promotions: eq_hornofluxuria, up_covetedposition, up_calloftheflesh are now fully scripted
+    for (const promoted of ["eq_hornofluxuria", "up_covetedposition", "up_calloftheflesh"]) {
+      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(promoted), true, `${promoted} promoted in M8B.3a`);
+    }
     for (const excluded of [
       "ab_envious",
       "eq_herodichammer",
-      "eq_hornofluxuria",
       "eq_stolensentimentality",
-      "up_covetedposition",
-      "up_calloftheflesh",
       "eq_lanceofasmoday",
       "eq_lanxciborumexquisitorum",
       "rl_vetitivoluptas",
