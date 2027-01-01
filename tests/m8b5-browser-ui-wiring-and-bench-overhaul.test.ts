@@ -1102,11 +1102,16 @@ describe("Milestone M8B.5 — Browser UI Wiring, Reposition Picks, Persistent Jo
           panel.buildCanvasOverlaySpec(null, { x: 18, y: 18.5 }),
           "buildCanvasOverlaySpec must return non-null for temporal_slipstream so canvas routes clicks"
         );
-        // ActivationBar & switch partner must be locked while interrupt is pending
+        // ActivationBar must be locked & dimmed while interrupt is pending (and redundant #act-switch-partner removed in M8B.6)
         assert.equal(
-          harness.stage.querySelector<HTMLButtonElement>("#act-switch-partner")?.disabled,
+          harness.stage.querySelector("#act-switch-partner"),
+          null,
+          "Duplicate #act-switch-partner must not exist in ActivationBar"
+        );
+        assert.equal(
+          harness.stage.querySelector("#activation-bar")?.classList.contains("is-interrupt-locked"),
           true,
-          "#act-switch-partner must be disabled while hasPendingInterrupt is true"
+          "ActivationBar must carry .is-interrupt-locked while hasPendingInterrupt is true"
         );
         assert.equal(
           harness.stage.querySelector<HTMLButtonElement>("#act-btn-move")?.disabled,
@@ -1198,7 +1203,7 @@ describe("Milestone M8B.5 — Browser UI Wiring, Reposition Picks, Persistent Jo
         assert.ok(staged, "Secret Paths arrival near West edge >8\" from enemies must stage cleanly even while off-board");
       }
 
-      // 2E. Rapid Redeployment (validates South DZ placement; rejects midfield out-of-DZ)
+      // 2E. Rapid Redeployment (M8B.6: smoothly clamps midfield out-of-DZ clicks inside South DZ with 0 error toasts)
       {
         const st = structuredClone(started.state);
         pushInterruptFrame(
@@ -1211,10 +1216,11 @@ describe("Milestone M8B.5 — Browser UI Wiring, Reposition Picks, Persistent Jo
           })
         );
         store.replaceMatchState(st);
-        // Midfield y=18 is outside 6" South DZ -> rejected!
+        // Midfield y=18 is outside 6" South DZ -> smoothly clamped inside South DZ (y <= 6.0)!
         panel.handleCanvasPick({ unitId: null, worldPoint: { x: 18, y: 18 } });
-        assert.equal(panel.getStagedInterruptEvadeDestination(), null, "Out-of-DZ Rapid Redeployment click must be rejected");
-        // Inside South DZ y=3 -> accepted!
+        const clampedRr = panel.getStagedInterruptEvadeDestination();
+        assert.ok(clampedRr && clampedRr.y <= 6.0, "Out-of-DZ Rapid Redeployment click must smoothly clamp inside South DZ");
+        // Inside South DZ y=3 -> accepted directly!
         panel.handleCanvasPick({ unitId: null, worldPoint: { x: 24, y: 3 } });
         assert.ok(panel.getStagedInterruptEvadeDestination(), "In-DZ Rapid Redeployment click must stage cleanly");
       }

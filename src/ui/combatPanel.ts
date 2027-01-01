@@ -29,7 +29,6 @@ import {
   evaluateScatterRing,
   extractUnitCombatActions,
   extractUnitSpecialActions,
-  evaluateDirectionalForcedMovePath,
   evaluatePetalsBlastShiftPoint,
   evaluateRendTheWorldLine,
   evaluateSinEaterReleasePoint,
@@ -84,10 +83,15 @@ import {
   mountJointPartnerBarInPanel,
 } from "./combatPanel/jointPartnerBar";
 import {
+  bindInterruptResolvedBannerEvents,
+  clampAndEvaluateDirectionalForcedMoveForUI,
+  clampAndValidateInterruptEvadePickForUI,
   createInterruptChoiceBarState,
+  dismissInterruptResolvedBanner,
+  pickDefaultLegalInterruptDestinationForUI,
+  renderInterruptResolvedBannerHtml,
   renderPendingInterruptBar,
   resetInterruptChoiceBarState,
-  validateInterruptEvadePickForUI,
 } from "./combatPanel/interruptChoiceBar";
 import {
   renderCombatActionPanel,
@@ -261,13 +265,61 @@ export class CombatPanel {
     );
   }
 
+  public dismissResolvedInterruptBanner(): boolean {
+    return dismissInterruptResolvedBanner(this.interruptState, () =>
+      this.render()
+    );
+  }
+
+  public hasResolvedInterruptBanner(): boolean {
+    return this.interruptState.resolvedBanner !== null;
+  }
+
+  public enableStep2BloodbathForTour(): boolean {
+    if (this.panelEl.classList.contains("hidden")) return false;
+    const bbBtn = this.panelEl.querySelector<HTMLButtonElement>(
+      "button[data-s2-bb]"
+    );
+    if (bbBtn && !bbBtn.disabled && !bbBtn.classList.contains("active")) {
+      bbBtn.click();
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Triggers the primary enabled action button for an active pending reaction drawer
    * (`combat_pre_injury`, `combat_ledge_fall`, `combat_post_damage`, `retreat_free_strike`,
    * `special_action_choice`, or `post_deploy_secret`) so `Space` advances 1 sub-step at a time.
+   * For board-placement interrupts (`SKIRMISHER` evade, `Puppet Master` ray, etc.),
+   * auto-stages a legal default destination if none has been staged yet (`M8B.6`).
    */
   public triggerPrimaryPendingReactionAction(): boolean {
     if (this.panelEl.classList.contains("hidden")) return false;
+    const state = this.store.getState();
+    const topInt = getActiveInterruptFrame(state);
+    if (
+      topInt &&
+      resolveSideController(state, topInt.controllerSide) === "human"
+    ) {
+      const needsDest =
+        (topInt.kind === "evade_reposition" &&
+          topInt.evadeSpec?.rolledAllowanceInches != null) ||
+        (topInt.kind === "directional_forced_move" &&
+          topInt.forcedMoveSpec != null) ||
+        (topInt.payload?.rule === "petals_of_blood_roses" &&
+          topInt.payload?.phase === "place");
+      if (needsDest && !this.interruptState.stagedEvadeDest) {
+        const defaultDest = pickDefaultLegalInterruptDestinationForUI({
+          state,
+          ruleset: this.store.getRuleset(),
+          frame: topInt,
+        });
+        if (defaultDest) {
+          this.setStagedInterruptEvadeDestination(defaultDest);
+        }
+      }
+    }
     const selectors = [
       "#cbt-interrupt-primary-btn",
       "#cbt-scatter-autopick-btn",
@@ -276,6 +328,7 @@ export class CombatPanel {
       "#cbt-choice-apply-btn",
       "#cbt-rfs-roll-btn",
       "#pds-lock-btn",
+      "#cbt-int-result-dismiss",
     ];
     for (const sel of selectors) {
       const btn = this.panelEl.querySelector<HTMLButtonElement>(sel);
@@ -431,6 +484,7 @@ export class CombatPanel {
     this.hudLogDrag.resetPosition();
     this.hudLogEl.classList.add("hidden");
     this.hudLogEl.innerHTML = "";
+    dismissInterruptResolvedBanner(this.interruptState);
     this.callbacks.onResetCombatFxNonces?.();
   }
 
@@ -585,6 +639,7 @@ export class CombatPanel {
 
   close(): boolean {
     this.callbacks.onHoverPartnerUnit?.(null);
+    dismissInterruptResolvedBanner(this.interruptState);
     const hadTargeting = Boolean(this.store.getCombatTargeting());
     const hadSpecial = Boolean(this.sp.attackerId);
     this.resetTransientRollModifiers();
@@ -1487,43 +1542,96 @@ export class CombatPanel {
     ) {
       const movedId = topInt.forcedMoveSpec.movedUnitId;
       const movedU = liveState.units[movedId];
+      const maxInches = topInt.forcedMoveSpec.maxInches;
       const probePt = this.interruptState.stagedEvadeDest ?? cursorWorld;
-      if (movedU && probePt) {
-        const ev = evaluateDirectionalForcedMovePath(
-          liveState,
-          this.store.getRuleset(),
-          movedId,
-          topInt.forcedMoveSpec.maxInches,
-          probePt
-        );
-        const badges: CombatCanvasBadge[] = [
-          {
-            text: `${topInt.forcedMoveSpec.label} ${ev.spentInches.toFixed(1)}" / ${topInt.forcedMoveSpec.maxInches}"`,
-            tone: ev.ok ? "good" : "bad",
-          },
-        ];
-        if (ev.freeStrikeEnemyIds.length > 0) {
-          badges.push({
-            text: `⚠ ${ev.freeStrikeEnemyIds.length} Free Strike(s)`,
-            tone: "warn",
+      if (movedU) {
+        if (probePt) {
+          const ev = clampAndEvaluateDirectionalForcedMoveForUI({
+            state: liveState,
+            ruleset: this.store.getRuleset(),
+            movedUnitId: movedId,
+            maxInches,
+            worldPoint: probePt,
           });
-        }
-        if (ev.fallEvent) {
-          badges.push({
-            text: `⚠ Fall ${ev.fallEvent.dropInches.toFixed(1)}"`,
-            tone: "bad",
-          });
+          const badges: CombatCanvasBadge[] = [
+            {
+              text: `${topInt.forcedMoveSpec.label} ${ev.spentInches.toFixed(1)}" / ${maxInches}"`,
+              tone: ev.ok ? "good" : "bad",
+            },
+          ];
+          if (ev.freeStrikeEnemyIds.length > 0) {
+            badges.push({
+              text: `⚠ ${ev.freeStrikeEnemyIds.length} Free Strike(s)`,
+              tone: "warn",
+            });
+          }
+          if (ev.sheerClimbEvent) {
+            badges.push({ text: "⚠ Climb Roll", tone: "warn" });
+          }
+          if (ev.gapJumpEvent) {
+            badges.push({ text: "⚠ Gap Jump", tone: "warn" });
+          }
+          if (ev.fallEvent) {
+            badges.push({
+              text: `⚠ Fall ${ev.fallEvent.dropInches.toFixed(1)}"`,
+              tone: "bad",
+            });
+          }
+          if (!ev.ok && ev.reason) {
+            badges.push({ text: `⛔ ${ev.reason}`, tone: "bad" });
+          }
+          return {
+            attackerId: movedId,
+            fromWorld: { x: movedU.x, y: movedU.y },
+            toWorld: { x: ev.x, y: ev.y },
+            legal: ev.ok,
+            lineTone: ev.ok ? "clear" : "blocked",
+            maxRangeInches: maxInches,
+            badges,
+            blastCircle: null,
+            affectedSpokes: null,
+            moveGhostPreview: {
+              unitId: movedId,
+              destZ: ev.z,
+              destRot: ev.rot,
+              isStaged: Boolean(this.interruptState.stagedEvadeDest),
+              allowanceRing: {
+                centerWorld: { x: movedU.x, y: movedU.y },
+                radiusInches: maxInches,
+                includeBaseRadius: false,
+                label: `${topInt.forcedMoveSpec.label} ${maxInches}"`,
+                tone: "forced",
+              },
+              showEnemyExclusionRings: false,
+              statusBadges: badges,
+            },
+          };
         }
         return {
           attackerId: movedId,
           fromWorld: { x: movedU.x, y: movedU.y },
-          toWorld: { x: ev.x, y: ev.y },
-          legal: ev.ok,
-          lineTone: ev.ok ? "clear" : "blocked",
-          maxRangeInches: topInt.forcedMoveSpec.maxInches,
-          badges,
+          toWorld: { x: movedU.x, y: movedU.y },
+          legal: true,
+          lineTone: "clear",
+          maxRangeInches: maxInches,
+          badges: [],
           blastCircle: null,
           affectedSpokes: null,
+          moveGhostPreview: {
+            unitId: movedId,
+            destZ: movedU.z,
+            destRot: movedU.rot,
+            isStaged: false,
+            allowanceRing: {
+              centerWorld: { x: movedU.x, y: movedU.y },
+              radiusInches: maxInches,
+              includeBaseRadius: false,
+              label: `${topInt.forcedMoveSpec.label} ${maxInches}"`,
+              tone: "forced",
+            },
+            showEnemyExclusionRings: false,
+            statusBadges: [],
+          },
         };
       }
     }
@@ -1546,8 +1654,14 @@ export class CombatPanel {
       );
       const anchorU = anchorId ? liveState.units[anchorId] : undefined;
       const probePt = this.interruptState.stagedEvadeDest ?? cursorWorld;
-
-      const defaultFrom: Point2D =
+      const allowIn = topInt.evadeSpec.rolledAllowanceInches;
+      const isBlinkMode =
+        mode === "time_slip" ||
+        mode === "temporal_assassin_redeploy" ||
+        mode === "temporal_slipstream";
+      const showRing =
+        mode !== "secret_paths_arrival" && mode !== "rapid_redeploy";
+      const ringCenter: Point2D =
         (mode === "temporal_assassin_redeploy" ||
           mode === "temporal_slipstream") &&
         anchorU
@@ -1558,9 +1672,40 @@ export class CombatPanel {
               x: liveState.board.width * 0.5,
               y: liveState.board.height * 0.5,
             };
+      const ringLabel =
+        mode === "skirmisher_evade"
+          ? `Evade ${allowIn}"`
+          : mode === "time_slip"
+          ? `Time Slip ${allowIn}"`
+          : mode === "harrowing_assault"
+          ? `Assault ${allowIn}"`
+          : mode === "loudspeakers"
+          ? `Advance ${allowIn}"`
+          : mode === "temporal_assassin_redeploy" ||
+            mode === "temporal_slipstream"
+          ? `Blink ≤1.0"`
+          : undefined;
+      const allowanceRing = showRing
+        ? {
+            centerWorld: ringCenter,
+            radiusInches:
+              mode === "temporal_assassin_redeploy" ||
+              mode === "temporal_slipstream"
+                ? 1.0
+                : allowIn,
+            includeBaseRadius:
+              mode === "skirmisher_evade" ||
+              mode === "harrowing_assault" ||
+              mode === "loudspeakers",
+            label: ringLabel,
+            tone: (isBlinkMode ? "blink" : "move") as "move" | "blink",
+          }
+        : null;
+      const showEnemyExclusionRings =
+        mode === "skirmisher_evade" || mode === "time_slip";
 
       if (probePt) {
-        const evCheck = validateInterruptEvadePickForUI({
+        const evCheck = clampAndValidateInterruptEvadePickForUI({
           state: liveState,
           ruleset: this.store.getRuleset(),
           frame: topInt,
@@ -1569,40 +1714,53 @@ export class CombatPanel {
         const fromWorld =
           mode === "secret_paths_arrival" && !evadeU
             ? { x: evCheck.x, y: evCheck.y }
-            : defaultFrom;
+            : ringCenter;
+        const badges: CombatCanvasBadge[] = [
+          {
+            text: evCheck.badgeText,
+            tone: evCheck.ok ? "good" : "bad",
+          },
+        ];
         return {
           attackerId: evadeUnitId,
           fromWorld,
           toWorld: { x: evCheck.x, y: evCheck.y },
           legal: evCheck.ok,
           lineTone: evCheck.ok ? "clear" : "blocked",
-          maxRangeInches:
-            mode === "secret_paths_arrival" || mode === "rapid_redeploy"
-              ? null
-              : topInt.evadeSpec.rolledAllowanceInches,
-          badges: [
-            {
-              text: evCheck.badgeText,
-              tone: evCheck.ok ? "good" : "bad",
-            },
-          ],
+          maxRangeInches: showRing ? allowIn : null,
+          badges,
           blastCircle: null,
           affectedSpokes: null,
+          moveGhostPreview: {
+            unitId: evadeUnitId,
+            destZ: evCheck.z,
+            destRot: evCheck.rot,
+            isStaged: Boolean(this.interruptState.stagedEvadeDest),
+            allowanceRing,
+            showEnemyExclusionRings,
+            statusBadges: badges,
+          },
         };
       }
       return {
         attackerId: evadeUnitId,
-        fromWorld: defaultFrom,
-        toWorld: defaultFrom,
+        fromWorld: ringCenter,
+        toWorld: ringCenter,
         legal: true,
         lineTone: "clear",
-        maxRangeInches:
-          mode === "secret_paths_arrival" || mode === "rapid_redeploy"
-            ? null
-            : topInt.evadeSpec.rolledAllowanceInches,
+        maxRangeInches: showRing ? allowIn : null,
         badges: [],
         blastCircle: null,
         affectedSpokes: null,
+        moveGhostPreview: {
+          unitId: evadeUnitId,
+          destZ: evadeU?.z ?? 0,
+          destRot: evadeU?.rot ?? 0,
+          isStaged: false,
+          allowanceRing,
+          showEnemyExclusionRings,
+          statusBadges: [],
+        },
       };
     }
     const pendingScatter = getPendingCombatScatter(liveState);
@@ -2155,15 +2313,14 @@ export class CombatPanel {
       topInt.forcedMoveSpec &&
       resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
     ) {
-      const ev = evaluateDirectionalForcedMovePath(
-        this.store.getState(),
-        this.store.getRuleset(),
-        topInt.forcedMoveSpec.movedUnitId,
-        topInt.forcedMoveSpec.maxInches,
-        picked.worldPoint
-      );
+      const ev = clampAndEvaluateDirectionalForcedMoveForUI({
+        state: this.store.getState(),
+        ruleset: this.store.getRuleset(),
+        movedUnitId: topInt.forcedMoveSpec.movedUnitId,
+        maxInches: topInt.forcedMoveSpec.maxInches,
+        worldPoint: picked.worldPoint,
+      });
       if (!ev.ok) {
-        this.callbacks.onToast(`⛔ ${ev.reason ?? "Illegal forced move destination"}`, "error");
         return true;
       }
       this.setStagedInterruptEvadeDestination({
@@ -2182,14 +2339,13 @@ export class CombatPanel {
       topInt.evadeSpec.rolledAllowanceInches != null &&
       resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
     ) {
-      const evCheck = validateInterruptEvadePickForUI({
+      const evCheck = clampAndValidateInterruptEvadePickForUI({
         state: this.store.getState(),
         ruleset: this.store.getRuleset(),
         frame: topInt,
         worldPoint: picked.worldPoint,
       });
       if (!evCheck.ok) {
-        this.callbacks.onToast(`⛔ ${evCheck.reason ?? "Illegal reposition destination"}`, "error");
         return true;
       }
       this.setStagedInterruptEvadeDestination({
@@ -3063,6 +3219,45 @@ export class CombatPanel {
     );
   }
 
+  private mountResolvedInterruptBannerIfAny(standalone = false): void {
+    const banner = this.interruptState.resolvedBanner;
+    if (!banner) return;
+    if (standalone) {
+      this.panelEl.classList.remove("hidden");
+      this.panelEl.classList.add("is-joint-bar-only");
+      this.panelEl.innerHTML = renderInterruptResolvedBannerHtml(banner);
+      bindInterruptResolvedBannerEvents(
+        this.panelEl,
+        this.interruptState,
+        () => this.render()
+      );
+      return;
+    }
+    if (
+      typeof this.panelEl.querySelector === "function" &&
+      this.panelEl.querySelector("#cbt-int-result-banner")
+    ) {
+      return;
+    }
+    if (
+      typeof document !== "undefined" &&
+      typeof document.createElement === "function" &&
+      typeof this.panelEl.insertBefore === "function"
+    ) {
+      const wrap = document.createElement("div");
+      wrap.innerHTML = renderInterruptResolvedBannerHtml(banner);
+      const el = wrap.firstElementChild as HTMLElement | null;
+      if (el) {
+        this.panelEl.insertBefore(el, this.panelEl.firstChild ?? null);
+        bindInterruptResolvedBannerEvents(
+          this.panelEl,
+          this.interruptState,
+          () => this.render()
+        );
+      }
+    }
+  }
+
   render(): void {
     this.refreshHudLog();
 
@@ -3094,7 +3289,9 @@ export class CombatPanel {
       return;
     }
     if (this.interruptState.frameId) {
-      resetInterruptChoiceBarState(this.interruptState, this.callbacks);
+      resetInterruptChoiceBarState(this.interruptState, this.callbacks, {
+        preserveResolvedBanner: true,
+      });
     }
 
     // Priority 0a (M7B): Post-Deploy Secret Intel choice bar for human sides (Scenario II Marks & Assets / Scenario XI Top Priority Objective)
@@ -3175,6 +3372,7 @@ export class CombatPanel {
         state,
         pendingPreInj
       );
+      this.mountResolvedInterruptBannerIfAny(false);
       return;
     }
     if (this.step2.reactionId) {
@@ -3318,6 +3516,12 @@ export class CombatPanel {
           onToast: this.callbacks.onToast,
           onHoverPartnerUnit: this.callbacks.onHoverPartnerUnit,
         });
+        this.mountResolvedInterruptBannerIfAny(false);
+        return;
+      }
+
+      if (this.interruptState.resolvedBanner) {
+        this.mountResolvedInterruptBannerIfAny(true);
         return;
       }
 

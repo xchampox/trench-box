@@ -571,7 +571,9 @@ export function bootstrap(): BootstrappedApp {
     },
     isSuppressed: () =>
       Boolean(
-        showcaseAutoPlayer?.isPlaying() || showcaseAutoPlayer?.isCleanHud()
+        showcaseAutoPlayer?.isPlaying() ||
+          showcaseAutoPlayer?.isCleanHud() ||
+          getActiveInterruptFrame(store.getState()) != null
       ),
   });
 
@@ -2095,6 +2097,12 @@ export function bootstrap(): BootstrappedApp {
     dismissStuntPrompt: () => assistToast.dismiss(),
     triggerActivePendingReaction: () =>
       combatPanel?.triggerPrimaryPendingReactionAction() ?? false,
+    hasResolvedInterruptBanner: () =>
+      combatPanel?.hasResolvedInterruptBanner() ?? false,
+    dismissResolvedInterruptBanner: () =>
+      combatPanel?.dismissResolvedInterruptBanner() ?? false,
+    enableStep2Bloodbath: () =>
+      combatPanel?.enableStep2BloodbathForTour() ?? false,
     hasStagedReinforcement: () => turnHud?.hasStagedReinforcement() ?? false,
     confirmStagedReinforcement: () =>
       turnHud?.confirmStagedReinforcement() ?? false,

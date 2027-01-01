@@ -21,9 +21,11 @@ import {
   extractUnitCombatActions,
   extractUnitSpecialActions,
   getActiveInterruptFrame,
+  getPendingCombatPreInjury,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
   getProvingGroundBench,
+  getTourStepFollowUps,
   isPendingMultiStepCombatReaction,
   LEFT_HAND_PATH_SPELL_ID,
   resolveMultiStepCombatLedgeFall,
@@ -35,9 +37,11 @@ import {
   validateSupplyCacheAttackTarget,
   type ProvingGroundBenchSpec,
   type ProvingGroundTourStep,
+  type ProvingGroundTourStepFollowUp,
   type ProvingGroundTourStepSetup,
   type UnitCombatActionOption,
 } from "../rulesets/v1_0";
+import { pickDefaultLegalInterruptDestinationForUI } from "./combatPanel/interruptChoiceBar";
 
 export type BenchTourPhase = "armed" | "resolved";
 export type BenchTourResolvedOutcome = "success" | "fail" | "risky_fail";
@@ -58,8 +62,13 @@ export interface BenchTourSnapshot {
   awaitingRetreatFreeStrike?: boolean;
   awaitingPendingReactionKind?: string | null;
   awaitingInterruptTitle?: string | null;
+  awaitingInterruptKind?: string | null;
+  awaitingInterruptEvadeNeedsRoll?: boolean;
+  awaitingInterruptEvadeMode?: string | null;
+  awaitingInterruptBannerDismiss?: boolean;
   awaitingStagedReinforcement?: boolean;
   awaitingFollowUpTransition?: boolean;
+  activeFollowUpLabel?: string | null;
 }
 
 /**
@@ -145,6 +154,12 @@ export interface BenchTourDriver {
   dismissStuntPrompt: () => void;
   /** Advances 1 active pending reaction sub-step in CombatPanel (Step 2 Roll Injury / Ledge Check / Post-Damage Apply / Free Strike / Special Choice). */
   triggerActivePendingReaction?: () => boolean;
+  /** True when a post-roll interrupt dice banner is currently shown and dismissible via Space. */
+  hasResolvedInterruptBanner?: () => boolean;
+  /** Dismisses the currently visible post-roll interrupt dice banner. */
+  dismissResolvedInterruptBanner?: () => boolean;
+  /** Toggles Step 2 Bloodbath ON when a tour beat explicitly showcases Bloodbath (e.g. Concentrated Attack). */
+  enableStep2Bloodbath?: () => boolean;
   /** True when TurnHud has a staged reinforcement ghost awaiting confirmation. */
   hasStagedReinforcement?: () => boolean;
   /** Confirms the currently staged reinforcement ghost. */
@@ -980,8 +995,13 @@ export class BenchTourController {
       bench && this.stepIndex >= 0 && this.stepIndex < total
         ? bench.tourSteps[this.stepIndex]
         : null;
-    const subStepTotal = step?.followUp ? 2 : 1;
+    const followUps = step ? getTourStepFollowUps(step) : [];
+    const subStepTotal = 1 + followUps.length;
+    const clampedSub = Math.min(this.subStepIndex, subStepTotal - 1);
+    const activeFollowUp =
+      clampedSub >= 1 ? followUps[clampedSub - 1] ?? null : null;
     const st = this.store.getState();
+    const topInt = getActiveInterruptFrame(st);
     return {
       benchId: this.benchId,
       benchTitle: bench?.title ?? "",
@@ -990,7 +1010,7 @@ export class BenchTourController {
       step,
       phase: this.phase,
       isStepResolved: this.phase === "resolved",
-      subStepIndex: Math.min(this.subStepIndex, subStepTotal - 1),
+      subStepIndex: clampedSub,
       subStepTotal,
       resolvedOutcome: this.phase === "resolved" ? this.resolvedOutcome : null,
       paused: this.paused,
@@ -999,11 +1019,22 @@ export class BenchTourController {
       awaitingRetreatFreeStrike:
         this.phase === "armed" && getPendingRetreatFreeStrike(st) !== null,
       awaitingPendingReactionKind: st.pendingReaction?.kind ?? null,
-      awaitingInterruptTitle: getActiveInterruptFrame(st)?.title ?? null,
+      awaitingInterruptTitle: topInt?.title ?? null,
+      awaitingInterruptKind: topInt?.kind ?? null,
+      awaitingInterruptEvadeNeedsRoll: Boolean(
+        topInt &&
+          topInt.kind === "evade_reposition" &&
+          topInt.evadeSpec?.rolledAllowanceInches == null
+      ),
+      awaitingInterruptEvadeMode: topInt?.evadeSpec?.mode ?? null,
+      awaitingInterruptBannerDismiss: Boolean(
+        !topInt && this.driver.hasResolvedInterruptBanner?.()
+      ),
       awaitingStagedReinforcement: Boolean(
         this.driver.hasStagedReinforcement?.()
       ),
       awaitingFollowUpTransition: this.pendingFollowUpStep !== null,
+      activeFollowUpLabel: activeFollowUp?.label ?? null,
     };
   }
 
@@ -1254,10 +1285,10 @@ export class BenchTourController {
   private markResolved(step: ProvingGroundTourStep): void {
     this.phase = "resolved";
     this.lastResolvedStepIndex = this.stepIndex;
-    const activeActorId =
-      this.subStepIndex === 1 && step.followUp?.actorId
-        ? step.followUp.actorId
-        : step.actorId;
+    const followUps = getTourStepFollowUps(step);
+    const activeFu =
+      this.subStepIndex >= 1 ? followUps[this.subStepIndex - 1] ?? null : null;
+    const activeActorId = activeFu?.actorId ?? step.actorId;
     this.resolvedOutcome = classifyBenchTourResolvedOutcome({
       step:
         activeActorId === step.actorId
@@ -1269,20 +1300,65 @@ export class BenchTourController {
     });
   }
 
+  private getActiveBeatSpec(step: ProvingGroundTourStep): {
+    stepSpec: ProvingGroundTourStep;
+    preferBloodbath: boolean;
+    followUp: ProvingGroundTourStepFollowUp | null;
+  } {
+    const followUps = getTourStepFollowUps(step);
+    if (this.subStepIndex >= 1 && followUps[this.subStepIndex - 1]) {
+      const fu = followUps[this.subStepIndex - 1]!;
+      const kindPrefBb =
+        (fu.kind.type === "shoot" || fu.kind.type === "melee") &&
+        Boolean(fu.kind.preferBloodbath);
+      return {
+        stepSpec: {
+          ...step,
+          actorId: fu.actorId ?? step.actorId,
+          interactiveMultiStep:
+            fu.interactiveMultiStep ?? step.interactiveMultiStep,
+          kind: fu.kind,
+        },
+        preferBloodbath: Boolean(fu.preferBloodbath || kindPrefBb),
+        followUp: fu,
+      };
+    }
+    const kindPrefBb =
+      (step.kind.type === "shoot" || step.kind.type === "melee") &&
+      Boolean(step.kind.preferBloodbath);
+    return {
+      stepSpec: step,
+      preferBloodbath: kindPrefBb,
+      followUp: null,
+    };
+  }
+
   private buildFollowUpSynthStep(
-    step: ProvingGroundTourStep
+    step: ProvingGroundTourStep,
+    followUpIdx = 0
   ): ProvingGroundTourStep | null {
-    if (!step.followUp) return null;
+    const followUps = getTourStepFollowUps(step);
+    const fu = followUps[followUpIdx];
+    if (!fu) return null;
     return {
       ...step,
-      actorId: step.followUp.actorId ?? step.actorId,
-      kind: step.followUp.kind,
+      actorId: fu.actorId ?? step.actorId,
+      interactiveMultiStep:
+        fu.interactiveMultiStep ?? step.interactiveMultiStep,
+      kind: fu.kind,
     };
   }
 
   private commitArmFollowUpPart2(step: ProvingGroundTourStep): void {
-    if (!step.followUp || this.subStepIndex !== 0) return;
-    const followActorId = step.followUp.actorId ?? step.actorId;
+    const followUps = getTourStepFollowUps(step);
+    const nextFollowUpIdx = this.subStepIndex;
+    const fu = followUps[nextFollowUpIdx];
+    if (!fu) return;
+    const prevActorId =
+      this.subStepIndex === 0
+        ? step.actorId
+        : followUps[this.subStepIndex - 1]?.actorId ?? step.actorId;
+    const followActorId = fu.actorId ?? step.actorId;
     const curState = this.store.getState();
     const ruleset = this.store.getRuleset();
     const followProf = findProfileInState(curState, followActorId);
@@ -1291,18 +1367,18 @@ export class BenchTourController {
       followProf && followU && !followU.flags.includes("ooa")
     );
 
-    const sameActor = followActorId === step.actorId;
+    const sameActor = followActorId === prevActorId;
     if (!followAlive) {
       this.markResolved(step);
       return;
     }
     if (sameActor && curState.activeActivation?.unitId !== followActorId) {
-      // Same-actor Part 1 ended activation (e.g. failed Diving Charge Risky roll) -> resolve immediately with risky_fail!
+      // Same-actor prior beat ended activation (e.g. failed Risky roll) -> resolve immediately with risky_fail!
       this.markResolved(step);
       return;
     }
 
-    // If Part 2 uses a different actor (e.g. Step 6 switching [YM1] -> [ST1]),
+    // If next beat uses a different actor (e.g. switching Fireteam partners or activating a hijacked unit),
     // switch seamlessly when already co-active in a joint activation, or end/start cleanly otherwise.
     if (!sameActor && followProf) {
       let nextState = curState;
@@ -1343,6 +1419,26 @@ export class BenchTourController {
           }
         }
         if (nextState.activeActivation?.unitId !== followActorId) {
+          // Allow follow-up demo actors to start cleanly even if activeSide differs (e.g. North -> South demo beat)
+          if (nextState.activeSide !== followProf.side && !nextState.forcedNextActivation) {
+            nextState = {
+              ...nextState,
+              activeSide: followProf.side,
+            };
+          }
+          const fuUnit = nextState.units[followActorId];
+          if (fuUnit && fuUnit.flags.includes("activated")) {
+            nextState = {
+              ...nextState,
+              units: {
+                ...nextState.units,
+                [followActorId]: {
+                  ...fuUnit,
+                  flags: fuUnit.flags.filter((f) => f !== "activated"),
+                },
+              },
+            };
+          }
           const startRes = applyMatchAction(
             nextState,
             {
@@ -1360,15 +1456,17 @@ export class BenchTourController {
       }
     }
 
-    this.subStepIndex = 1;
+    this.subStepIndex = nextFollowUpIdx + 1;
     const postState = this.store.getState();
     this.armedRollTopId = postState.rollLog[0]?.id ?? null;
     this.armedCombatTopId = postState.combatLog?.[0]?.id ?? null;
     this.store.selectUnit(followActorId, { forceFocus: true });
 
-    const synth = this.buildFollowUpSynthStep(step)!;
+    const synth = this.buildFollowUpSynthStep(step, nextFollowUpIdx)!;
     if (synth.kind.type === "stage_move") {
       stageMoveForTourStep(this.store, synth);
+    } else if (synth.kind.type === "declare_charge") {
+      this.driver.armChargeStep?.(synth);
     } else if (
       synth.kind.type === "shoot" ||
       synth.kind.type === "melee" ||
@@ -1388,20 +1486,26 @@ export class BenchTourController {
   }
 
   /**
-   * Transitions a 2-part combo tour step (e.g. Scenarios Step 6 & Step 13 or Showcase Stations 4/6/7/8)
-   * from Part 1/2 into Part 2/2 (auto-arming `step.followUp` and keeping `phase === "armed"`),
-   * waiting for active Part 1 canvas animations + `~350ms` breathe beat when animations are in flight.
+   * Transitions a multi-part combo tour step from Beat k into Beat k+1
+   * (auto-arming the next `followUp` / `followUps` beat and keeping `phase === "armed"`),
+   * waiting for active canvas animations + `~350ms` breathe beat when animations are in flight.
    */
   private advanceToFollowUpOrResolve(step: ProvingGroundTourStep): void {
-    if (step.followUp && this.subStepIndex === 0) {
-      const followActorId = step.followUp.actorId ?? step.actorId;
+    const followUps = getTourStepFollowUps(step);
+    const nextFollowUp = followUps[this.subStepIndex];
+    if (nextFollowUp) {
+      const prevActorId =
+        this.subStepIndex === 0
+          ? step.actorId
+          : followUps[this.subStepIndex - 1]?.actorId ?? step.actorId;
+      const followActorId = nextFollowUp.actorId ?? step.actorId;
       const curState = this.store.getState();
       const followProf = findProfileInState(curState, followActorId);
       const followU = curState.units[followActorId];
       const followAlive = Boolean(
         followProf && followU && !followU.flags.includes("ooa")
       );
-      const sameActor = followActorId === step.actorId;
+      const sameActor = followActorId === prevActorId;
       if (
         !followAlive ||
         (sameActor && curState.activeActivation?.unitId !== followActorId)
@@ -1437,7 +1541,7 @@ export class BenchTourController {
             );
             return;
           }
-          // Part 1 primary FX settled (or max safety guard reached) -> 350ms breathe beat before arming Part 2
+          // Part 1 primary FX settled (or max safety guard reached) -> 350ms breathe beat before arming next beat
           this.followUpTimer = this.setTimerFn(
             finishArm,
             BENCH_TOUR_FOLLOWUP_BREATHE_MS
@@ -1458,7 +1562,64 @@ export class BenchTourController {
     this.markResolved(step);
   }
 
-  private advanceSinglePendingMultiStepCombatHeadless(): boolean {
+  private advanceSinglePendingInterruptHeadless(): boolean {
+    const before = this.store.getState();
+    const top = getActiveInterruptFrame(before);
+    if (!top) return false;
+    const ruleset = this.store.getRuleset();
+    const isReposition =
+      top.kind === "evade_reposition" &&
+      top.evadeSpec?.rolledAllowanceInches != null;
+    const isForced =
+      top.kind === "directional_forced_move" && top.forcedMoveSpec != null;
+    const isPetalsPlace =
+      top.payload?.rule === "petals_of_blood_roses" &&
+      top.payload?.phase === "place";
+
+    let dest: { x: number; y: number; z: number; rot: number } | null = null;
+    if (isReposition || isForced || isPetalsPlace) {
+      dest = pickDefaultLegalInterruptDestinationForUI({
+        state: before,
+        ruleset,
+        frame: top,
+      });
+    }
+
+    const chosenOpt =
+      top.options.find((o) => {
+        if (o.disabled) return false;
+        const needsDest =
+          (isReposition &&
+            (o.id === "confirm_evade" ||
+              o.id === "confirm_harrowing" ||
+              o.id === "confirm_loudspeakers")) ||
+          (isForced && o.id === "confirm_forced_move") ||
+          (isPetalsPlace && o.id === "confirm_shift");
+        return !needsDest || dest !== null;
+      }) ?? top.options.find((o) => !o.disabled);
+    if (!chosenOpt) return false;
+
+    const res = applyMatchAction(
+      before,
+      {
+        type: "resolve_interrupt",
+        side: top.controllerSide,
+        frameId: top.frameId,
+        optionId: chosenOpt.id,
+        ...(isReposition && dest ? { evadeDestination: dest } : {}),
+        ...(isForced && dest ? { forcedMoveDestination: dest } : {}),
+        ...(isPetalsPlace && dest ? { shiftPoint: dest } : {}),
+      },
+      ruleset
+    );
+    if (!res.ok) return false;
+    this.store.replaceMatchState(res.state);
+    return true;
+  }
+
+  private advanceSinglePendingMultiStepCombatHeadless(
+    preferBloodbath = false
+  ): boolean {
     const before = this.store.getState();
     const rx = before.pendingReaction;
     if (!rx) return false;
@@ -1479,10 +1640,22 @@ export class BenchTourController {
         mode: "auto_pick",
       });
     } else if (rx.kind === "combat_pre_injury") {
+      const pre = getPendingCombatPreInjury(before);
+      const perTargetDecisions: Record<string, { useBloodbath?: boolean }> = {};
+      if (preferBloodbath && pre) {
+        for (const hs of pre.payload.hitSlots) {
+          if (hs.unitId) {
+            perTargetDecisions[hs.unitId] = { useBloodbath: true };
+          }
+        }
+      }
       res = resolveMultiStepCombatPreInjury({
         state: before,
         ruleset,
         reactionId: rx.id,
+        ...(Object.keys(perTargetDecisions).length > 0
+          ? { perTargetDecisions }
+          : {}),
       });
     } else if (rx.kind === "combat_ledge_fall") {
       res = resolveMultiStepCombatLedgeFall({
@@ -1534,6 +1707,7 @@ export class BenchTourController {
     if (
       this.driver.hasPendingUnresolvedStuntPrompt() ||
       hasPendingInterrupt(this.store.getState()) ||
+      Boolean(this.driver.hasResolvedInterruptBanner?.()) ||
       getPendingSpecialChoice(this.store.getState()) !== null ||
       getPendingRetreatFreeStrike(this.store.getState()) !== null ||
       isPendingMultiStepCombatReaction(this.store.getState())
@@ -1592,11 +1766,14 @@ export class BenchTourController {
 
     // Priority 1A-0: Active Interrupt Stack frame advances 1 reaction at a time (NEVER skips to next tour step!)
     if (hasPendingInterrupt(this.store.getState())) {
-      const stepped = this.driver.triggerActivePendingReaction?.() ?? false;
+      const stepped =
+        this.driver.triggerActivePendingReaction?.() ||
+        this.advanceSinglePendingInterruptHeadless();
       if (
         stepped &&
         step.kind.type !== "inspect" &&
         !hasPendingInterrupt(this.store.getState()) &&
+        !this.driver.hasResolvedInterruptBanner?.() &&
         !isPendingMultiStepCombatReaction(this.store.getState()) &&
         !this.driver.hasPendingUnresolvedStuntPrompt()
       ) {
@@ -1606,6 +1783,24 @@ export class BenchTourController {
       return stepped;
     }
 
+    // Priority 1A-1: Dismiss visible post-roll interrupt dice banner before advancing
+    if (this.driver.hasResolvedInterruptBanner?.()) {
+      this.driver.dismissResolvedInterruptBanner?.();
+      if (
+        step.kind.type !== "inspect" &&
+        !hasPendingInterrupt(this.store.getState()) &&
+        !isPendingMultiStepCombatReaction(this.store.getState()) &&
+        !getPendingSpecialChoice(this.store.getState()) &&
+        !getPendingRetreatFreeStrike(this.store.getState()) &&
+        !this.driver.hasPendingUnresolvedStuntPrompt() &&
+        this.phase !== "resolved"
+      ) {
+        this.advanceToFollowUpOrResolve(step);
+      }
+      this.emit();
+      return true;
+    }
+
     // Priority 1A: Staged reinforcement confirmation takes precedence even on inspect-type phase steps (Step 5)
     if (this.driver.hasStagedReinforcement?.()) {
       const ok = this.driver.confirmStagedReinforcement?.() ?? false;
@@ -1613,14 +1808,25 @@ export class BenchTourController {
       return ok;
     }
 
+    const activeBeat = this.getActiveBeatSpec(step);
+
     // Priority 1B: Active multi-step combat reaction advances 1 sub-step at a time (NEVER jumps to next tour step!)
     if (isPendingMultiStepCombatReaction(this.store.getState())) {
+      if (
+        this.store.getState().pendingReaction?.kind === "combat_pre_injury" &&
+        activeBeat.preferBloodbath
+      ) {
+        this.driver.enableStep2Bloodbath?.();
+      }
       const stepped =
         this.driver.triggerActivePendingReaction?.() ||
-        this.advanceSinglePendingMultiStepCombatHeadless();
+        this.advanceSinglePendingMultiStepCombatHeadless(
+          activeBeat.preferBloodbath
+        );
       if (
         stepped &&
         step.kind.type !== "inspect" &&
+        !hasPendingInterrupt(this.store.getState()) &&
         !isPendingMultiStepCombatReaction(this.store.getState()) &&
         !this.driver.hasPendingUnresolvedStuntPrompt()
       ) {
@@ -1738,7 +1944,7 @@ export class BenchTourController {
       return false;
     }
 
-    // Priority 1E: Open AssistToast stunt / Diving Charge prompt
+    // Priority 1E: Open AssistToast stunt / Diving Charge prompt (or resolved stunt banner)
     if (this.driver.hasPendingUnresolvedStuntPrompt()) {
       const ok = this.driver.confirmStuntPrompt();
       if (ok && !this.driver.hasPendingUnresolvedStuntPrompt()) {
@@ -1748,6 +1954,14 @@ export class BenchTourController {
       }
       this.emit();
       return ok;
+    }
+    if (this.driver.hasOpenStuntPrompt?.()) {
+      this.driver.dismissStuntPrompt?.();
+      if (step.kind.type !== "inspect" && this.phase !== "resolved") {
+        this.advanceToFollowUpOrResolve(step);
+      }
+      this.emit();
+      return true;
     }
 
     // Pure inspect steps (no pending staged confirm or reaction) advance in 1 Space press
@@ -1760,11 +1974,8 @@ export class BenchTourController {
       return this.advanceAfterResolved();
     }
 
-    // Priority 2: Execute active sub-step (Part 1/2 or Part 2/2)
-    const activeStep =
-      this.subStepIndex === 1 && step.followUp
-        ? this.buildFollowUpSynthStep(step)!
-        : step;
+    // Priority 2: Execute active sub-step (Part 1/N .. Part N/N)
+    const activeStep = activeBeat.stepSpec;
 
     let executed = false;
     if (activeStep.kind.type === "stage_move") {
@@ -1804,6 +2015,122 @@ export class BenchTourController {
           x: activeStep.kind.destination.x,
           y: activeStep.kind.destination.y,
         });
+      }
+    } else if (
+      activeStep.kind.type === "spell" &&
+      (activeStep.kind.spellId === "up_slavemaster" ||
+        activeStep.kind.spellId === "up_goeticportal" ||
+        activeStep.kind.spellId === "up_exquisitepain" ||
+        activeStep.kind.spellId === "up_covetedposition")
+    ) {
+      const curSt = this.store.getState();
+      const actorProf = findProfileInState(curSt, activeStep.actorId);
+      if (actorProf) {
+        if (activeStep.kind.spellId === "up_slavemaster" && activeStep.kind.targetId) {
+          const res = applyMatchAction(
+            curSt,
+            {
+              type: "cast_slavemaster",
+              side: actorProf.side,
+              unitId: actorProf.id,
+              yokeFiendId: activeStep.kind.targetId,
+              command: activeStep.kind.commandMode ?? "shoot",
+              ...(activeStep.kind.commandTargetId
+                ? { targetUnitId: activeStep.kind.commandTargetId }
+                : {}),
+            },
+            this.store.getRuleset()
+          );
+          if (res.ok) {
+            this.store.replaceMatchState(res.state);
+            executed = true;
+          }
+        } else if (activeStep.kind.spellId !== "up_slavemaster") {
+          const res = applyMatchAction(
+            curSt,
+            {
+              type: "cast_goetic_spell",
+              side: actorProf.side,
+              unitId: actorProf.id,
+              spellId: activeStep.kind.spellId,
+              ...(activeStep.kind.targetId
+                ? { targetUnitId: activeStep.kind.targetId }
+                : {}),
+              ...(activeStep.kind.sinTier
+                ? { tier: activeStep.kind.sinTier }
+                : {}),
+              ...(activeStep.kind.destination
+                ? { destPos: activeStep.kind.destination }
+                : {}),
+              ...(activeStep.kind.abductUnitId
+                ? { abductUnitId: activeStep.kind.abductUnitId }
+                : {}),
+              ...(activeStep.kind.abductDestination
+                ? {
+                    abductDestPos: {
+                      x: activeStep.kind.abductDestination.x,
+                      y: activeStep.kind.abductDestination.y,
+                    },
+                  }
+                : {}),
+            },
+            this.store.getRuleset()
+          );
+          if (res.ok) {
+            this.store.replaceMatchState(res.state);
+            executed = true;
+          }
+        }
+      }
+    } else if (
+      activeStep.kind.type === "special_action" &&
+      (activeStep.kind.actionId === "purge" ||
+        activeStep.kind.actionId === "words_of_absolution")
+    ) {
+      const curSt = this.store.getState();
+      const actorProf = findProfileInState(curSt, activeStep.actorId);
+      if (actorProf) {
+        let resolvedTargetId = activeStep.kind.targetId;
+        if (activeStep.kind.actionId === "words_of_absolution") {
+          const origU = resolvedTargetId ? curSt.units[resolvedTargetId] : undefined;
+          if (!origU || origU.flags.includes("ooa")) {
+            const fallenMarker = curSt.scenarioMarkers.find(
+              (m) =>
+                m.controlledBy === actorProf.side &&
+                /martyrdom/i.test(m.label)
+            );
+            if (fallenMarker) {
+              resolvedTargetId = `marker:${fallenMarker.id}`;
+            }
+          }
+        }
+        const res = applyMatchAction(
+          curSt,
+          {
+            type: "unit_special_action",
+            side: actorProf.side,
+            unitId: actorProf.id,
+            actionId: activeStep.kind.actionId,
+            ...(resolvedTargetId ? { targetUnitId: resolvedTargetId } : {}),
+            ...(activeStep.kind.destination
+              ? {
+                  targetPoint: {
+                    x: activeStep.kind.destination.x,
+                    y: activeStep.kind.destination.y,
+                    z: activeStep.kind.destination.z ?? 0,
+                  },
+                }
+              : {}),
+            ...(activeStep.kind.preferLedgeDrop
+              ? { preferLedgeDrop: true }
+              : {}),
+          },
+          this.store.getRuleset()
+        );
+        if (res.ok) {
+          this.store.replaceMatchState(res.state);
+          executed = true;
+        }
       }
     } else {
       executed = this.driver.executeCombatStep({
@@ -2163,7 +2490,39 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
   const step = snap.step;
   if (!step) return "Space";
   if (snap.awaitingInterruptTitle) {
+    if (snap.awaitingInterruptKind === "evade_reposition") {
+      if (snap.awaitingInterruptEvadeNeedsRoll) {
+        return "Space: 🎲 Roll Evade";
+      }
+      const m = snap.awaitingInterruptEvadeMode;
+      if (
+        m === "time_slip" ||
+        m === "temporal_assassin_redeploy" ||
+        m === "temporal_slipstream"
+      ) {
+        return "Space: ✓ Confirm Blink";
+      }
+      if (m === "secret_paths_arrival" || m === "rapid_redeploy") {
+        return "Space: ✓ Confirm Deploy";
+      }
+      return "Space: ✓ Confirm Evade";
+    }
+    if (snap.awaitingInterruptKind === "directional_forced_move") {
+      return "Space: ✓ Confirm Forced Move";
+    }
+    if (
+      snap.awaitingInterruptKind === "pre_roll_contest" ||
+      snap.awaitingInterruptKind === "post_roll_reroll"
+    ) {
+      return "Space: 🎲 Roll Reaction";
+    }
+    if (snap.awaitingInterruptKind === "command_action") {
+      return "Space: ⚡ Execute Command";
+    }
     return "Space: 🛡 Resolve Reaction";
+  }
+  if (snap.awaitingInterruptBannerDismiss) {
+    return "Space: ✓ Continue";
   }
   if (snap.awaitingStagedReinforcement) {
     return "Space: ✓ Confirm Deploy";
@@ -2194,8 +2553,8 @@ function getBeat1CtaLabel(snap: BenchTourSnapshot): string {
   }
   const partSuffix =
     snap.subStepTotal > 1 ? ` (${snap.subStepIndex + 1}/${snap.subStepTotal})` : "";
-  if (snap.subStepIndex === 1 && step.followUp) {
-    return `Space: 🗡 ${step.followUp.label}${partSuffix}`;
+  if (snap.subStepIndex >= 1 && snap.activeFollowUpLabel) {
+    return `Space: 🗡 ${snap.activeFollowUpLabel}${partSuffix}`;
   }
   if (step.kind.type === "declare_charge") {
     return `Space: ⚔ Declare Charge${partSuffix}`;

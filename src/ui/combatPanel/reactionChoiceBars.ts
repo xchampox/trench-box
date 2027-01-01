@@ -650,11 +650,34 @@ export function renderPendingPreInjuryDrawer(
         : action.isTortureInstrument
         ? "2D6"
         : "3D6";
-      const bbLabel = formatBloodbathMixLabel(
-        pool,
-        def.bloodbathCost,
-        bbDiceLabel
-      );
+      const previewBbBlood = pool.bloodbathAvailable
+        ? pool.infectionExtraBlocked
+          ? Math.min(
+              pool.blood,
+              Math.max(
+                0,
+                def.bloodbathCost - Math.min(pool.infection, def.bloodbathCost)
+              )
+            )
+          : Math.min(pool.blood, def.bloodbathCost)
+        : 0;
+      const previewBbInf = pool.bloodbathAvailable
+        ? Math.max(0, def.bloodbathCost - previewBbBlood)
+        : 0;
+      const bbCostPart =
+        previewBbBlood > 0 && previewBbInf > 0
+          ? `${previewBbBlood}🩸+${previewBbInf}☣ → ${bbDiceLabel}`
+          : previewBbInf > 0 && previewBbBlood === 0
+          ? `${previewBbInf}☣ → ${bbDiceLabel}`
+          : `${def.bloodbathCost}🩸 → ${bbDiceLabel}`;
+      const bbLabel = def.concentratedAttackActive
+        ? `Bloodbath (${bbCostPart} • 🎯 Concentrated)`
+        : `Bloodbath (${bbCostPart})`;
+      const bbTitle = def.concentratedAttackActive
+        ? `Concentrated Attack (New Antioch Fireteam): partner already hit this standing target this joint Activation — Bloodbath costs ${def.bloodbathCost} Blood/Infection (min 2) → ${bbDiceLabel}`
+        : ts.flags.includes("down")
+        ? `Bloodbath vs Down target: spend ${def.bloodbathCost} Blood/Infection → ${bbDiceLabel}`
+        : `Bloodbath: spend ${def.bloodbathCost} Blood/Infection → ${bbDiceLabel}`;
 
       const step2InjuryChips = buildStep2InjuryModifierChips({
         action,
@@ -714,15 +737,16 @@ export function renderPendingPreInjuryDrawer(
                   : ""
               }
               ${
-                def.concentratedAttackActive
-                  ? `<span class="mini-chip active cbt-concentrated-chip" title="Concentrated Attack: Fireteam partner already hit this standing target this joint Activation — Bloodbath costs ${def.bloodbathCost} Blood/Infection (min 2)">🎯 Concentrated Attack (${def.bloodbathCost}🩸 Bloodbath)</span>`
-                  : ""
-              }
-              ${
                 pool.bloodbathAvailable
                   ? `<button type="button" class="mini-chip bloodbath-chip ${
                       useBb ? "active" : ""
-                    }" data-s2-bb="${escapeHtml(tp.id)}">🩸 ${escapeHtml(
+                    }${
+                      def.concentratedAttackActive ? " is-concentrated" : ""
+                    }" data-s2-bb="${escapeHtml(
+                      tp.id
+                    )}" data-concentrated-attack="${
+                      def.concentratedAttackActive ? "true" : "false"
+                    }" title="${escapeHtml(bbTitle)}">🩸 ${escapeHtml(
                       bbLabel
                     )}</button>`
                   : ""

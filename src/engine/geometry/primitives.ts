@@ -1,17 +1,21 @@
-import type {
-  BaseShape,
-  BoardConfig,
-  MeleeEngagementPair,
-  MovementRulesConfig,
-  Point2D,
-  Side,
-  StatusFlagDef,
-  TerrainFootprintShape,
-  TerrainPiece,
-  UnitAura,
-  UnitProfile,
-  UnitState,
+import {
+  isUnitOnBattlefield,
+  type BaseShape,
+  type BattlefieldPresenceUnitLike,
+  type BoardConfig,
+  type MeleeEngagementPair,
+  type MovementRulesConfig,
+  type Point2D,
+  type Side,
+  type StatusFlagDef,
+  type TerrainFootprintShape,
+  type TerrainPiece,
+  type UnitAura,
+  type UnitProfile,
+  type UnitState,
 } from "../types";
+
+export { isUnitOnBattlefield, type BattlefieldPresenceUnitLike };
 
 export const MM_PER_INCH = 25.4;
 
@@ -516,10 +520,7 @@ export function isUnitNonBlocking(
   state: UnitState,
   statusFlags: readonly StatusFlagDef[]
 ): boolean {
-  if (isUnitStowed(state)) {
-    return true;
-  }
-  return isUnitOutOfAction(state, statusFlags);
+  return !isUnitOnBattlefield(state, statusFlags);
 }
 
 export interface UnitFootprint3D {

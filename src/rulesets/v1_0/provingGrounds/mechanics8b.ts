@@ -49,7 +49,7 @@ export const MECHANICS_8B_CHECKLIST: readonly string[] = [
 ];
 
 export const MECHANICS_8B_STATION_SEEDS = {
-  s1FireteamConcentrated: 8401,
+  s1FireteamConcentrated: 8422,
   s2FaithfulFollowers: 8402,
   s3RampKnockbackLedge: 8403,
   s4IchorPitRadialPush: 8404,
@@ -61,8 +61,8 @@ export const MECHANICS_8B_STATION_SEEDS = {
   s10OutOfActCommands: 8410,
   s11WhipAndMartyrdom: 8411,
   s12GrimoireBrandPortal: 8412,
-  s13SinEaterStomach: 8413,
-  s14AlamutTimelineSuite: 8414,
+  s13SinEaterStomach: 8414,
+  s14AlamutTimelineSuite: 8415,
 } as const;
 
 interface BuildMechanicsStationInput {
@@ -297,7 +297,7 @@ function buildStep1FireteamState(seed: number = MECHANICS_8B_STATION_SEEDS.s1Fir
         name: "Heretic Trooper",
         modelId: "md_heretictrooper",
         factionId: "fc_hereticlegion",
-        equipmentIds: ["eq_boltactionrifle"],
+        equipmentIds: ["eq_boltactionrifle", "eq_standardarmour"],
         x: 17.5,
         y: 21.0,
         markers: { blood: 3 },
@@ -885,6 +885,17 @@ function buildStep12GrimoireBrandPortalState(seed: number = MECHANICS_8B_STATION
         x: 15.5,
         y: 13.0,
       },
+      {
+        code: "WR2",
+        name: "Wretched (Ledge Prey)",
+        modelId: "md_wretched",
+        factionId: "fc_courtofthesevenheadedserpent_fv_theblackklismosofenvy",
+        equipmentIds: [],
+        x: 23.7,
+        y: 19.5,
+        z: 3.0,
+        markers: { blood: 2 },
+      },
     ],
     northUnits: [
       {
@@ -941,7 +952,7 @@ function buildStep13SinEaterStomachState(seed: number = MECHANICS_8B_STATION_SEE
         modelId: "md_sineater",
         factionId: "fc_courtofthesevenheadedserpent_fv_thehungeringthroneofgluttony",
         equipmentIds: [],
-        x: 18.0,
+        x: 20.1,
         y: 18.4,
         z: 3.0,
         markers: { sin: 1 },
@@ -954,7 +965,7 @@ function buildStep13SinEaterStomachState(seed: number = MECHANICS_8B_STATION_SEE
         modelId: "md_heretictrooper",
         factionId: "fc_hereticlegion",
         equipmentIds: ["eq_boltactionrifle"],
-        x: 19.7,
+        x: 18.4,
         y: 18.4,
         z: 3.0,
         markers: { blood: 2 },
@@ -1064,6 +1075,18 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       weaponId: "eq_submachinegun",
       targetId: unitIdFor("m8b_s1", "north", 1),
     },
+    followUp: {
+      actorId: unitIdFor("m8b_s1", "south", 2),
+      label: "[ST1] Concentrated Attack Bloodbath",
+      interactiveMultiStep: true,
+      preferBloodbath: true,
+      kind: {
+        type: "shoot",
+        weaponId: "eq_boltactionrifle",
+        targetId: unitIdFor("m8b_s1", "north", 1),
+        preferBloodbath: true,
+      },
+    },
   },
   {
     id: "m8b_step_02_faithful_followers",
@@ -1081,6 +1104,16 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       type: "special_action",
       actionId: "ammunition_sacrament",
       targetId: unitIdFor("m8b_s2", "south", 1),
+    },
+    followUp: {
+      actorId: unitIdFor("m8b_s2", "south", 1),
+      label: "[TP1] Shoot w/ Sacrament",
+      interactiveMultiStep: true,
+      kind: {
+        type: "shoot",
+        weaponId: "eq_boltactionrifle",
+        targetId: unitIdFor("m8b_s2", "north", 1),
+      },
     },
   },
 
@@ -1196,7 +1229,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 9 • Hold Your Fire!, Voice of God & Iscariot's Rope",
     title: "Hold Your Fire!, Voice of God & Iscariot's Rope Unsummon",
     expect:
-      "Lieutenant [LT1] triggers roll-free Hold Your Fire! to lock North's next Activation; [OB1] has Voice of God friendly chaining & [PR1] carries between-action Iscariot's Rope.",
+      "Lieutenant [LT1] triggers roll-free Hold Your Fire! to lock North's next Activation onto [PR1], then [PR1] carries out the hijacked activation; [OB1] carries Voice of God & [PR1] carries Iscariot's Rope.",
     actorId: unitIdFor("m8b_s8", "south", 1),
     focusTargetId: unitIdFor("m8b_s8", "north", 1),
     buildStepState: buildStep9HijacksAndRopeState,
@@ -1205,6 +1238,15 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       actionId: "hold_your_fire",
       targetId: unitIdFor("m8b_s8", "north", 1),
     },
+    followUp: {
+      actorId: unitIdFor("m8b_s8", "north", 1),
+      label: "[PR1] Hijacked Move",
+      kind: {
+        type: "stage_move",
+        mode: "move",
+        destination: { x: 18.0, y: 18.0, z: 0 },
+      },
+    },
   },
   {
     id: "m8b_step_10_out_of_act_commands",
@@ -1212,7 +1254,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 10 • Slavemaster & Puppet Master Directional Ray",
     title: "Out-of-Activation Commands (Slavemaster) & Puppet Master D6\" Ray",
     expect:
-      'Heretic Priest [HP1] casts Puppet Master on [YF1] to stage a D6" directional forced-move ray on <canvas>; South Praetor [PR1] carries Slavemaster in the ✦ Spell drawer for [YF1] (<=18").',
+      'Heretic Priest [HP1] casts Puppet Master on [YF1] to stage a D6" directional forced-move ray on <canvas>, then South Praetor [PR1] casts Slavemaster to command [YF1] to shoot [HT1] out of activation.',
     actorId: unitIdFor("m8b_s9", "north", 1),
     focusTargetId: unitIdFor("m8b_s9", "south", 2),
     buildStepState: buildStep10OutOfActCommandsState,
@@ -1222,6 +1264,18 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       actionId: "puppet_master",
       targetId: unitIdFor("m8b_s9", "south", 2),
     },
+    followUp: {
+      actorId: unitIdFor("m8b_s9", "south", 1),
+      label: "[PR1] Slavemaster → [YF1] Shoot",
+      interactiveMultiStep: true,
+      kind: {
+        type: "spell",
+        spellId: "up_slavemaster",
+        targetId: unitIdFor("m8b_s9", "south", 2),
+        commandMode: "shoot",
+        commandTargetId: unitIdFor("m8b_s9", "north", 2),
+      },
+    },
   },
   {
     id: "m8b_step_11_whip_martyrdom",
@@ -1229,7 +1283,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 11 • Whip of God Morale Banking & Writ of Absolution",
     title: "Whip of God Morale Banking & Writ of Absolution Martyrdom Detonation",
     expect:
-      'Castigator [CS1] strikes friendly [EP1] via Whip of God to bank +1D Morale; War Prophet [WP1] carries Writ of Absolution (8" Words of Absolution SHRAPNEL blast).',
+      'Castigator [CS1] strikes friendly [EP1] via Whip of God to bank +1D Morale, then War Prophet [WP1] detonates the 8" Words of Absolution 3.0" SHRAPNEL blast.',
     actorId: unitIdFor("m8b_s10", "south", 1),
     focusTargetId: unitIdFor("m8b_s10", "south", 3),
     buildStepState: buildStep11WhipAndMartyrdomState,
@@ -1238,6 +1292,15 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       type: "melee",
       weaponId: "eq_greatsword",
       targetId: unitIdFor("m8b_s10", "south", 3),
+    },
+    followUp: {
+      actorId: unitIdFor("m8b_s10", "south", 2),
+      label: "[WP1] Words of Absolution",
+      kind: {
+        type: "special_action",
+        actionId: "words_of_absolution",
+        targetId: unitIdFor("m8b_s10", "south", 3),
+      },
     },
   },
 
@@ -1248,7 +1311,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 12 • Koraktor Grimoire, Brand of Moloch & Goetic Portal",
     title: "Unified Goetic Grimoire, Brand of Moloch FREE [MAX] & Goetic Portal",
     expect:
-      'Sorcerer [SR1] sacrifices [WR1] via Infanticide to arm Brand of Moloch FREE [MAX] for the ✦ Spell drawer (Coveted Position / Exquisite Pain); North [GW1] stands on +3" ledge for Goetic Portal.',
+      'Sorcerer [SR1] sacrifices [WR1] via Infanticide to arm Brand of Moloch FREE [MAX] for Exquisite Pain, then Goetic Warlock [GW1] teleports via Goetic Portal abducting [WR2] off the +3.0" ledge for Fall Injury.',
     actorId: unitIdFor("m8b_s11", "south", 1),
     focusTargetId: unitIdFor("m8b_s11", "south", 2),
     buildStepState: buildStep12GrimoireBrandPortalState,
@@ -1257,6 +1320,29 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       actionId: "infanticide",
       targetId: unitIdFor("m8b_s11", "south", 2),
     },
+    followUps: [
+      {
+        actorId: unitIdFor("m8b_s11", "south", 1),
+        label: "[SR1] Exquisite Pain (FREE)",
+        kind: {
+          type: "spell",
+          spellId: "up_exquisitepain",
+          targetId: unitIdFor("m8b_s11", "north", 2),
+          sinTier: 3,
+        },
+      },
+      {
+        actorId: unitIdFor("m8b_s11", "north", 1),
+        label: "[GW1] Goetic Portal Ledge Abduct",
+        kind: {
+          type: "spell",
+          spellId: "up_goeticportal",
+          destination: { x: 22.5, y: 17.8, z: 3.0 },
+          abductUnitId: unitIdFor("m8b_s11", "south", 3),
+          abductDestination: { x: 22.5, y: 16.0, z: 0 },
+        },
+      },
+    ],
   },
   {
     id: "m8b_step_13_sineater_stomach",
@@ -1264,7 +1350,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 13 • Sin Eater Devour, Stowed Donor & Purge Ledge Drop",
     title: 'Sin Eater Stomach Lifecycle — Devour, Stowed Donor & +3.0" Purge Drop',
     expect:
-      'Sin Eater [SE1] activates Devour the Guilty to swallow [HT1] off-board (funding SIN donor casts before staging a +3.0" ledge-drop via Purge ACTION).',
+      'Sin Eater [SE1] activates Devour the Guilty to swallow [HT1] off-board ([HT1] vanishes from <canvas>!), then stages Purge ACTION to drop [HT1] +3.0" off the balcony for Fall Injury.',
     actorId: unitIdFor("m8b_s13_sineater", "south", 1),
     focusTargetId: unitIdFor("m8b_s13_sineater", "north", 1),
     buildStepState: buildStep13SinEaterStomachState,
@@ -1273,6 +1359,16 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       actionId: "devour_the_guilty",
       targetId: unitIdFor("m8b_s13_sineater", "north", 1),
     },
+    followUp: {
+      actorId: unitIdFor("m8b_s13_sineater", "south", 1),
+      label: '[SE1] Purge +3.0" Ledge Drop',
+      kind: {
+        type: "special_action",
+        actionId: "purge",
+        destination: { x: 21.8, y: 18.4, z: 0 },
+        preferLedgeDrop: true,
+      },
+    },
   },
   {
     id: "m8b_step_14_alamut_timeline",
@@ -1280,7 +1376,7 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
     stationLabel: "Step 14 • Assassins of Alamut Timeline Suite (Killing Squad)",
     title: "Assassins of Alamut Timeline Suite (Slipstream, Temporal Assassin & Time Slip)",
     expect:
-      'Pre-linked Killing Squad [MA1]+[SA1] starts jointly: Master Assassin [MA1] fires 40" Bow of Alamut triggering Temporal Slipstream (<=1" blink on Blood); switch to [SA1] via B for Temporal Assassin split & Time Slip.',
+      'Pre-linked Killing Squad [MA1]+[SA1] starts jointly: Master Assassin [MA1] fires 40" Bow of Alamut triggering Temporal Slipstream (<=1" blink on Blood), then switches to [SA1] to Declare Charge on [HT1].',
     actorId: unitIdFor("m8b_s12", "south", 1),
     focusTargetId: unitIdFor("m8b_s12", "north", 3),
     buildStepState: buildStep14AlamutTimelineState,
@@ -1289,6 +1385,15 @@ export const MECHANICS_8B_TOUR_STEPS: ProvingGroundTourStep[] = [
       type: "shoot",
       weaponId: "eq_bowofalamut",
       targetId: unitIdFor("m8b_s12", "north", 3),
+    },
+    followUp: {
+      actorId: unitIdFor("m8b_s12", "south", 2),
+      label: "[SA1] Declare Charge [HT1]",
+      interactiveMultiStep: true,
+      kind: {
+        type: "declare_charge",
+        targetId: unitIdFor("m8b_s12", "north", 1),
+      },
     },
   },
 ];

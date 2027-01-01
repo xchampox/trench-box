@@ -47,6 +47,7 @@ export type ProvingGroundTourStepKind =
       targetScenarioMarkerId?: string;
       groundPoint?: { x: number; y: number; z: number };
       firingMode?: string;
+      preferBloodbath?: boolean;
     }
   | {
       type: "melee";
@@ -54,6 +55,7 @@ export type ProvingGroundTourStepKind =
       targetId?: string;
       targetScenarioMarkerId?: string;
       firingMode?: string;
+      preferBloodbath?: boolean;
     }
   | {
       type: "spell";
@@ -62,11 +64,17 @@ export type ProvingGroundTourStepKind =
       groundPoint?: { x: number; y: number; z: number };
       destination?: { x: number; y: number; z: number };
       sinTier?: 1 | 2 | 3;
+      abductUnitId?: string;
+      abductDestination?: { x: number; y: number; z?: number };
+      commandMode?: "move" | "shoot" | "fight" | "sacrifice";
+      commandTargetId?: string;
     }
   | {
       type: "special_action";
       actionId: string;
       targetId?: string;
+      destination?: { x: number; y: number; z?: number };
+      preferLedgeDrop?: boolean;
     }
   | {
       type: "stage_move";
@@ -98,11 +106,24 @@ export interface ProvingGroundTourStepSetup {
 }
 
 export interface ProvingGroundTourStepFollowUp {
-  /** Optional different actor for part 2/2 (e.g. Step 6 switching from [YM1] to [ST1]). Defaults to `step.actorId`. */
+  /** Optional different actor for part 2+ (e.g. Step 6 switching from [YM1] to [ST1]). Defaults to `step.actorId`. */
   actorId?: string;
-  /** Concise CTA label for part 2/2 (e.g. "Fight [HT1]"). */
+  /** Concise CTA label for this beat (e.g. "Fight [HT1]"). */
   label: string;
+  /** Optional override for multi-step combat pause behavior on this follow-up beat. */
+  interactiveMultiStep?: boolean;
+  /** Optional auto-toggle for Step 2 Bloodbath on this beat (e.g. Concentrated Attack demo). */
+  preferBloodbath?: boolean;
   kind: ProvingGroundTourStepKind;
+}
+
+export function getTourStepFollowUps(
+  step: Pick<ProvingGroundTourStep, "followUp" | "followUps">
+): ProvingGroundTourStepFollowUp[] {
+  if (step.followUps && step.followUps.length > 0) {
+    return [...step.followUps];
+  }
+  return step.followUp ? [step.followUp] : [];
 }
 
 export interface ProvingGroundTourStep {
@@ -134,6 +155,8 @@ export interface ProvingGroundTourStep {
   kind: ProvingGroundTourStepKind;
   /** Optional part 2/2 combo action armed automatically after part 1/2 resolves (e.g. Scenarios Step 6 & Step 13). */
   followUp?: ProvingGroundTourStepFollowUp;
+  /** Optional multi-beat follow-up chain (`M8B.6`) armed sequentially after Part 1 resolves. */
+  followUps?: ProvingGroundTourStepFollowUp[];
 }
 
 export type ProvingGroundBenchCategory =

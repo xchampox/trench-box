@@ -6,6 +6,7 @@ import {
   isUnitNonBlocking,
   roundCoord,
 } from "../engine/geometry";
+import { hasPendingInterrupt } from "../engine/interruptStack";
 import { LoSSliceRenderer } from "../engine/losSlice";
 import { lockTerrainAndBeginDzRollOff } from "../engine/matchLoop";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
@@ -1022,6 +1023,11 @@ export class LeftTacticalDock {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+    if (hasPendingInterrupt(state)) {
+      this.renderIdleSliceUi();
+      xcomHoverCard.hide();
+      return;
+    }
     const ct = this.store.getCombatTargeting();
     const hideSightline = shouldHideSightlinePanel({
       phase: state.scenarioState?.phase ?? null,

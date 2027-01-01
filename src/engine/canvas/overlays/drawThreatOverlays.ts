@@ -3,6 +3,7 @@ import {
   isUnitNonBlocking,
   roundCoord,
 } from "../../geometry";
+import { hasPendingInterrupt } from "../../interruptStack";
 import {
   computeIncomingOverwatchLines,
   computeSelectedThreatSightlines,
@@ -623,7 +624,11 @@ export function drawDynamicFirstMovementRing(
   if (!getSpec) return;
 
   const state = rc.store.getState();
-  if (rc.store.getCombatTargeting() || state.pendingReaction) {
+  if (
+    rc.store.getCombatTargeting() ||
+    state.pendingReaction ||
+    hasPendingInterrupt(state)
+  ) {
     return;
   }
   const ruleset = rc.store.getRuleset();

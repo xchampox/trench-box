@@ -4839,38 +4839,8 @@ export class ActivationBar {
     }
 
     const hasInterruptPending = hasPendingInterrupt(state);
-    if (act.fireteamPartnerId) {
-      const partner = this.store.findUnitProfile(act.fireteamPartnerId);
-      const jointRuleTag = state.jointActivation?.nonRiskyJointRolls
-        ? "🪙 Non-Risky"
-        : state.jointActivation?.endPolicy === "independent_carry_on"
-        ? "🙏 Faithful"
-        : state.jointActivation?.ruleLabel ?? "Fireteam";
-      if (partner) {
-        stripParts.push(
-          `<button type="button" class="act-hook-chip fireteam-chip" id="act-switch-partner" data-ft-partner-id="${escapeHtml(
-            partner.id
-          )}" data-ft-anchor-id="${escapeHtml(profile.id)}" ${
-            state.pendingReaction || hasInterruptPending ? "disabled" : ""
-          } title="Switch active joint control to [${escapeHtml(
-            partner.code
-          )}] ${escapeHtml(
-            partner.name
-          )} (Hotkey: B)">⇄ Switch → [${escapeHtml(
-            partner.code
-          )}] (${escapeHtml(jointRuleTag)})</button>`
-        );
-        stripParts.push(
-          `<button type="button" class="act-hook-chip" id="act-select-partner" data-ft-partner-id="${escapeHtml(
-            partner.id
-          )}" data-ft-anchor-id="${escapeHtml(
-            profile.id
-          )}" title="Inspect partner [${escapeHtml(
-            partner.code
-          )}] in Right Sidebar">👁 [${escapeHtml(partner.code)}]</button>`
-        );
-      }
-    } else if (
+    if (
+      !act.fireteamPartnerId &&
       !state.jointActivation &&
       !state.pendingReaction &&
       !hasInterruptPending &&
@@ -5467,14 +5437,20 @@ export class ActivationBar {
             <div class="act-sep act-sep-pinned"></div>
 
             <div class="act-row-pinned">
-              <button
-                type="button"
-                id="act-forced-active-btn"
-                class="act-btn ${forced.active ? "act-forced-active" : ""}"
-                title="Forced Move (Push/Pull/Teleport without spending Move allowance)"
-              >
-                ⇄${forced.active ? ` ${forced.mode === "teleport" ? "TP" : "Push"}` : ""}
-              </button>
+              ${
+                this.store.getRefereeOverride() || forced.active
+                  ? `
+                    <button
+                      type="button"
+                      id="act-forced-active-btn"
+                      class="act-btn ${forced.active ? "act-forced-active" : ""}"
+                      title="Referee Forced Move (Push/Pull/Teleport without spending Move allowance)"
+                    >
+                      🧲${forced.active ? ` ${forced.mode === "teleport" ? "TP" : "Push"}` : " Push/TP"}
+                    </button>
+                  `
+                  : ""
+              }
 
               <button
                 type="button"
@@ -5759,58 +5735,6 @@ export class ActivationBar {
           this.callbacks.onToast(res.summary, "success");
         } else if (this.store.joinPartnerActivation({ partnerUnitId: partnerId })) {
           this.callbacks.onToast("Joined partner into simultaneous activation.", "success");
-        }
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#act-switch-partner")
-      ?.addEventListener("click", () => {
-        this.clearPartnerHighlightIfOwned();
-        const nextPartnerId = act.fireteamPartnerId;
-        const stNow = this.store.getState();
-        if (!nextPartnerId || stNow.pendingReaction || hasPendingInterrupt(stNow)) return;
-        if (stNow.matchConfig && stNow.scenarioState) {
-          const res = applyMatchAction(
-            stNow,
-            {
-              type: "switch_joint_active_unit",
-              side: profile.side,
-              unitId: nextPartnerId,
-            },
-            this.store.getRuleset()
-          );
-          if (!res.ok) {
-            this.callbacks.onToast(res.reason, "error");
-            return;
-          }
-          this.openPopover = null;
-          this.store.replaceMatchState(res.state);
-          this.store.selectEntity(
-            { kind: "unit", id: nextPartnerId },
-            { forceFocus: true }
-          );
-          this.callbacks.onPanToUnit(nextPartnerId);
-          return;
-        }
-        if (this.store.switchJointActiveUnit(nextPartnerId)) {
-          this.openPopover = null;
-          this.store.selectEntity(
-            { kind: "unit", id: nextPartnerId },
-            { forceFocus: true }
-          );
-          this.callbacks.onPanToUnit(nextPartnerId);
-        }
-      });
-
-    this.rootEl
-      .querySelector<HTMLButtonElement>("#act-select-partner")
-      ?.addEventListener("click", () => {
-        if (act.fireteamPartnerId) {
-          this.store.selectEntity(
-            { kind: "unit", id: act.fireteamPartnerId },
-            { forceFocus: true }
-          );
-          this.callbacks.onPanToUnit(act.fireteamPartnerId);
         }
       });
 
@@ -7926,6 +7850,20 @@ export class ActivationBar {
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
     const aiPreview = this.callbacks.aiPreviewCache?.getPreview(this.store) ?? null;
+    const interruptLocked = hasPendingInterrupt(state);
+    this.rootEl.classList.toggle("is-interrupt-locked", interruptLocked);
+    const finalizeInterruptLock = (): void => {
+      if (!interruptLocked) return;
+      if (typeof this.rootEl.querySelectorAll === "function") {
+        this.rootEl.querySelectorAll<HTMLElement>("[title]").forEach((el) => {
+          if (typeof el.removeAttribute === "function") {
+            el.removeAttribute("title");
+          } else {
+            el.title = "";
+          }
+        });
+      }
+    };
 
     // Priority 1: Pending reaction prompt (Human explicit choice OR Bot preview + manual override)
     // Post-roll `special_action_choice` and interactive `retreat_free_strike` render inline inside `CombatPanel`
@@ -7974,6 +7912,7 @@ export class ActivationBar {
         this.rootEl.classList.remove("hidden");
         this.container.classList.add("has-activation-bar");
         this.renderActiveUnitBar(actingProfile);
+        finalizeInterruptLock();
         return;
       }
     }
@@ -7997,6 +7936,7 @@ export class ActivationBar {
         this.rootEl.classList.remove("hidden");
         this.container.classList.add("has-activation-bar");
         this.renderHumanTurnPromptBar(awaitingSide);
+        finalizeInterruptLock();
         return;
       }
       if (
@@ -8008,6 +7948,7 @@ export class ActivationBar {
         this.rootEl.classList.remove("hidden");
         this.container.classList.add("has-activation-bar");
         this.renderHumanDeploymentPromptBar(awaitingSide);
+        finalizeInterruptLock();
         return;
       }
       this.rootEl.classList.add("hidden");
@@ -8029,6 +7970,7 @@ export class ActivationBar {
         this.rootEl.classList.remove("hidden");
         this.container.classList.add("has-activation-bar");
         this.renderHumanTurnPromptBar(awaitingSide);
+        finalizeInterruptLock();
         return;
       }
       if (
@@ -8040,6 +7982,7 @@ export class ActivationBar {
         this.rootEl.classList.remove("hidden");
         this.container.classList.add("has-activation-bar");
         this.renderHumanDeploymentPromptBar(awaitingSide);
+        finalizeInterruptLock();
         return;
       }
       this.rootEl.classList.add("hidden");
@@ -8055,5 +7998,6 @@ export class ActivationBar {
     this.rootEl.classList.remove("hidden");
     this.container.classList.add("has-activation-bar");
     this.renderIdleSelectedBar(profile);
+    finalizeInterruptLock();
   }
 }

@@ -1,3 +1,4 @@
+import { hasPendingInterrupt } from "../interruptStack";
 import {
   computeMeleeEngagements,
   computeUnitCoverHugContacts,
@@ -5,6 +6,8 @@ import {
   evaluateTargetCover25D,
   getBaseRadiiInches,
   isUnitNonBlocking,
+  isUnitOnBattlefield,
+  isUnitStowed,
   isUnitUnderOverhangingDeck,
 } from "../geometry";
 import type {
@@ -186,7 +189,7 @@ export function renderSortedUnitTokens(
     }))
     .filter(
       (entry): entry is { profile: UnitProfile; uState: UnitState; idx: number } =>
-        Boolean(entry.uState)
+        Boolean(entry.uState) && !isUnitStowed(entry.uState)
     )
     .sort((a, b) => {
       const aBlur = isUnitOutOfFocus(a.profile.id, a.uState);
@@ -337,8 +340,9 @@ export function drawHighlightedPartnerLocator(
   const partnerProfile =
     state.rosters.south.profiles.find((p) => p.id === partnerId) ??
     state.rosters.north.profiles.find((p) => p.id === partnerId);
+  const ruleset = rc.store.getRuleset();
   const partnerU = state.units[partnerId];
-  if (!partnerProfile || !partnerU || partnerU.flags.includes("ooa")) {
+  if (!partnerProfile || !isUnitOnBattlefield(partnerU, ruleset.statusFlags)) {
     return;
   }
 
@@ -377,7 +381,7 @@ export function drawHighlightedPartnerLocator(
   for (const cand of candidateAnchorIds) {
     if (!cand || cand === partnerId) continue;
     const candU = state.units[cand];
-    if (candU && !candU.flags.includes("ooa")) {
+    if (isUnitOnBattlefield(candU, ruleset.statusFlags)) {
       anchorId = cand;
       break;
     }
@@ -1810,7 +1814,11 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
   if (!getSpec) return;
 
   const state = rc.store.getState();
-  if (rc.store.getCombatTargeting() || state.pendingReaction) {
+  if (
+    rc.store.getCombatTargeting() ||
+    state.pendingReaction ||
+    hasPendingInterrupt(state)
+  ) {
     return;
   }
   const ruleset = rc.store.getRuleset();
@@ -1902,8 +1910,7 @@ export function drawMovementAndThreatContours(rc: CanvasRenderContext,
     const uState = state.units[focalUnitId];
     if (
       profile &&
-      uState &&
-      !isUnitNonBlocking(uState, ruleset.statusFlags)
+      isUnitOnBattlefield(uState, ruleset.statusFlags)
     ) {
       const spec = getSpec(focalUnitId);
       const anchorPos =

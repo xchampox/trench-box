@@ -7,6 +7,8 @@ import {
   getCompoundGroupPieces,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
+  isUnitOnBattlefield,
+  isUnitStowed,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   normalizeDegrees,
@@ -261,7 +263,7 @@ export class BattlefieldCanvas {
         this.highlightedPartnerAnchorUnitId = null;
       } else if (this.highlightedPartnerUnitId) {
         const curU = this.store.getState().units[this.highlightedPartnerUnitId];
-        if (!curU || curU.flags.includes("ooa")) {
+        if (!isUnitOnBattlefield(curU, this.store.getRuleset().statusFlags)) {
           this.highlightedPartnerUnitId = null;
           this.highlightedPartnerAnchorUnitId = null;
         }
@@ -1663,10 +1665,41 @@ export class BattlefieldCanvas {
 
     // Interactive board target-picking modes (LoS Target, Charge Target, Pre-Deploy Marker, Deploy Unit, Reinforcement)
     // and Combat Targeting mode defer click dispatch until pointerup so >6px camera pan-drags never trigger accidental picks.
+    // Standard reaction/evade/forced-move ghost staging (`overlaySpec.moveGhostPreview`) supports direct drag-or-click
+    // anywhere on `<canvas>` (or dragging the moved unit's token directly) with zero camera-pan hijack (`M8B.6`).
     const pickMode = this.store.getCanvasPickMode();
+    const activeOverlaySpec =
+      !pickMode
+        ? this.callbacks.getCombatTargetingOverlay?.(null, world) ?? null
+        : null;
+    if (
+      !pickMode &&
+      activeOverlaySpec?.moveGhostPreview &&
+      e.button === 0 &&
+      !e.altKey
+    ) {
+      this.canvas.setPointerCapture(e.pointerId);
+      this.dragState = {
+        kind: "interrupt_move_drag",
+        pointerId: e.pointerId,
+        unitId: activeOverlaySpec.moveGhostPreview.unitId,
+        startScreenX: sx,
+        startScreenY: sy,
+        movedPx: 0,
+        lastWorld: world,
+      };
+      this.callbacks.onPickCombatTarget?.({
+        unitId: null,
+        markerId: null,
+        worldPoint: world,
+      });
+      this.hideTooltip();
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
+    }
     const hasActiveOverlayPick = Boolean(
-      this.store.getCombatTargeting() ||
-        this.callbacks.getCombatTargetingOverlay?.(null, world) != null
+      this.store.getCombatTargeting() || activeOverlaySpec != null
     );
     if (pickMode || hasActiveOverlayPick) {
       this.canvas.setPointerCapture(e.pointerId);
@@ -2160,6 +2193,24 @@ export class BattlefieldCanvas {
           this.finishActiveDrag();
           return;
         }
+      }
+
+      if (this.dragState.kind === "interrupt_move_drag") {
+        const distPx = Math.hypot(
+          sx - this.dragState.startScreenX,
+          sy - this.dragState.startScreenY
+        );
+        if (distPx > this.dragState.movedPx) {
+          this.dragState.movedPx = distPx;
+        }
+        this.dragState.lastWorld = world;
+        this.callbacks.onPickCombatTarget?.({
+          unitId: null,
+          markerId: null,
+          worldPoint: world,
+        });
+        this.requestRender();
+        return;
       }
 
       if (this.dragState.kind === "pick_or_pan") {
@@ -2755,6 +2806,16 @@ export class BattlefieldCanvas {
           }
         }
       }
+    } else if (kind === "interrupt_move_drag") {
+      this.dragState = null;
+      this.callbacks.onPickCombatTarget?.({
+        unitId: null,
+        markerId: null,
+        worldPoint: activeDrag.lastWorld,
+      });
+      this.updateCursorStyle();
+      this.requestRender();
+      return;
     } else if (kind === "pick_or_pan") {
       this.dragState = null;
       if (!shouldSuppressCanvasPickAfterDrag(activeDrag.movedPx)) {
@@ -2972,7 +3033,7 @@ export class BattlefieldCanvas {
     for (let i = 0; i < allUnits.length; i++) {
       const profile = allUnits[i];
       const uState = state.units[profile.id];
-      if (!uState) continue;
+      if (!uState || isUnitStowed(uState)) continue;
       if (
         pointInBase(
           world,
@@ -3181,7 +3242,7 @@ export class BattlefieldCanvas {
     if (this.hovered.kind === "unit") {
       const profile = this.store.findUnitProfile(this.hovered.id);
       const uState = state.units[this.hovered.id];
-      if (!profile || !uState) {
+      if (!profile || !uState || isUnitStowed(uState)) {
         this.hideTooltip();
         return;
       }

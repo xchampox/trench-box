@@ -52,6 +52,7 @@ import {
 
 export {
   buildProvingGroundMatchState,
+  getTourStepFollowUps,
   instantiateProvingGroundPrefab,
   makeProvingGroundCustomPiece,
   makeProvingGroundRectPoints,
@@ -61,6 +62,7 @@ export {
   type ProvingGroundBenchSpec,
   type ProvingGroundPrefabPlacementOptions,
   type ProvingGroundTourStep,
+  type ProvingGroundTourStepFollowUp,
   type ProvingGroundTourStepKind,
   type ProvingGroundTourStepSetup,
   type ProvingGroundUnitPlacement,

@@ -101,6 +101,30 @@ export interface CombatAffectedSpokeTarget {
   tone: "enemy" | "friendly" | "melee_chain";
 }
 
+export interface CombatMoveGhostOverlaySpec {
+  /** Unit whose full-scale base token ghost is drawn at `toWorld` (uses `unit.base`, side palette, `[CODE]`). */
+  unitId: string;
+  /** Landing elevation `z` in inches displayed on the ghost token. */
+  destZ: number;
+  /** Optional landing rotation in degrees (defaults to current unit rot). */
+  destRot?: number;
+  /** True when the destination is staged on the board; false when live cursor preview only. */
+  isStaged: boolean;
+  /** Optional legal allowance ring centered on `centerWorld` (defaults to `fromWorld`). */
+  allowanceRing?: {
+    centerWorld: Point2D;
+    radiusInches: number;
+    /** When true, adds unit base radii (`M + R`) to show outer base-rim reach. */
+    includeBaseRadius?: boolean;
+    label?: string;
+    tone?: "move" | "forced" | "blink";
+  } | null;
+  /** When true, draws dashed 1" enemy engagement exclusion rings around opposing battlefield units. */
+  showEnemyExclusionRings?: boolean;
+  /** Inline status badges rendered directly above the ghost base token. */
+  statusBadges?: CombatCanvasBadge[];
+}
+
 export interface CombatCanvasOverlaySpec {
   attackerId: string;
   fromWorld: Point2D;
@@ -121,6 +145,7 @@ export interface CombatCanvasOverlaySpec {
     targets: CombatAffectedSpokeTarget[];
   } | null;
   scatterOverlay?: CombatScatterCanvasOverlaySpec | null;
+  moveGhostPreview?: CombatMoveGhostOverlaySpec | null;
 }
 
 export interface LiveCanvasDragGhost {
@@ -279,6 +304,15 @@ export type DragState =
       movedPx: number;
       spawnedOrMoved: boolean;
       cycleStackedUnitOnClickId: string | null;
+    }
+  | {
+      kind: "interrupt_move_drag";
+      pointerId: number;
+      unitId: string;
+      startScreenX: number;
+      startScreenY: number;
+      movedPx: number;
+      lastWorld: Point2D;
     }
   | {
       kind: "pick_or_pan";

@@ -1,4 +1,4 @@
-import { getBaseRadiiInches } from "../geometry";
+import { getBaseRadiiInches, isUnitOnBattlefield, isUnitStowed } from "../geometry";
 import type { MatchState, Point2D } from "../types";
 import type { CanvasRenderContext } from "./canvasTypes";
 
@@ -268,8 +268,8 @@ export function collectDeployedUnitScreenRects(
   for (const sideKey of ["south", "north"] as const) {
     for (const profile of state.rosters[sideKey].profiles) {
       const u = state.units[profile.id];
-      if (!u) continue;
-      const isOoA = u.flags.includes("ooa");
+      if (!u || isUnitStowed(u)) continue;
+      const isOoA = !isUnitOnBattlefield(u, ruleset.statusFlags);
       if (excludeOoA && isOoA) continue;
       const vPose = rc.getVisualUnitPose
         ? rc.getVisualUnitPose(profile.id, { x: u.x, y: u.y, z: u.z })

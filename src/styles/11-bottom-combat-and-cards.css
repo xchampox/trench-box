@@ -1162,6 +1162,47 @@
   text-decoration: line-through;
 }
 
+.cbt-joint-tab-btn {
+  appearance: none;
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  background: rgba(30, 58, 92, 0.72);
+  border-color: rgba(212, 168, 67, 0.65);
+  color: #fef3c7;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.cbt-joint-tab-btn:hover:not(:disabled),
+.cbt-joint-tab-btn:focus-visible:not(:disabled) {
+  background: rgba(212, 168, 67, 0.28);
+  border-color: rgba(251, 191, 36, 0.95);
+  color: #fffbeb;
+  outline: none;
+}
+
+.cbt-joint-tab-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+  background: rgba(15, 23, 42, 0.65);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
+}
+
+.cbt-joint-tab-arrow {
+  color: var(--accent-gold-bright);
+  font-weight: 800;
+}
+
+.cbt-joint-tab-btn kbd {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(212, 168, 67, 0.48);
+  color: #fde68a;
+}
+
 .cbt-joint-status {
   font-style: normal;
   font-size: 10px;
@@ -1377,6 +1418,94 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.cbt-int-die-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(14, 116, 144, 0.34);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+  white-space: nowrap;
+}
+
+.cbt-int-odds-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.cbt-int-odds-pool {
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.cbt-int-odds-probs {
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.cbt-int-muted-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.48);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.cbt-int-result-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.cbt-int-result-banner.is-pass {
+  background: var(--status-good-bg, rgba(6, 78, 59, 0.48));
+  border: 1px solid var(--status-good-border, rgba(52, 211, 153, 0.82));
+  color: var(--status-good-text, #d1fae5);
+}
+
+.cbt-int-result-banner.is-fail {
+  background: var(--status-bad-bg, rgba(127, 29, 29, 0.48));
+  border: 1px solid var(--status-bad-border, rgba(248, 113, 113, 0.82));
+  color: var(--status-bad-text, #fecaca);
+}
+
+.cbt-int-result-dice {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.cbt-int-result-outcome {
+  font-weight: 800;
+}
+
+.cbt-int-result-dismiss {
+  margin-left: auto;
+  padding: 0 5px;
 }
 
 .cbt-silver-chip {

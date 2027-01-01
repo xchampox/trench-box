@@ -157,6 +157,47 @@ export interface UnitState {
   fireteamKind?: string;
 }
 
+export interface BattlefieldPresenceUnitLike {
+  deployed?: boolean;
+  outOfAction?: boolean;
+  flags?: readonly string[];
+  stowedInUnitId?: string | null;
+}
+
+/**
+ * Rules-agnostic battlefield presence predicate (`M8B.6`):
+ * returns `true` iff a unit is deployed on the battlefield, not Out of Action
+ * (via explicit `outOfAction`, `flags.includes("ooa")`, or any `nonBlocking` status flag),
+ * and not stowed off-board inside a carrier (`stowedInUnitId`).
+ */
+export function isUnitOnBattlefield(
+  unit: BattlefieldPresenceUnitLike | null | undefined,
+  statusFlags?: readonly { id: string; nonBlocking?: boolean }[]
+): boolean {
+  if (!unit) return false;
+  if (unit.deployed === false) return false;
+  if (unit.outOfAction === true) return false;
+  if (
+    typeof unit.stowedInUnitId === "string" &&
+    unit.stowedInUnitId.trim().length > 0
+  ) {
+    return false;
+  }
+  if (Array.isArray(unit.flags)) {
+    if (statusFlags) {
+      for (const def of statusFlags) {
+        if (def.nonBlocking && unit.flags.includes(def.id)) {
+          return false;
+        }
+      }
+    }
+    if (unit.flags.includes("ooa")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export type DiceRollMode = "action" | "injury" | "bloodbath";
 
 export type ActionRollOutcome = "FAIL" | "SUCCESS" | "CRITICAL";

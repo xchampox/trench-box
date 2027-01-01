@@ -17,6 +17,8 @@ export interface JointPartnerBarContext {
 /**
  * Renders a compact single-row Joint Activation Partner Bar (`#cbt-joint-partner-bar`)
  * for the top of `CombatPanel` during any active simultaneous joint activation.
+ * `M8B.6`: The inactive partner pill itself is the single clickable `<button>` tab
+ * (`⇄ [CODE] Name • Ready [B]`), eliminating redundant switch buttons.
  */
 export function buildJointPartnerBarHtml(state: MatchState): string {
   const act = state.activeActivation;
@@ -41,7 +43,6 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
   const endedSet = new Set<string>(joint?.endedUnitIds ?? []);
   const pendingLocked = Boolean(state.pendingReaction || hasPendingInterrupt(state));
   const otherId = act.unitId === pA.id ? pB.id : pA.id;
-  const otherProf = act.unitId === pA.id ? pB : pA;
   const otherU = state.units[otherId];
   const otherEnded =
     endedSet.has(otherId) ||
@@ -103,32 +104,50 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
     }
   }
 
+  const switchDisabled = pendingLocked || otherEnded || !act.fireteamPartnerId;
+
   const chipHtml = (prof: typeof pA) => {
     const isFocused = act.unitId === prof.id;
     const isEnded =
       endedSet.has(prof.id) || state.units[prof.id]?.flags.includes("activated");
     const st = statusFor(prof.id);
-    const chipHighlightTargetId = isFocused ? otherId : prof.id;
-    const chipAnchorId = isFocused ? prof.id : act.unitId;
+    if (isFocused) {
+      return `
+        <span class="cbt-joint-chip is-focused ${
+          isEnded ? "is-ended" : ""
+        }" data-cbt-joint-unit="${escapeHtml(prof.id)}" data-ft-partner-id="${escapeHtml(
+          otherId
+        )}" data-ft-anchor-id="${escapeHtml(prof.id)}" tabindex="0" title="Currently focused joint activation unit">
+          <strong>[${escapeHtml(prof.code)}]</strong> ${escapeHtml(
+            prof.name
+          )} <em class="cbt-joint-status">• ${escapeHtml(st)}</em>
+        </span>
+      `;
+    }
+    const switchTip = pendingLocked
+      ? "Finish the pending reaction before switching partner"
+      : otherEnded
+      ? `[${prof.code}] has already finished its activation`
+      : `Click to switch active control to [${prof.code}] ${prof.name} (Hotkey: B)`;
     return `
-      <span class="cbt-joint-chip ${isFocused ? "is-focused" : ""} ${
-      isEnded ? "is-ended" : ""
-    }" data-cbt-joint-unit="${escapeHtml(prof.id)}" data-ft-partner-id="${escapeHtml(
-      chipHighlightTargetId
-    )}" data-ft-anchor-id="${escapeHtml(chipAnchorId)}" tabindex="0">
+      <button
+        type="button"
+        class="cbt-joint-chip cbt-joint-tab-btn ${isEnded ? "is-ended" : ""}"
+        data-cbt-joint-unit="${escapeHtml(prof.id)}"
+        data-cbt-switch-to="${escapeHtml(prof.id)}"
+        data-ft-partner-id="${escapeHtml(prof.id)}"
+        data-ft-anchor-id="${escapeHtml(act.unitId)}"
+        ${switchDisabled ? "disabled" : ""}
+        title="${escapeHtml(switchTip)}"
+      >
+        <span class="cbt-joint-tab-arrow" aria-hidden="true">⇄</span>
         <strong>[${escapeHtml(prof.code)}]</strong> ${escapeHtml(
-      prof.name
-    )} <em class="cbt-joint-status">${escapeHtml(st)}</em>
-      </span>
+          prof.name
+        )} <em class="cbt-joint-status">• ${escapeHtml(st)}</em>
+        <kbd>B</kbd>
+      </button>
     `;
   };
-
-  const switchDisabled = pendingLocked || otherEnded || !act.fireteamPartnerId;
-  const switchTip = pendingLocked
-    ? "Finish the pending reaction before switching partner"
-    : otherEnded
-    ? `[${otherProf.code}] has already finished its activation`
-    : `Switch active control to [${otherProf.code}] (Hotkey: B)`;
 
   return `
     <div id="cbt-joint-partner-bar" class="cbt-joint-partner-bar">
@@ -138,25 +157,13 @@ export function buildJointPartnerBarHtml(state: MatchState): string {
         ${chipHtml(pB)}
         ${ruleBadges.join("")}
       </div>
-      <button
-        type="button"
-        id="cbt-joint-switch-btn"
-        class="mini-btn brass-btn cbt-joint-switch-btn"
-        data-cbt-switch-to="${escapeHtml(otherId)}"
-        data-ft-partner-id="${escapeHtml(otherId)}"
-        data-ft-anchor-id="${escapeHtml(act.unitId)}"
-        ${switchDisabled ? "disabled" : ""}
-        title="${escapeHtml(switchTip)}"
-      >
-        ⇄ Switch → [${escapeHtml(otherProf.code)}] <kbd>B</kbd>
-      </button>
     </div>
   `;
 }
 
 /**
  * Prepends `#cbt-joint-partner-bar` into `panelEl` (if a joint activation is open)
- * and wires its 1-click Switch button cleanly.
+ * and wires its clickable partner tab cleanly.
  */
 export function mountJointPartnerBarInPanel(
   panelEl: HTMLElement,
@@ -201,12 +208,14 @@ export function mountJointPartnerBarInPanel(
       });
   }
 
-  const switchBtn = panelEl.querySelector<HTMLButtonElement>("#cbt-joint-switch-btn");
-  switchBtn?.addEventListener("click", () => {
+  const switchTab = panelEl.querySelector<HTMLButtonElement>(
+    "button[data-cbt-switch-to]"
+  );
+  switchTab?.addEventListener("click", () => {
     ctx.onHoverPartnerUnit?.(null);
     const curState = ctx.store.getState();
     const act = curState.activeActivation;
-    const targetId = switchBtn.dataset.cbtSwitchTo;
+    const targetId = switchTab.dataset.cbtSwitchTo;
     if (!act || !targetId || curState.pendingReaction || hasPendingInterrupt(curState)) return;
     if (curState.matchConfig && curState.scenarioState) {
       const side = curState.activeSide ?? "south";

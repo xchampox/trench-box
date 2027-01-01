@@ -21,6 +21,18 @@
   bottom: max(96px, calc(var(--bottom-hud-clearance, 12px) + 6px));
 }
 
+/* M8B.6: Dim and lock ActivationBar while Priority-0 interruptChoiceBar owns input (zero tooltip/hover bleed) */
+.activation-bar.is-interrupt-locked {
+  opacity: 0.42;
+  filter: grayscale(0.28);
+  pointer-events: none;
+  user-select: none;
+}
+
+.activation-bar.is-interrupt-locked * {
+  pointer-events: none !important;
+}
+
 /* Tabbed Right Sidebar Tab Bar (horizontally aligned with Left Tactical Dock tabs) */
 .drawer-header.rs-tabbed-header {
   padding: 6px 8px;

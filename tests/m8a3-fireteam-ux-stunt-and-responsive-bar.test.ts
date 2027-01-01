@@ -861,30 +861,33 @@ describe("Milestone M8A.3 — Partner Hover Locator, Stunt Roller Auto-Close/Fai
       dsFtBadge.dispatchEvent(new Event("blur"));
       assert.equal(hoverEvents.at(-1)?.partner, null);
 
-      // JointPartnerBar hover & switch click guard
+      // JointPartnerBar clickable partner tab hover & switch click guard (M8B.6 single-tab switch)
       const panelEl = document.createElement("div");
       mountJointPartnerBarInPanel(panelEl, {
         store,
         onHoverPartnerUnit,
       });
-      const nonFocusedChip = panelEl.querySelector<HTMLElement>(
-        '.cbt-joint-chip[data-cbt-joint-unit="ui_st"]'
+      assert.equal(
+        panelEl.querySelector("#cbt-joint-switch-btn"),
+        null,
+        "Redundant #cbt-joint-switch-btn must be removed in favor of clickable partner tab"
       );
-      assert.ok(nonFocusedChip, "Expected partner chip in #cbt-joint-partner-bar");
-      nonFocusedChip.dispatchEvent(new Event("pointerenter"));
+      const partnerTabBtn = panelEl.querySelector<HTMLButtonElement>(
+        'button.cbt-joint-tab-btn[data-cbt-switch-to="ui_st"]'
+      );
+      assert.ok(partnerTabBtn, "Expected clickable partner tab button in #cbt-joint-partner-bar");
+      partnerTabBtn.dispatchEvent(new Event("pointerenter"));
       assert.deepEqual(hoverEvents.at(-1), { partner: "ui_st", anchor: "ui_lt" });
-      nonFocusedChip.dispatchEvent(new Event("pointerleave"));
+      partnerTabBtn.dispatchEvent(new Event("pointerleave"));
       assert.equal(hoverEvents.at(-1)?.partner, null);
 
-      const switchBtn = panelEl.querySelector<HTMLButtonElement>("#cbt-joint-switch-btn");
-      assert.ok(switchBtn);
-      switchBtn.dispatchEvent(new Event("pointerenter"));
+      partnerTabBtn.dispatchEvent(new Event("pointerenter"));
       assert.deepEqual(hoverEvents.at(-1), { partner: "ui_st", anchor: "ui_lt" });
-      switchBtn.click();
+      partnerTabBtn.click();
       assert.equal(
         hoverEvents.at(-1)?.partner,
         null,
-        "Clicking Switch Partner must clear partner highlight"
+        "Clicking partner tab must clear partner highlight"
       );
 
       // Fresh untouched Solo activation -> `+ Join [ST]` button hover & click unmount guard

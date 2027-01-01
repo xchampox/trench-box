@@ -1839,6 +1839,7 @@ export function buildUnitInspectorDOM(
             <div class="chip-wrap">${flagChipsHtml}</div>
           </div>
           <div id="ui-unit-carried-wrap" class="hidden"></div>
+          <div id="ui-unit-stowed-wrap" class="ds-stowed-prisoner-row hidden"></div>
         </div>
       `
     : "";
@@ -2888,6 +2889,52 @@ export function updateUnitInspectorValues(
           btn.addEventListener("click", () => {
             const mid = btn.dataset.inspectCarried;
             if (mid) store.selectEntity({ kind: "marker", id: mid });
+          });
+        });
+    }
+  }
+
+  const stowedWrap = inspectorBodyEl.querySelector<HTMLDivElement>(
+    "#ui-unit-stowed-wrap"
+  );
+  if (stowedWrap) {
+    const stowedPrisoners: Array<{ prof: UnitProfile; st: UnitState }> = [];
+    for (const s of ["south", "north"] as const) {
+      for (const vp of state.rosters[s].profiles) {
+        const vu = state.units[vp.id];
+        if (vu && vu.stowedInUnitId === profile.id && !vu.flags.includes("ooa")) {
+          stowedPrisoners.push({ prof: vp, st: vu });
+        }
+      }
+    }
+    if (stowedPrisoners.length === 0) {
+      stowedWrap.classList.add("hidden");
+      stowedWrap.innerHTML = "";
+    } else {
+      stowedWrap.classList.remove("hidden");
+      stowedWrap.innerHTML = stowedPrisoners
+        .map(({ prof: vp, st: vu }) => {
+          const vBlood = vu.markers.blood ?? 0;
+          const vSin = vu.markers.sin ?? 0;
+          const vInf = vu.markers.infection ?? 0;
+          const vBless = vu.markers.blessing ?? 0;
+          const parts: string[] = [`${vBlood}/6 🩸`];
+          if (vSin > 0) parts.push(`${vSin} ⛧`);
+          if (vInf > 0) parts.push(`${vInf} ☣`);
+          if (vBless > 0) parts.push(`${vBless} ✦`);
+          return `<button type="button" class="mini-chip active ds-stowed-prisoner-chip" data-inspect-stowed="${escapeHtml(
+            vp.id
+          )}" title="Off-board stowed prisoner (counts as Down for Initiative/Morale; markers remain valid Goetic fuel; dies at 6 Blood or End of Game). Click to inspect.">🦷 Stowed: [${escapeHtml(
+            vp.code
+          )}] ${escapeHtml(vp.name)} (${parts.join(", ")})</button>`;
+        })
+        .join("");
+      stowedWrap
+        .querySelectorAll<HTMLButtonElement>("[data-inspect-stowed]")
+        .forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const uid = btn.dataset.inspectStowed;
+            if (uid) store.selectEntity({ kind: "unit", id: uid });
           });
         });
     }

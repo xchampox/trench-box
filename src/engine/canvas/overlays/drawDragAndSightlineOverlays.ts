@@ -5,6 +5,7 @@ import {
   distance2D,
   getBaseRadiiInches,
   isUnitNonBlocking,
+  isUnitOnBattlefield,
   measureBaseEdgeGap2D,
   measureBaseEdgeGap3D,
   roundCoord,
@@ -261,7 +262,7 @@ function collectDeployedUnitPillObstacles(
   for (const sideKey of ["south", "north"] as const) {
     for (const prof of state.rosters[sideKey].profiles) {
       const u = state.units[prof.id];
-      if (!u || u.flags.includes("ooa")) continue;
+      if (!isUnitOnBattlefield(u, ruleset.statusFlags)) continue;
       const sp = rc.worldToScreen(u.x, u.y);
       const { rx, ry } = getBaseRadiiInches(prof.base);
       const hasMarkers = ruleset.markerTypes.some(
@@ -1993,6 +1994,220 @@ export function drawCombatTargetingOverlay(
     }
 
     ctx.restore();
+    return;
+  }
+
+  // 0.5. Standard Drag/Click Full-Base Ghost Token for Interrupt Evade / Forced Move / Redeploy (`M8B.6`)
+  if (spec.moveGhostPreview) {
+    const mg = spec.moveGhostPreview;
+    const movedProf = rc.store.findUnitProfile(mg.unitId);
+    const movedState = state.units[mg.unitId];
+    const ruleset = rc.store.getRuleset();
+
+    // 0.5a. Moved unit's own legal allowance ring (+baseRadius when includeBaseRadius is true)
+    if (mg.allowanceRing && mg.allowanceRing.radiusInches > 0) {
+      const ar = mg.allowanceRing;
+      const ringCenterSc = rc.worldToScreen(ar.centerWorld.x, ar.centerWorld.y);
+      const baseRadii =
+        ar.includeBaseRadius && movedProf
+          ? getBaseRadiiInches(movedProf.base)
+          : { rx: 0, ry: 0, isRound: true };
+      const ringRxPx = (ar.radiusInches + baseRadii.rx) * rc.pxPerInch;
+      const ringRyPx = (ar.radiusInches + baseRadii.ry) * rc.pxPerInch;
+      const ringColor =
+        ar.tone === "forced"
+          ? {
+              fill: "rgba(251, 146, 60, 0.10)",
+              stroke: "rgba(251, 146, 60, 0.85)",
+              fg: "#fed7aa",
+            }
+          : ar.tone === "blink"
+          ? {
+              fill: "rgba(192, 132, 252, 0.11)",
+              stroke: "rgba(192, 132, 252, 0.88)",
+              fg: "#f3e8ff",
+            }
+          : {
+              fill: LOS_AND_RING_THEME.rings.move.fill,
+              stroke: LOS_AND_RING_THEME.rings.move.stroke,
+              fg: LOS_AND_RING_THEME.rings.move.fg,
+            };
+
+      ctx.save();
+      ctx.translate(ringCenterSc.x, ringCenterSc.y);
+      if (!baseRadii.isRound && movedState) {
+        ctx.rotate((movedState.rot * Math.PI) / 180);
+      }
+      ctx.beginPath();
+      if (baseRadii.isRound) {
+        ctx.arc(0, 0, ringRxPx, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 0, ringRxPx, ringRyPx, 0, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = ringColor.fill;
+      ctx.fill();
+      ctx.lineWidth = 1.9;
+      ctx.setLineDash(ar.tone === "move" ? [] : [6, 4]);
+      ctx.strokeStyle = ringColor.stroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      if (ar.label) {
+        const tagX = Math.max(44, Math.min(rc.cssWidth - 44, ringCenterSc.x));
+        const tagY = Math.max(18, Math.min(rc.cssHeight - 18, ringCenterSc.y - ringRyPx));
+        drawPillLabel(
+          ctx,
+          tagX,
+          tagY,
+          ar.label,
+          "rgba(11, 14, 18, 0.90)",
+          ringColor.stroke,
+          ringColor.fg
+        );
+      }
+    }
+
+    // 0.5b. Optional 1" enemy engagement exclusion rings around opposing battlefield units
+    if (mg.showEnemyExclusionRings && movedProf) {
+      const meleeRange = ruleset.movement.meleeRangeInches ?? 1.0;
+      const oppSide = movedProf.side === "south" ? "north" : "south";
+      const oppProfiles = state.rosters[oppSide].profiles;
+      ctx.save();
+      for (const ep of oppProfiles) {
+        const eu = state.units[ep.id];
+        if (!isUnitOnBattlefield(eu, ruleset.statusFlags)) continue;
+        const esp = rc.worldToScreen(eu.x, eu.y);
+        const { rx, ry, isRound } = getBaseRadiiInches(ep.base);
+        const exRx = (rx + meleeRange) * rc.pxPerInch;
+        const exRy = (ry + meleeRange) * rc.pxPerInch;
+        ctx.save();
+        ctx.translate(esp.x, esp.y);
+        if (!isRound) ctx.rotate((eu.rot * Math.PI) / 180);
+        ctx.beginPath();
+        if (isRound) ctx.arc(0, 0, exRx, 0, Math.PI * 2);
+        else ctx.ellipse(0, 0, exRx, exRy, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(239, 68, 68, 0.08)";
+        ctx.fill();
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = "rgba(248, 113, 113, 0.62)";
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // 0.5c. Travel spoke from origin to full-base ghost token
+    const pFrom = rc.worldToScreen(spec.fromWorld.x, spec.fromWorld.y);
+    const pTo = rc.worldToScreen(spec.toWorld.x, spec.toWorld.y);
+    const badges = mg.statusBadges ?? spec.badges;
+    const hasBad = !spec.legal || badges.some((b) => b.tone === "bad");
+    const hasWarn = !hasBad && badges.some((b) => b.tone === "warn");
+    const spokeColor = hasBad
+      ? "#f87171"
+      : hasWarn
+      ? "#fbbf24"
+      : mg.isStaged
+      ? "#34d399"
+      : "#38bdf8";
+
+    if (Math.hypot(pTo.x - pFrom.x, pTo.y - pFrom.y) > 3) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pFrom.x, pFrom.y);
+      ctx.lineTo(pTo.x, pTo.y);
+      ctx.lineWidth = mg.isStaged ? 2.6 : 2.1;
+      ctx.setLineDash(hasBad ? [6, 4] : mg.isStaged ? [] : [7, 4]);
+      ctx.strokeStyle = spokeColor;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // 0.5d. Full-scale ghost base token (`movedProf.base`, side palette, facing chevron, `[CODE]`, elevation `z`)
+    const { rx, ry, isRound } = movedProf
+      ? getBaseRadiiInches(movedProf.base)
+      : { rx: 0.63, ry: 0.63, isRound: true };
+    const rxPx = Math.max(8, rx * rc.pxPerInch);
+    const ryPx = Math.max(8, ry * rc.pxPerInch);
+    const ghostRot = mg.destRot ?? movedState?.rot ?? 0;
+    const sideTheme =
+      movedProf?.side === "north" ? SIDE_TOKEN_THEME.north : SIDE_TOKEN_THEME.south;
+
+    ctx.save();
+    ctx.translate(pTo.x, pTo.y);
+    ctx.save();
+    ctx.rotate((ghostRot * Math.PI) / 180);
+    ctx.globalAlpha = mg.isStaged ? 0.72 : 0.52;
+    ctx.beginPath();
+    if (isRound) ctx.arc(0, 0, rxPx, 0, Math.PI * 2);
+    else ctx.ellipse(0, 0, rxPx, ryPx, 0, 0, Math.PI * 2);
+    ctx.fillStyle = sideTheme.baseGradOuter;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = mg.isStaged ? 2.6 : 2.0;
+    ctx.setLineDash(mg.isStaged ? [] : [5, 3]);
+    ctx.strokeStyle = spokeColor;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Facing chevron notch
+    ctx.beginPath();
+    ctx.moveTo(0, -ryPx - 1);
+    ctx.lineTo(-4.5, -ryPx + 5);
+    ctx.lineTo(4.5, -ryPx + 5);
+    ctx.closePath();
+    ctx.fillStyle = spokeColor;
+    ctx.fill();
+    ctx.restore();
+
+    if (movedProf) {
+      ctx.font = `800 ${Math.max(8.5, Math.min(12, rxPx * 0.62))}px 'Segoe UI', system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(movedProf.code, 0, 0.5);
+    }
+
+    if (Math.abs(mg.destZ) > 0.04) {
+      const zText = `z${formatSignedInches(mg.destZ)}`;
+      ctx.font = "700 9px 'Segoe UI', system-ui, sans-serif";
+      const zw = ctx.measureText(zText).width + 8;
+      const zx = rxPx + zw / 2 + 4;
+      const zy = ryPx * 0.45;
+      ctx.fillStyle = "rgba(12, 15, 19, 0.92)";
+      ctx.strokeStyle = mg.destZ > 0 ? "#d4a843" : "#a8825a";
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, zx - zw / 2, zy - 7, zw, 14, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = mg.destZ > 0 ? "#f0c75e" : "#e2c39e";
+      ctx.fillText(zText, zx, zy + 0.5);
+    }
+    ctx.restore();
+
+    // 0.5e. Inline status pill directly above the ghost token
+    if (badges.length > 0) {
+      const joined = badges.map((b) => b.text).join(" • ");
+      const pillBorder = hasBad ? "#f87171" : hasWarn ? "#fbbf24" : "#34d399";
+      const pillFg = hasBad ? "#fecaca" : hasWarn ? "#fef3c7" : "#d1fae5";
+      ctx.save();
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      const halfW = Math.min(rc.cssWidth * 0.48, ctx.measureText(joined).width * 0.5 + 14);
+      ctx.restore();
+      const clampedX = Math.max(halfW, Math.min(rc.cssWidth - halfW, pTo.x));
+      const clampedY = Math.max(20, Math.min(rc.cssHeight - 20, pTo.y - ryPx - 20));
+      drawPillLabel(
+        ctx,
+        clampedX,
+        clampedY,
+        joined,
+        "rgba(12, 15, 20, 0.95)",
+        pillBorder,
+        pillFg
+      );
+    }
     return;
   }
 
