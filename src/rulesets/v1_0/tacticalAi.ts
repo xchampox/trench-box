@@ -1,10 +1,11 @@
 import { computeInjuryOdds, type KeepDiceCount } from "../../engine/diceOdds";
 import {
   areBasesOverlapping2D, baseSupportRadiusInWorldDir, collectMatchStateUnitLoSOccluders, computeLoS25D, computePointToPointLoS25D,
-  distance2D, evaluateMovePath3D, evaluateTargetCover25D, getEffectiveSilhouetteHeight,
+  distance2D, detectLedgeDropOffProximity, evaluateMovePath3D, evaluateTargetCover25D, getEffectiveSilhouetteHeight,
   isBaseOnOrInUnifiedTerrain, isUnitNonBlocking, measureBaseEdgeGap2D, measureBaseEdgeGap3D,
   polygonCentroid, roundCoord, type UnitFootprint3D,
 } from "../../engine/geometry";
+import { peekInterruptFrame } from "../../engine/interruptStack";
 import {
   createMulberry32, doesFootprintTouchDangerousTerrain, findLegalReinforcementSpot, getAwaitingSide, getEligibleBenchUnitsForCurrentStep,
   hashSeedInput, hasUnactivatedUnitsForSide, isFootprintCleanAgainstSunkenTrenches, isUnitLockedByMorpheanMind,
@@ -38,6 +39,13 @@ import {
   listEligibleJointActivationPartners,
   unitIsMendelistAmmoMonk,
 } from "./fireteamRules";
+import {
+  getSilverDiceRemaining,
+  validateSkirmisherEvadeDestination,
+  type HitSwapCandidate,
+} from "./interruptRules";
+import { extractUnitSpecialActions } from "./specialActions";
+import { resolveOthismosPush } from "./combat/forcedDisplacement";
 import { v1_0Ruleset } from "./index";
 import type { MatchActionPacket } from "./matchActions";
 import {
@@ -1175,6 +1183,270 @@ function findBestMoveDestination(input: {
   return bestCand;
 }
 
+/**
+ * Deterministic `Sparring Bot` resolver for any top `MatchState.interruptStack` frame
+ * owned by `side` (`SKIRMISHER` evade, all 4 Hit-Swaps, `Black Grail Shield`,
+ * `Observer` `Eye of God`, and `Blessed Icon` / `Unholy Trinket` *Talisman*).
+ */
+export function chooseBotInterruptAction(
+  state: MatchState,
+  side: Side,
+  options?: TacticalAiOptions
+): TacticalAiDecision | null {
+  const top = peekInterruptFrame(state);
+  if (!top || top.controllerSide !== side) return null;
+  const ruleset = options?.ruleset ?? v1_0Ruleset;
+  const payload = (top.payload ?? {}) as Record<string, unknown>;
+  const ruleTag = String(payload.rule ?? "");
+
+  // 1. SKIRMISHER Pre-Charge D3" Evade (p. 27)
+  if (ruleTag === "skirmisher_evade") {
+    const phase = String(payload.phase ?? "decide");
+    const chargerId = String(payload.chargerId ?? "");
+    const targetId = String(payload.targetId ?? "");
+    const chargeAllowance = Number(payload.chargeAllowanceInches ?? 8);
+    const charger = findUnit(state, chargerId);
+    const target = findUnit(state, targetId);
+
+    if (phase === "decide") {
+      if (!charger || !target) {
+        return {
+          packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "hold_ground" },
+          reason: "Hold ground (unit unavailable)",
+        };
+      }
+      const gapNow = measureBaseEdgeGap2D(
+        { center: { x: charger.uState.x, y: charger.uState.y }, rot: charger.uState.rot, base: charger.profile.base },
+        { center: { x: target.uState.x, y: target.uState.y }, rot: target.uState.rot, base: target.profile.base }
+      ).gap2D;
+      const shouldEvade = gapNow <= chargeAllowance + 0.5;
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: shouldEvade ? "evade_roll" : "hold_ground",
+        },
+        reason: shouldEvade
+          ? `Evade D3" with [${target.profile.code}] against [${charger.profile.code}] Charge`
+          : `[${target.profile.code}] already beyond Charge reach — hold ground`,
+      };
+    }
+
+    // Phase === "reposition": deterministically score radial evade candidates within D3" (>1" from all enemies)
+    const d3 = Number(payload.rolledAllowanceInches ?? 1);
+    if (!charger || !target) {
+      return {
+        packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "stay_put" },
+        reason: "Stay put (unit unavailable)",
+      };
+    }
+    let bestDest: { x: number; y: number; z: number; rot: number } | null = null;
+    let bestScore = -1e9;
+    const angles = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
+    const radii = [d3, Math.max(0.5, d3 * 0.65)];
+
+    for (const r of radii) {
+      for (const deg of angles) {
+        const rad = (deg * Math.PI) / 180;
+        const candX = roundCoord(target.uState.x + Math.sin(rad) * r);
+        const candY = roundCoord(target.uState.y + Math.cos(rad) * r);
+        const check = validateSkirmisherEvadeDestination(state, ruleset, targetId, d3, {
+          x: candX,
+          y: candY,
+          rot: target.uState.rot,
+        });
+        if (!check.ok) continue;
+
+        const simState: MatchState = {
+          ...state,
+          units: {
+            ...state.units,
+            [targetId]: { ...target.uState, x: check.x, y: check.y, z: check.z, rot: check.rot },
+          },
+        };
+        const reCands = evaluateChargeTargetCandidates(simState, ruleset, chargerId);
+        const reSelf = reCands.find((c) => c.targetId === targetId);
+        const createsInterposing = Boolean(reSelf && reSelf.interposingScreens.length > 0);
+        const newGap = measureBaseEdgeGap2D(
+          { center: { x: charger.uState.x, y: charger.uState.y }, rot: charger.uState.rot, base: charger.profile.base },
+          { center: { x: check.x, y: check.y }, rot: check.rot, base: target.profile.base }
+        ).gap2D;
+        const pushesOutOfReach = newGap > chargeAllowance + 0.05;
+        const cov = evaluateTargetCover25D({
+          observerProfile: charger.profile,
+          observerState: charger.uState,
+          targetProfile: target.profile,
+          targetState: simState.units[targetId]!,
+          terrain: state.terrain,
+          statusFlags: ruleset.statusFlags,
+          allowDugIn: false,
+        });
+        const score =
+          (createsInterposing ? 100 : 0) +
+          (pushesOutOfReach ? 60 : 0) +
+          newGap * 10 +
+          (cov.hasCover ? 8 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestDest = { x: check.x, y: check.y, z: check.z, rot: check.rot };
+        }
+      }
+    }
+
+    if (bestDest) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: "confirm_evade",
+          evadeDestination: bestDest,
+        },
+        reason: `Evade [${target.profile.code}] to (${bestDest.x.toFixed(1)}", ${bestDest.y.toFixed(1)}")`,
+      };
+    }
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "stay_put" },
+      reason: `[${target.profile.code}] boxed in — stay put (0")`,
+    };
+  }
+
+  // 2. Post-Hit / Pre-Injury Hit-Swaps (`Bodyguard`, `Meat Shield`, `Secrets of Takwin`, `Cadre of Flesh`)
+  if (ruleTag === "hit_swap") {
+    const candidates = (payload.candidates as HitSwapCandidate[] | undefined) ?? [];
+    const target = findUnit(state, top.sourceUnitId);
+    let bestCand: HitSwapCandidate | null = null;
+    let bestDelta = 0;
+
+    for (const c of candidates) {
+      const prot = findUnit(state, c.protectorId);
+      if (!prot || !target) continue;
+      // Expendable screens (`Meat Shield` Wretched, `Cadre of Flesh` Ravenous, `Secrets of Takwin` Homunculus)
+      // or TOUGH/high-armour Bodyguards protecting higher-value/fragile allies
+      let desirability =
+        unitThreatValue(target.profile, target.uState) -
+        unitThreatValue(prot.profile, prot.uState);
+      if (
+        c.ruleKind === "meat_shield" ||
+        c.ruleKind === "cadre_of_flesh" ||
+        c.ruleKind === "secrets_of_takwin"
+      ) {
+        desirability += 1.0;
+      } else {
+        const protToughReady =
+          prot.profile.keywords.includes("TOUGH") &&
+          !prot.uState.flags.includes("tough_spent");
+        if (protToughReady) desirability += 0.65;
+        if ((target.uState.markers.blood ?? 0) >= 2) desirability += 0.4;
+      }
+      if (desirability > bestDelta) {
+        bestDelta = desirability;
+        bestCand = c;
+      }
+    }
+
+    if (bestCand) {
+      return {
+        packet: {
+          type: "resolve_interrupt",
+          side,
+          frameId: top.frameId,
+          optionId: `redirect:${bestCand.protectorId}`,
+        },
+        reason: `${bestCand.ruleLabel}: redirect hit onto [${bestCand.protectorCode}]`,
+      };
+    }
+    return {
+      packet: { type: "resolve_interrupt", side, frameId: top.frameId, optionId: "keep_target" },
+      reason: `Keep hit on [${target?.profile.code ?? top.sourceUnitId}]`,
+    };
+  }
+
+  // 3. `Black Grail Shield` pre-shot roll
+  if (ruleTag === "black_grail_shield") {
+    const def = findUnit(state, top.sourceUnitId);
+    const blessAvail = def ? def.uState.markers.blessing ?? 0 : 0;
+    const spendBless = blessAvail > 0 && def?.profile.keywords.includes("LEADER") ? 1 : 0;
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: "roll_shield",
+        ...(spendBless > 0 ? { blessingSpent: spendBless } : {}),
+      },
+      reason: `Roll Black Grail Shield for [${def?.profile.code ?? top.sourceUnitId}]`,
+    };
+  }
+
+  // 4. `Observer` `Eye of God` failed-roll re-roll
+  if (ruleTag === "eye_of_god") {
+    const obs = findUnit(state, top.sourceUnitId);
+    let safeToReroll = true;
+    if (obs && !obs.uState.flags.includes("down")) {
+      const ledge = detectLedgeDropOffProximity({
+        unitPos: {
+          x: obs.uState.x,
+          y: obs.uState.y,
+          z: obs.uState.z,
+          rot: obs.uState.rot,
+        },
+        base: obs.profile.base,
+        effHeight: getEffectiveSilhouetteHeight(obs.profile, obs.uState, ruleset.statusFlags),
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        board: state.board,
+      });
+      if (ledge && ledge.withinThreshold && ledge.dropInches >= 3.0) {
+        safeToReroll = false;
+      }
+    }
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: safeToReroll ? "reroll_eye_of_god" : "keep_failure",
+      },
+      reason: safeToReroll
+        ? `Re-roll failed roll with [${obs?.profile.code ?? top.sourceUnitId}] Eye of God`
+        : `Decline Eye of God near ≥3" ledge`,
+    };
+  }
+
+  // 5. `Blessed Icon` / `Unholy Trinket` *Talisman* Risky-fail activation save
+  if (ruleTag === "talisman_save") {
+    const act = state.activeActivation;
+    const hasHighValueActionsLeft = Boolean(
+      act &&
+        act.unitId === top.sourceUnitId &&
+        (!act.shootUsed || !act.fightUsed || act.movementSlot === null)
+    );
+    return {
+      packet: {
+        type: "resolve_interrupt",
+        side,
+        frameId: top.frameId,
+        optionId: hasHighValueActionsLeft ? "use_talisman" : "let_end",
+      },
+      reason: hasHighValueActionsLeft
+        ? "Pop Talisman to preserve remaining high-value actions"
+        : "Save Talisman (no major actions remaining)",
+    };
+  }
+
+  return {
+    packet: {
+      type: "resolve_interrupt",
+      side,
+      frameId: top.frameId,
+      optionId: top.options[0]?.id ?? "",
+    },
+    reason: `Resolve interrupt "${top.title}"`,
+  };
+}
+
 export function chooseNextMatchAction(state: MatchState, side: Side, options?: TacticalAiOptions): TacticalAiDecision {
   const ruleset = options?.ruleset ?? v1_0Ruleset;
   const descriptor = options?.descriptor ?? getScenarioDescriptor(state.matchConfig?.scenarioId ?? "claim_no_mans_land");
@@ -1182,6 +1454,8 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
 
   const awaiting = getAwaitingSide(state, ruleset);
   if (awaiting && awaiting !== side) throw new Error(`chooseNextMatchAction called for "${side}", but match is awaiting "${awaiting}".`);
+  const botInterrupt = chooseBotInterruptAction(state, side, options);
+  if (botInterrupt) return botInterrupt;
   if (state.pendingReaction) return decidePendingReaction(state, side, ruleset, rng);
 
   const sc = state.scenarioState;
@@ -1890,6 +2164,51 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     if (chDest) return { packet: { type: "move_unit", side, unitId: profile.id, mode: "charge", x: chDest.x, y: chDest.y, z: chDest.z }, reason: chDest.reason };
   }
 
+  // Iron Wall Kalkan `Othismos ACTION`: Brazen Bull evaluates bull-rush push near >0.5" terrain slam or >=3" ledge drop
+  if (act.movementSlot === null && !act.dashAttempted) {
+    const othOpt = extractUnitSpecialActions(state, ruleset, profile.id).find(
+      (s) => s.actionId === "othismos" && s.enabled && s.legalTargets.length > 0
+    );
+    if (othOpt) {
+      for (const tgt of othOpt.legalTargets) {
+        const tgtFound = findUnit(state, tgt.unitId);
+        if (!tgtFound) continue;
+        const blockers = buildBlockersExcluding(state, ruleset, profile.id).filter(
+          (b) => b.id !== tgt.unitId
+        );
+        const simOth = resolveOthismosPush({
+          state,
+          ruleset,
+          bullProfile: profile,
+          bullState: uState,
+          enemyProfile: tgtFound.profile,
+          enemyState: tgtFound.uState,
+          maxMoveInches: act.moveAllowanceInches,
+          blockersExcludingBoth: blockers,
+          rng: () => 0.5,
+        });
+        if (
+          simOth.ok &&
+          !simOth.immune &&
+          (simOth.terrainSlamTriggered || simOth.fallDropInches >= 3.0)
+        ) {
+          return {
+            packet: {
+              type: "unit_special_action",
+              side,
+              unitId: profile.id,
+              actionId: "othismos",
+              targetUnitId: tgt.unitId,
+            },
+            reason: `Othismos push [${profile.code}] → [${tgtFound.profile.code}] (${
+              simOth.terrainSlamTriggered ? "terrain slam" : `-${simOth.fallDropInches.toFixed(1)}" ledge fall`
+            })`,
+          };
+        }
+      }
+    }
+  }
+
   if (bestAttack) return { packet: bestAttack.packet, reason: bestAttack.reason };
 
   if (!act.dashAttempted && !econ.isEngaged && econ.dashStatus.enabled && act.dashAllowanceInches >= 1.5 && !onControlledObj) {
@@ -1907,12 +2226,17 @@ export function chooseNextMatchAction(state: MatchState, side: Side, options?: T
     const dashMods = computeDashRollModifiers(state, ruleset, profile.id);
     if ((nearUnownedObj || wantsFromBelowDash) && (dashMods.diceMod >= 0 || act.charmOfAcediaPending || unitHasHolyDieselEngine(profile, ruleset.catalog))) {
       const useDiesel = unitHasHolyDieselEngine(profile, ruleset.catalog) && dashMods.diceMod < 1;
+      const useSilverDash =
+        !act.charmOfAcediaPending &&
+        dashMods.diceMod <= 0 &&
+        getSilverDiceRemaining(state, side, ruleset) > 0;
       return {
         packet: {
           type: "attempt_dash",
           side,
           unitId: profile.id,
           ...(useDiesel ? { useHolyDieselBoost: true } : {}),
+          ...(useSilverDash ? { usePieceOfSilver: true } : {}),
           ...(unitHasUnholyTrinket(profile, uState, ruleset.catalog) ? { useUnholyTrinketOnFail: true } : {}),
         },
         reason: wantsFromBelowDash

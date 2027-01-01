@@ -1615,6 +1615,9 @@ export function resolveEffectiveUnitKeywords(
     if (eq.id === "eq_shroudofbalak" || eq.norm === "shroud of balak") {
       out.add("TOUGH");
     }
+    if (eq.id === "eq_bloodcloak" || eq.norm === "blood cloak") {
+      out.add("SKIRMISHER");
+    }
     if (eq.id === "eq_elixirofalkhidr" || eq.norm === "elixir of al khidr") {
       hasElixirOfAlKhidr = true;
     }
@@ -1733,6 +1736,14 @@ export function resolveEffectiveUnitKeywords(
     if (advLow === "sk_janissarytraining" || advNorm === "janissary training") {
       out.add("IGNORE OFF-HAND WEAPON");
     }
+    if (
+      advLow === "sk_necromanticward" ||
+      advNorm === "necromantic ward" ||
+      advNorm === "diabolic circle"
+    ) {
+      out.add("BLOCK");
+      out.add("SKIRMISHER");
+    }
   }
   for (const abStr of profile.abilities ?? []) {
     const abLow = abStr.trim().toLowerCase();
@@ -1745,6 +1756,15 @@ export function resolveEffectiveUnitKeywords(
     }
     if (abLow === "sk_janissarytraining" || abNorm === "janissary training") {
       out.add("IGNORE OFF-HAND WEAPON");
+    }
+    if (
+      abLow === "sk_necromanticward" ||
+      abLow === "ab_necromanticward" ||
+      abNorm === "necromantic ward" ||
+      abNorm === "diabolic circle"
+    ) {
+      out.add("BLOCK");
+      out.add("SKIRMISHER");
     }
     if (abLow === "ab_philosophypoetryandtheology" || abLow === "up_philosophypoetryandtheology" || abNorm === "philosophy poetry and theology") {
       out.add("NEGATE FEAR");
@@ -1764,10 +1784,37 @@ export function resolveEffectiveUnitKeywords(
     out.add("IGNORE LONG RANGE");
   }
 
-  for (const pid of profile.purchasedUpgrades ?? []) {
-    if (pid.trim().toLowerCase() === "up_infiltrator") {
+  for (const upRef of profile.loadout?.upgrades ?? []) {
+    const upLow = upRef.id.trim().toLowerCase();
+    if (
+      upLow === "up_skirmisher" ||
+      upLow === "ab_lightskirmishers" ||
+      upLow === "up_lightskirmishers" ||
+      upLow === "ab_fianna" ||
+      upLow === "up_fianna"
+    ) {
+      out.add("SKIRMISHER");
+    }
+    if (upLow === "ab_fianna" || upLow === "up_fianna") {
       out.add("INFILTRATOR");
     }
+  }
+  for (const pid of profile.purchasedUpgrades ?? []) {
+    const pLow = pid.trim().toLowerCase();
+    if (pLow === "up_infiltrator") {
+      out.add("INFILTRATOR");
+    }
+    if (pLow === "up_skirmisher") {
+      out.add("SKIRMISHER");
+    }
+  }
+  // Éire Rangers Loose Formation: Lieutenant replaces Hold Your Fire! with SKIRMISHER
+  if (
+    factionId &&
+    factionId.trim().toLowerCase() === "fc_newantioch_fv_eirerangers" &&
+    resolveBaseArchetypeModelId(catalog, profile) === "md_lieutenant"
+  ) {
+    out.add("SKIRMISHER");
   }
 
   // Saint's Reliquary (Rulebook p. 61/66): grants TOUGH and strips INFILTRATOR

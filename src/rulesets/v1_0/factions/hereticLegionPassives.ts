@@ -66,7 +66,6 @@ export const HERETIC_FACTION_IDS = {
  * - Sarcophagus Mine (`eq_sarcophagusmine` — Trigger interrupt detonation v0.2)
  * - Golden Calf Altar (`eq_goldencalfaltar` — Place Altar terrain spawning v0.2)
  * - Tarnished Armour (`eq_tarnishedarmour` — Target of Wrath forced Charge v0.2)
- * - Unholy Trinket (`eq_unholytrinket` — optional mid-fail prompt v0.2)
  * ========================================================================== */
 
 export const HERETIC_SCRIPTED_IDS: readonly string[] = [
@@ -88,6 +87,7 @@ export const HERETIC_SCRIPTED_IDS: readonly string[] = [
   "ab_leviathanbell",
   "up_leviathanbell",
   // Base & Naval Raiders Scripted Gear + Heretic Glory Items
+  "eq_unholytrinket",
   "eq_hellboundsoulcontract",
   "eq_blasphemousstaff",
   "eq_boardingaxe",

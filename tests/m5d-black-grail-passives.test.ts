@@ -675,8 +675,12 @@ describe("Milestone 5D: Cult of the Black Grail, Dirge & Great Hunger Passives",
     for (const id of BLACK_GRAIL_SCRIPTED_IDS) assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), true, `${id} in FULLY_SCRIPTED`);
     for (const id of BLACK_GRAIL_BAKED_IDS) assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has(id), true, `${id} in BAKED`);
     for (const id of BLACK_GRAIL_CAMPAIGN_IDS) assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} in CAMPAIGN`);
+    // ab_bodyguard, ab_cadreofflesh, eq_blackgrailshield promoted in M8B.1
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_bodyguard"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_cadreofflesh"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blackgrailshield"), true);
     for (const excluded of [
-      "ab_bodyguard", "ab_cadreofflesh", "eq_blackgrailshield", "eq_foetidpalanquin",
+      "eq_foetidpalanquin",
       "eq_blackspotrifle", "eq_visceracannon", "eq_parasitegrenades", "ab_ravenousinfection",
       "ab_ravenousinfectionaction", "ab_motherscall", "ab_motherscallaction",
       "up_strain_bolgiasgut", "up_strain_devouringjaws", "up_strain_graspingmaw",

@@ -35,6 +35,7 @@ import type {
 import {
   buildEnvironmentalTargetDefenseSpec,
   checkDivingChargeEligibility,
+  consumeSilverDieForSide,
   evaluateUnitStuntModifiers,
   executeV1DangerousTerrain,
   executeV1DivingCharge,
@@ -43,6 +44,7 @@ import {
   executeV1SheerClimb,
   getEligibleSinDonors,
   getOpponentSpendableSuccessRollPools,
+  getSilverDiceRemaining,
   isSideAiControlled,
   resolveSideController,
   sinAllocationMapToDeductions,
@@ -424,6 +426,7 @@ export class AssistToast {
   private bloodSpentByOpponent = 0;
   private infectionSpentByOpponent = 0;
   private useBlackHeart = false;
+  private usePieceOfSilver = false;
   private blackHeartSinAlloc: Record<string, number> = {};
   private blackHeartSinSeeded = false;
   private showPhysicalDice = false;
@@ -887,6 +890,7 @@ export class AssistToast {
     this.bloodSpentByOpponent = 0;
     this.infectionSpentByOpponent = 0;
     this.useBlackHeart = false;
+    this.usePieceOfSilver = false;
     this.blackHeartSinAlloc = {};
     this.blackHeartSinSeeded = false;
     this.physicalActionCsv = "";
@@ -1379,6 +1383,7 @@ export class AssistToast {
         const mods = vm.mods;
         if (!mods.blackHeartAvailable && this.useBlackHeart) {
           this.useBlackHeart = false;
+    this.usePieceOfSilver = false;
           this.blackHeartSinAlloc = {};
           this.blackHeartSinSeeded = false;
           blackHeartSinReady = true;
@@ -1693,6 +1698,20 @@ export class AssistToast {
       `
       : `
         <div class="assist-actions">
+          ${(() => {
+            const p = this.store.findUnitProfile(item.unitId);
+            const silverRem =
+              !isInjuryOnly && p
+                ? getSilverDiceRemaining(state, p.side, ruleset)
+                : 0;
+            if (silverRem <= 0) {
+              this.usePieceOfSilver = false;
+              return "";
+            }
+            return `<button type="button" id="ast-tog-silver" class="mini-btn cbt-silver-chip${
+              this.usePieceOfSilver ? " primary-mini is-active" : ""
+            }" title="Piece of Silver: substitute 1 rolled D6 with a fixed 6 (${silverRem}/3 remaining)">🪙 Silver 6 (${silverRem}/3)</button>`;
+          })()}
           <button type="button" id="ast-execute-stunt" class="action-btn dice-roll-btn compact-btn" ${
             !blackHeartSinReady ? "disabled" : ""
           }>
@@ -1816,6 +1835,7 @@ export class AssistToast {
             this.manualActionModDelta = 0;
             this.manualInjuryModDelta = 0;
             this.useBlackHeart = false;
+    this.usePieceOfSilver = false;
             this.blackHeartSinAlloc = {};
             this.blackHeartSinSeeded = false;
             this.render();
@@ -1908,6 +1928,13 @@ export class AssistToast {
     });
 
     this.rootEl
+      .querySelector<HTMLButtonElement>("#ast-tog-silver")
+      ?.addEventListener("click", () => {
+        this.usePieceOfSilver = !this.usePieceOfSilver;
+        this.render();
+      });
+
+    this.rootEl
       .querySelector<HTMLButtonElement>("#ast-tog-blackheart")
       ?.addEventListener("click", () => {
         const nextOn = !this.useBlackHeart;
@@ -1995,6 +2022,30 @@ export class AssistToast {
           })()
         : undefined;
 
+    let fixedActionDieValues: readonly number[] | undefined;
+    const stuntProfile = this.store.findUnitProfile(item.unitId);
+    const isActionStunt =
+      item.kind === "climb" ||
+      item.kind === "gap_jump" ||
+      item.kind === "dangerous" ||
+      (item.kind === "descent" &&
+        (this.descentMode === "diving_charge" || this.descentMode === "climb_down"));
+    if (
+      isActionStunt &&
+      this.usePieceOfSilver &&
+      stuntProfile &&
+      getSilverDiceRemaining(state, stuntProfile.side, ruleset) > 0
+    ) {
+      this.store.applyMatchStateMutation(
+        (draft) => {
+          consumeSilverDieForSide(draft, ruleset, stuntProfile.side);
+        },
+        { commit: false }
+      );
+      fixedActionDieValues = [6];
+      this.usePieceOfSilver = false;
+    }
+
     const rollOpts = {
       blessingSpent: this.blessingSpent,
       bloodSpentByOpponent: this.bloodSpentByOpponent,
@@ -2002,6 +2053,7 @@ export class AssistToast {
       manualActionDiceMod: this.manualActionModDelta,
       manualInjuryDiceMod: this.manualInjuryModDelta,
       manualActionDice,
+      fixedActionDieValues,
       manualInjuryDice,
       rng: stuntRng,
     };

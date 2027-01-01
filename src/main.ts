@@ -19,6 +19,7 @@ import {
   buildScoutCanvasOverlayBundle,
   buildUnitSpatialOverlaySpec,
   canAutoStageRetreatForEngagedUnit,
+  chooseBotInterruptAction,
   classifyEngagedMoveDestination,
   clearBrokenStealthFlagsOnDraft,
   collectEligibleRetreatFreeStrikes,
@@ -26,6 +27,8 @@ import {
   computeUnitThreatProfileSpec,
   createRegistryScenarioLifecycleHooks,
   evaluateFromBelowDragContactCue,
+  evaluateMove,
+  getActiveInterruptFrame,
   getPendingRetreatFreeStrike,
   getProvingGroundBench,
   getScenarioDescriptor,
@@ -33,6 +36,7 @@ import {
   isSideAiControlled,
   MemoizedAiPreviewCache,
   resolveLockedChargeDestination,
+  resolveSideController,
   resolveVisibleSecretIntelForViewer,
   SparringBeatScheduler,
   unitHasStealthFlag,
@@ -1123,6 +1127,34 @@ export function bootstrap(): BootstrappedApp {
         getFxDurationMultiplier() > 0
           ? structuredClone(nextSnapshotState)
           : null;
+
+      // M8B.1: Auto-resolve Bot-owned interrupt stack frames via SparringBeatScheduler
+      // even during a Human player's active turn, handing control cleanly back to the Human.
+      const topIntAfter = getActiveInterruptFrame(nextSnapshotState);
+      if (
+        topIntAfter &&
+        isSideAiControlled(nextSnapshotState, topIntAfter.controllerSide) &&
+        !store.getRefereeOverride() &&
+        !botBeatScheduler.isBeatInFlight()
+      ) {
+        const expectedFrameId = topIntAfter.frameId;
+        const reactDelay = getBotBeatDelayMs("activate_or_phase");
+        botBeatScheduler.scheduleBeat(() => {
+          const liveSt = store.getState();
+          const liveTop = getActiveInterruptFrame(liveSt);
+          if (!liveTop || liveTop.frameId !== expectedFrameId) return;
+          if (!isSideAiControlled(liveSt, liveTop.controllerSide)) return;
+          if (store.getRefereeOverride()) return;
+          const dec = chooseBotInterruptAction(liveSt, liveTop.controllerSide, {
+            ruleset: store.getRuleset(),
+          });
+          if (!dec) return;
+          const res = aiPreviewCache.applyPacket(store, dec.packet);
+          if (res.ok) {
+            showToast(`🤖 ${res.summary}`, "info");
+          }
+        }, reactDelay);
+      }
     }
 
     // Auto-select AI previewed acting unit so its datasheet opens in RightSidebar immediately
@@ -1295,13 +1327,45 @@ export function bootstrap(): BootstrappedApp {
     onBlockedUnitDrag: (_unitId, reason) => {
       showToast(reason, "info");
     },
-    getUnitOverlaySpec: (unitId) =>
-      buildUnitSpatialOverlaySpec(
-        store.getState(),
-        store.getRuleset(),
+    getUnitOverlaySpec: (unitId) => {
+      const st = store.getState();
+      const rs = store.getRuleset();
+      const topInt = getActiveInterruptFrame(st);
+      if (
+        topInt &&
+        topInt.kind === "evade_reposition" &&
+        topInt.evadeSpec &&
+        topInt.evadeSpec.rolledAllowanceInches != null &&
+        topInt.evadeSpec.evadeUnitId === unitId &&
+        resolveSideController(st, topInt.controllerSide) === "human"
+      ) {
+        const d3 = topInt.evadeSpec.rolledAllowanceInches;
+        const evMove = evaluateMove(st, unitId, { ruleset: rs, intent: "move" });
+        return {
+          innerMoveRadiusInches: d3,
+          innerMoveLabel: `Evade D3" (${d3}")`,
+          innerMoveTone: "retreat",
+          outerDashRadiusInches: null,
+          threatRadiusInches: null,
+          activeDragAllowance: {
+            maxMoveInches: d3,
+            effectiveMoveCharacteristicInches: d3,
+            modeLabel: `SKIRMISHER Evade (${d3}")`,
+            ignoreDifficultTerrain: evMove.ignoresDifficultTerrain,
+            ignoreClimbAndFall: false,
+            suppressFreeStrikes: true,
+            enforceEnemyEngagementBuffer: true,
+            requireEndDisengaged: true,
+          },
+        };
+      }
+      return buildUnitSpatialOverlaySpec(
+        st,
+        rs,
         unitId,
         store.getForcedMoveConfig()
-      ),
+      );
+    },
     getUnitThreatProfile: (unitId) =>
       computeUnitThreatProfileSpec(store.getState(), store.getRuleset(), unitId),
     getMoveLoSSightlines: (input) =>

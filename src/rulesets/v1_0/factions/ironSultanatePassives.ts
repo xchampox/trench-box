@@ -45,6 +45,9 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "eq_cloakofalamut",
   "eq_maridshovel",
   "eq_fireshield",
+  "eq_ironwallkalkan",
+  "ab_othismos",
+  "ab_othismosaction",
   "eq_regimentalkasik",
   "eq_takwinanqbird",
   "eq_takwinanqabird",
@@ -77,6 +80,12 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
   "ab_philosophypoetryandtheology",
   "up_schoolofmedicine",
   "ab_schoolofmedicine",
+  "up_alchemicalformulae_secretsoftakwin",
+  "up_secretsoftakwin",
+  "ab_secretsoftakwin",
+  "ab_lightskirmishers",
+  "up_lightskirmishers",
+  "up_skirmisher",
   "sk_gures",
   "sk_janissarytraining",
   "ab_whirlingdervishes",
@@ -86,12 +95,17 @@ export const IRON_SULTANATE_SCRIPTED_IDS: readonly string[] = [
 
 export type IronSultanateSpecialActionId =
   | "ilm_al_mizan"
-  | "school_of_medicine";
+  | "school_of_medicine"
+  | "othismos";
 
 export function isIronSultanateSpecialActionId(
   id: string
 ): id is IronSultanateSpecialActionId {
-  return id === "ilm_al_mizan" || id === "school_of_medicine";
+  return (
+    id === "ilm_al_mizan" ||
+    id === "school_of_medicine" ||
+    id === "othismos"
+  );
 }
 
 export const IRON_SULTANATE_BAKED_IDS: readonly string[] = [
@@ -451,6 +465,10 @@ export function unitHasCloakOfAlamut(profile: UnitProfile, catalog?: RulesetCata
 
 export function unitHasFireShield(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
   return hasToken(profile, catalog, ["eq_fireshield"], ["fire shield"]);
+}
+
+export function unitHasIronWallKalkan(profile: UnitProfile, catalog?: RulesetCatalog): boolean {
+  return hasToken(profile, catalog, ["eq_ironwallkalkan"], ["iron wall kalkan"]);
 }
 
 export function unitHasRegimentalKasik(profile: UnitProfile, catalog?: RulesetCatalog): boolean {

@@ -1369,8 +1369,8 @@ describe("Pass M6D: Shared evaluateMove / evaluateAttack Parity & Declarative TC
         }
         assert.equal(
           totalNonBookkeepingNotices,
-          153,
-          "3-set Allowlist campaign notice count must remain 153 post-M8A.2 Fireteam promotion"
+          145,
+          "3-set Allowlist campaign notice count must remain 145 post-M8B.1 Interrupt Stack & Core Reactions promotion"
         );
       }
     }

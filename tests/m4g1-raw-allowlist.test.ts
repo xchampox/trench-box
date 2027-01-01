@@ -1364,12 +1364,13 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
     assert.ok(directDet.rulesText.includes("redeploy"));
 
     // Positive skills/upgrades use non-trauma quip; injuries retain trauma quip
+    // (Note: up_alchemicalformulae_secretsoftakwin is scripted in M8B.1, so use an unscripted formula ID here)
     const notices = classifyUnitUnscriptedNotices({
       loadout: {
         equipment: [],
         abilities: [],
         upgrades: [
-          { id: "up_alchemicalformulae_secretsoftakwin", name: "Secrets of Takwin" },
+          { id: "up_alchemicalformulae_unscripted_test", name: "Unscripted Formula" },
           { id: "up_custom_positive_upgrade", name: "Custom Positive Upgrade" },
         ],
         advancements: [
@@ -1384,7 +1385,7 @@ describe("Milestone 4G-2: Datasheet Summary Hygiene, TC Ability Aliases & Quip S
     });
 
     const skillNotice = notices.find((n) => n.id === "sk_dragonslayer");
-    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_secretsoftakwin");
+    const formulaNotice = notices.find((n) => n.id === "up_alchemicalformulae_unscripted_test");
     const upgradeNotice = notices.find((n) => n.id === "up_custom_positive_upgrade");
     const injuryNotice = notices.find((n) => n.id === "in_handwound");
 

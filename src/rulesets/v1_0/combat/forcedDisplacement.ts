@@ -1,4 +1,4 @@
-import { isBaseEligibleForMaxDiameterMm } from "../../../engine/combat";
+import { isBaseEligibleForMaxDiameterMm, resolveTargetInjury } from "../../../engine/combat";
 import {
   getEffectiveSilhouetteHeight,
   roundCoord,
@@ -14,7 +14,10 @@ import type {
   UnitState,
 } from "../../../engine/types";
 import { executeV1FallingInjury } from "../stuntRules";
-import { canUnitBeForcedMoved } from "./keywordsAndArmour";
+import { canUnitBeForcedMoved, resolveDefenderArmourSplit, unitHasStandfastArmour } from "./keywordsAndArmour";
+import { unitHasActiveSacrificialLamb, unitHasPilgrimBloodMarkerImmunity } from "../factions/trenchPilgrimsPassives";
+import { unitHasEireBerserker } from "../factions/newAntiochPassives";
+import { resolveEffectiveUnitKeywords, resolveUnitEffectiveFactionId } from "../loadoutRules";
 
 /* ============================================================================
  * Unified v1.1 Forced-Displacement Resolver (M8A.4)
@@ -365,4 +368,482 @@ export function runForcedDisplacementPostHooks(input: {
   for (const hook of forcedDisplacementPostHooks.values()) {
     hook(input);
   }
+}
+
+/* ============================================================================
+ * Iron Wall Kalkan `Othismos ACTION` Tandem-Sweep Push & Terrain-Slam (Sultanate p. 20)
+ * ----------------------------------------------------------------------------
+ * - Brazen Bull moves straight toward contacted `<= 40mm` enemy up to its
+ *   Movement Characteristic, pushing the enemy directly ahead.
+ * - Clamps tandem travel to `min(enemySweep, bullSweepWithEnemyCleared)` so a
+ *   wider `60mm` Bull never clips into a `< 60mm` gap behind a smaller enemy
+ *   (while permitting ledge pushes where the enemy drops off a ledge ahead of
+ *   the Bull stopping at the ledge rim).
+ * - Rolls terrain-slam Injury Roll ONLY when the pushed enemy itself halts
+ *   against `> 0.5"` terrain at that clamped distance (never when stopped by
+ *   another model or when halted early by the Bull's own footprint).
+ * ========================================================================== */
+
+export interface OthismosPushResult {
+  ok: boolean;
+  reason?: string;
+  immune?: boolean;
+  movedInches: number;
+  bullTo: { x: number; y: number; z: number };
+  enemyTo: { x: number; y: number; z: number };
+  haltedBy: "terrain" | "unit" | "board_edge" | "bull_blocked" | null;
+  haltingTerrainLabel: string | null;
+  terrainSlamTriggered: boolean;
+  slamInjuryRollLog: RollLogEntry | null;
+  slamOutcomeLabel: string | null;
+  slamMarkerDeltas: Record<string, number>;
+  slamAddFlags: string[];
+  fallDropInches: number;
+  fallSummary?: CombatLogTargetSummary["forcedPullFall"];
+  fallRollLogEntries: RollLogEntry[];
+  fallMarkerDeltas: Record<string, number>;
+  fallAddFlags: string[];
+  notes: string[];
+}
+
+export function resolveOthismosPush(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  bullProfile: UnitProfile;
+  bullState: UnitState;
+  enemyProfile: UnitProfile;
+  enemyState: UnitState;
+  maxMoveInches: number;
+  blockersExcludingBoth: readonly UnitFootprint3D[];
+  manualSlamInjuryDice?: readonly number[] | null;
+  manualFallInjuryDice?: readonly number[] | null;
+  rng: () => number;
+}): OthismosPushResult {
+  const {
+    state,
+    ruleset,
+    bullProfile,
+    bullState,
+    enemyProfile,
+    enemyState,
+    maxMoveInches,
+    blockersExcludingBoth,
+    manualSlamInjuryDice,
+    manualFallInjuryDice,
+    rng,
+  } = input;
+
+  const baseEmpty = (
+    overrides?: Partial<OthismosPushResult>
+  ): OthismosPushResult => ({
+    ok: true,
+    movedInches: 0,
+    bullTo: { x: bullState.x, y: bullState.y, z: bullState.z },
+    enemyTo: { x: enemyState.x, y: enemyState.y, z: enemyState.z },
+    haltedBy: null,
+    haltingTerrainLabel: null,
+    terrainSlamTriggered: false,
+    slamInjuryRollLog: null,
+    slamOutcomeLabel: null,
+    slamMarkerDeltas: {},
+    slamAddFlags: [],
+    fallDropInches: 0,
+    fallRollLogEntries: [],
+    fallMarkerDeltas: {},
+    fallAddFlags: [],
+    notes: [],
+    ...overrides,
+  });
+
+  if (!isBaseEligibleForMaxDiameterMm(enemyProfile, 40)) {
+    return baseEmpty({
+      ok: false,
+      reason: `Othismos requires a contacted enemy on a ≤40mm base ([${enemyProfile.code}] is larger).`,
+    });
+  }
+  if (!canUnitBeForcedMoved(enemyProfile, ruleset.catalog)) {
+    return baseEmpty({
+      immune: true,
+      notes: [`Othismos: [${enemyProfile.code}] is immune to forced moves`],
+    });
+  }
+  if (enemyState.flags.includes("down")) {
+    return baseEmpty({
+      ok: false,
+      reason: `Othismos cannot move [${enemyProfile.code}] while Down (Rulebook p. 23).`,
+    });
+  }
+
+  const dx = enemyState.x - bullState.x;
+  const dy = enemyState.y - bullState.y;
+  const sep = Math.hypot(dx, dy);
+  if (sep <= 1e-4 || maxMoveInches <= 1e-4) {
+    return baseEmpty({
+      ok: false,
+      reason: "Invalid Othismos push vector or 0\" Movement.",
+    });
+  }
+  const ux = dx / sep;
+  const uy = dy / sep;
+
+  const enemyEffH = getEffectiveSilhouetteHeight(
+    enemyProfile,
+    enemyState,
+    ruleset.statusFlags
+  );
+  const bullEffH = getEffectiveSilhouetteHeight(
+    bullProfile,
+    bullState,
+    ruleset.statusFlags
+  );
+
+  // 1. Sweep pushed enemy straight forward up to Brazen Bull's Movement Characteristic
+  const enemyRawDest = {
+    x: enemyState.x + ux * maxMoveInches,
+    y: enemyState.y + uy * maxMoveInches,
+    z: enemyState.z,
+  };
+  const enemySweep = resolveSafeStraightLineDisplacement({
+    start: { x: enemyState.x, y: enemyState.y, z: enemyState.z },
+    rawDest: enemyRawDest,
+    rot: enemyState.rot,
+    base: enemyProfile.base,
+    effHeight: enemyEffH,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers: blockersExcludingBoth,
+    board: state.board,
+    allowUpwardClimb: false,
+    allowDownwardDrop: true,
+    stopTerrainMinHeightInches: 0.5,
+  });
+
+  // 2. Sweep Brazen Bull straight forward with the pushed enemy cleared out of its blockers
+  //    (`allowDownwardDrop: false` so pushing an enemy off a ledge keeps the Bull on the rim).
+  const bullRawDest = {
+    x: bullState.x + ux * maxMoveInches,
+    y: bullState.y + uy * maxMoveInches,
+    z: bullState.z,
+  };
+  const bullSweep = resolveSafeStraightLineDisplacement({
+    start: { x: bullState.x, y: bullState.y, z: bullState.z },
+    rawDest: bullRawDest,
+    rot: bullState.rot,
+    base: bullProfile.base,
+    effHeight: bullEffH,
+    terrain: state.terrain,
+    movementRules: ruleset.movement,
+    blockers: blockersExcludingBoth,
+    board: state.board,
+    allowUpwardClimb: false,
+    allowDownwardDrop: false,
+    stopTerrainMinHeightInches: 0.5,
+  });
+
+  // Special ledge push: if enemy dropped off a ledge (`enemySweep.z < bullState.z - 1.0`),
+  // allow enemy to drop at its swept landing while Bull halts safely at `bullSweep`.
+  const enemyDroppedOffLedge =
+    enemySweep.z < bullState.z - 1.0 - 1e-4 &&
+    enemySweep.maxSingleDropInches >= 1.0;
+
+  let finalEnemy = enemySweep;
+  let finalBull = bullSweep;
+  let haltedBy: OthismosPushResult["haltedBy"] = null;
+  let haltingTerrainLabel: string | null = null;
+  let enemyActuallySlammedTerrain = false;
+
+  if (enemyDroppedOffLedge) {
+    // Bull travels at most up to its safe ledge stop (or enemySweep distance if shorter)
+    if (bullSweep.movedInches > enemySweep.movedInches + 1e-3) {
+      finalBull = resolveSafeStraightLineDisplacement({
+        start: { x: bullState.x, y: bullState.y, z: bullState.z },
+        rawDest: {
+          x: bullState.x + ux * enemySweep.movedInches,
+          y: bullState.y + uy * enemySweep.movedInches,
+          z: bullState.z,
+        },
+        rot: bullState.rot,
+        base: bullProfile.base,
+        effHeight: bullEffH,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: blockersExcludingBoth,
+        board: state.board,
+        allowUpwardClimb: false,
+        allowDownwardDrop: false,
+        stopTerrainMinHeightInches: 0.5,
+      });
+    }
+    if (enemySweep.haltedBy === "terrain") {
+      haltedBy = "terrain";
+      haltingTerrainLabel = enemySweep.haltingTerrainLabel ?? "Terrain";
+      enemyActuallySlammedTerrain = true;
+    } else if (enemySweep.haltedBy === "unit") {
+      haltedBy = "unit";
+    }
+  } else {
+    // Standard 60mm Tandem-Sweep Clamp: `min(enemySweep, bullSweepWithEnemyCleared)`
+    const clampedDist = Math.min(enemySweep.movedInches, bullSweep.movedInches);
+    const bullClampedShorter =
+      bullSweep.movedInches + 1e-3 < enemySweep.movedInches;
+
+    if (bullClampedShorter) {
+      // Wider 60mm Brazen Bull stopped before enemy reached any terrain/blocker
+      finalEnemy = resolveSafeStraightLineDisplacement({
+        start: { x: enemyState.x, y: enemyState.y, z: enemyState.z },
+        rawDest: {
+          x: enemyState.x + ux * clampedDist,
+          y: enemyState.y + uy * clampedDist,
+          z: enemyState.z,
+        },
+        rot: enemyState.rot,
+        base: enemyProfile.base,
+        effHeight: enemyEffH,
+        terrain: state.terrain,
+        movementRules: ruleset.movement,
+        blockers: blockersExcludingBoth,
+        board: state.board,
+        allowUpwardClimb: false,
+        allowDownwardDrop: true,
+        stopTerrainMinHeightInches: 0.5,
+      });
+      haltedBy = "bull_blocked";
+      haltingTerrainLabel = bullSweep.haltingTerrainLabel ?? null;
+      enemyActuallySlammedTerrain = false;
+    } else {
+      if (bullSweep.movedInches > clampedDist + 1e-3) {
+        finalBull = resolveSafeStraightLineDisplacement({
+          start: { x: bullState.x, y: bullState.y, z: bullState.z },
+          rawDest: {
+            x: bullState.x + ux * clampedDist,
+            y: bullState.y + uy * clampedDist,
+            z: bullState.z,
+          },
+          rot: bullState.rot,
+          base: bullProfile.base,
+          effHeight: bullEffH,
+          terrain: state.terrain,
+          movementRules: ruleset.movement,
+          blockers: blockersExcludingBoth,
+          board: state.board,
+          allowUpwardClimb: false,
+          allowDownwardDrop: false,
+          stopTerrainMinHeightInches: 0.5,
+        });
+      }
+      if (enemySweep.haltedBy === "terrain") {
+        haltedBy = "terrain";
+        haltingTerrainLabel = enemySweep.haltingTerrainLabel ?? "Terrain";
+        enemyActuallySlammedTerrain = true;
+      } else if (enemySweep.haltedBy === "unit") {
+        haltedBy = "unit";
+      } else if (enemySweep.haltedBy === "board_edge") {
+        haltedBy = "board_edge";
+      }
+    }
+  }
+
+  const notes: string[] = [
+    `Othismos: pushed [${enemyProfile.code}] ${finalEnemy.movedInches.toFixed(1)}"${
+      enemyActuallySlammedTerrain
+        ? ` into ${haltingTerrainLabel ?? "terrain >0.5\""} (Injury Roll!)`
+        : haltedBy === "unit"
+        ? " (stopped by another model)"
+        : haltedBy === "bull_blocked"
+        ? " (Brazen Bull halted by obstacle)"
+        : ""
+    }`,
+  ];
+
+  // 3. Terrain-Slam Injury Roll ONLY when pushed enemy itself halted against >0.5" terrain
+  let slamInjuryRollLog: RollLogEntry | null = null;
+  let slamOutcomeLabel: string | null = null;
+  const slamMarkerDeltas: Record<string, number> = {};
+  const slamAddFlags: string[] = [];
+
+  if (enemyActuallySlammedTerrain) {
+    const enemyFactionId = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      enemyProfile
+    );
+    const enemyKws = resolveEffectiveUnitKeywords(
+      state,
+      ruleset.catalog,
+      enemyFactionId,
+      enemyProfile
+    );
+    const armourSplit = resolveDefenderArmourSplit(
+      state,
+      ruleset,
+      enemyProfile
+    );
+    const isGolem = enemyKws.has("GOLEM");
+    const hasUnspentTough =
+      enemyKws.has("TOUGH") &&
+      !isGolem &&
+      !enemyState.flags.includes("tough_spent");
+    const enemyEquipIds = new Set(
+      (enemyProfile.loadout?.equipment ?? []).map((e) => e.id.toLowerCase())
+    );
+    const enemyEquipNames = new Set(
+      (enemyProfile.loadout?.equipment ?? []).map((e) => e.name.toLowerCase().trim())
+    );
+    const standfast = unitHasStandfastArmour({
+      ids: enemyEquipIds,
+      names: enemyEquipNames,
+    });
+    const bloodImmune =
+      unitHasEireBerserker(enemyProfile, ruleset.catalog) ||
+      unitHasPilgrimBloodMarkerImmunity(enemyProfile, ruleset.catalog);
+
+    const inj = resolveTargetInjury({
+      rulesetDice: ruleset.dice,
+      targetCurrentBlood: enemyState.markers.blood ?? 0,
+      targetCurrentBlessing: enemyState.markers.blessing ?? 0,
+      targetIsAlreadyDown: enemyState.flags.includes("down"),
+      targetIsActiveInActivation: state.activeActivation?.unitId === enemyProfile.id,
+      useBloodbath: false,
+      extraBloodDiceSpent: 0,
+      targetBlessingSpent: 0,
+      baseInjuryDiceMod: 0,
+      netFlatMod: armourSplit.totalArmourBeforeIgnore,
+      targetIsGolem: isGolem,
+      targetHasUnspentTough: hasUnspentTough,
+      targetHasStandfast: standfast,
+      manualInjuryDice: manualSlamInjuryDice,
+      rng,
+    });
+
+    slamOutcomeLabel = inj.outcomeLabel;
+    if (inj.allDice.length > 0) {
+      slamInjuryRollLog = {
+        id: `roll_othismos_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 6)}`,
+        timestamp: Date.now(),
+        turn: state.turn,
+        mode: "injury",
+        actorLabel: `[${bullProfile.code}] Othismos slam → [${enemyProfile.code}]`,
+        diceMod: 0,
+        armourMod: armourSplit.totalArmourBeforeIgnore,
+        flatMod: 0,
+        allDice: inj.allDice,
+        keptSum: inj.keptSum,
+        total: inj.total,
+        outcome:
+          inj.finalOutcome === "OUT_OF_ACTION"
+            ? "OUT_OF_ACTION"
+            : inj.finalOutcome === "DOWN" || inj.finalOutcome === "TAKEN_DOWN"
+            ? "DOWN"
+            : inj.finalOutcome === "MINOR_HIT"
+            ? "MINOR_HIT"
+            : "NO_EFFECT",
+        outcomeLabel: inj.outcomeLabel,
+      };
+    }
+
+    let bloodToAdd = bloodImmune ? 0 : inj.finalBloodPlacedOnTarget;
+    if (
+      bloodToAdd > 0 &&
+      unitHasActiveSacrificialLamb(enemyProfile, enemyState, ruleset.catalog)
+    ) {
+      bloodToAdd = Math.max(0, bloodToAdd - 1);
+      slamAddFlags.push("sacrificial_lamb_spent");
+      notes.push(
+        `Sacrificial Lamb (Warded by Blood): [${enemyProfile.code}] ignored first Blood Marker`
+      );
+    }
+    if (bloodToAdd > 0) {
+      slamMarkerDeltas.blood = bloodToAdd;
+    }
+    if (inj.spendsToughFlag) slamAddFlags.push("tough_spent");
+    if (inj.finalOutcome === "OUT_OF_ACTION") {
+      slamAddFlags.push("ooa");
+    } else if (
+      inj.finalOutcome === "DOWN" ||
+      inj.finalOutcome === "TAKEN_DOWN"
+    ) {
+      slamAddFlags.push("down");
+    }
+    notes.push(`Othismos slam Injury: ${inj.outcomeLabel} (${inj.total})`);
+  }
+
+  // 4. Ledge-Drop Falling Injury Roll (`>= 3.0"`)
+  const fallDropInches = roundCoord(
+    Math.max(
+      0,
+      enemyState.z - finalEnemy.z,
+      finalEnemy.maxSingleDropInches,
+      finalEnemy.totalDropFromPeakInches
+    )
+  );
+  const fallMarkerDeltas: Record<string, number> = {};
+  const fallAddFlags: string[] = [];
+  const fallRollLogEntries: RollLogEntry[] = [];
+  let fallSummary: CombatLogTargetSummary["forcedPullFall"];
+
+  if (
+    fallDropInches >= ruleset.movement.fallMinDropInches - 1e-6 &&
+    !slamAddFlags.includes("ooa")
+  ) {
+    const fallRes = executeV1FallingInjury(
+      state,
+      ruleset,
+      enemyProfile.id,
+      {
+        dropInches: fallDropInches,
+        fallLandingPos: { x: finalEnemy.x, y: finalEnemy.y },
+        fallLandingZ: finalEnemy.z,
+      },
+      {
+        manualInjuryDice: manualFallInjuryDice,
+        rng,
+      }
+    );
+    if (fallRes) {
+      for (const [mk, mv] of Object.entries(fallRes.markerDeltas)) {
+        fallMarkerDeltas[mk] = (fallMarkerDeltas[mk] ?? 0) + mv;
+      }
+      for (const f of fallRes.addFlags) {
+        if (f && !fallAddFlags.includes(f)) fallAddFlags.push(f);
+      }
+      fallRollLogEntries.push(...fallRes.rollLogEntries);
+      notes.push(...fallRes.notes);
+      fallSummary = {
+        dropInches: fallDropInches,
+        fallInjuryDice:
+          fallRes.injuryResult && fallRes.injuryResult.allDice.length > 0
+            ? fallRes.injuryResult.allDice
+            : undefined,
+        fallInjuryTotal:
+          fallRes.injuryResult && fallRes.injuryResult.allDice.length > 0
+            ? fallRes.injuryResult.total
+            : undefined,
+        fallOutcomeLabel:
+          fallRes.injuryResult?.outcomeLabel ?? "No Fall Injury Roll",
+        immuneToFallInjury: fallRes.skippedRoll,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    movedInches: finalEnemy.movedInches,
+    bullTo: { x: finalBull.x, y: finalBull.y, z: finalBull.z },
+    enemyTo: { x: finalEnemy.x, y: finalEnemy.y, z: finalEnemy.z },
+    haltedBy,
+    haltingTerrainLabel,
+    terrainSlamTriggered: enemyActuallySlammedTerrain,
+    slamInjuryRollLog,
+    slamOutcomeLabel,
+    slamMarkerDeltas,
+    slamAddFlags,
+    fallDropInches,
+    fallSummary,
+    fallRollLogEntries,
+    fallMarkerDeltas,
+    fallAddFlags,
+    notes,
+  };
 }

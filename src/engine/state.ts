@@ -415,6 +415,13 @@ function normalizeRollLogEntry(raw: unknown): RollLogEntry | null {
     armourMod: Math.round(e.armourMod),
     flatMod: Math.round(e.flatMod),
     allDice,
+    ...(Array.isArray(e.fixedDieValues) && e.fixedDieValues.length > 0
+      ? {
+          fixedDieValues: e.fixedDieValues
+            .filter((v): v is number => isFiniteNumber(v))
+            .map((v) => Math.max(1, Math.min(6, Math.round(v)))),
+        }
+      : {}),
     keptSum: Math.round(e.keptSum),
     total: Math.round(e.total),
     outcome: e.outcome,
@@ -1281,6 +1288,33 @@ export function validateAndNormalizeMatchState(
       ? structuredClone(s.pendingReaction as NonNullable<MatchState["pendingReaction"]>)
       : undefined;
 
+  const parsedInterruptStack = Array.isArray(s.interruptStack)
+    ? (s.interruptStack
+        .filter(
+          (f): f is NonNullable<MatchState["interruptStack"]>[number] =>
+            Boolean(f) &&
+            typeof f === "object" &&
+            !Array.isArray(f) &&
+            typeof (f as { frameId?: unknown }).frameId === "string" &&
+            typeof (f as { kind?: unknown }).kind === "string" &&
+            ((f as { controllerSide?: unknown }).controllerSide === "south" ||
+              (f as { controllerSide?: unknown }).controllerSide === "north") &&
+            typeof (f as { sourceUnitId?: unknown }).sourceUnitId === "string" &&
+            typeof (f as { dedupKey?: unknown }).dedupKey === "string" &&
+            typeof (f as { title?: unknown }).title === "string" &&
+            Array.isArray((f as { options?: unknown }).options)
+        )
+        .map((f) => structuredClone(f)))
+    : undefined;
+
+  const parsedResolvedInterruptDedupKeys = Array.isArray(
+    s.resolvedInterruptDedupKeys
+  )
+    ? s.resolvedInterruptDedupKeys.filter(
+        (k): k is string => typeof k === "string" && k.trim().length > 0
+      )
+    : undefined;
+
   const parsedActionLog = Array.isArray(s.actionLog)
     ? (s.actionLog.filter(
         (a) =>
@@ -1413,6 +1447,13 @@ export function validateAndNormalizeMatchState(
     activeActivation: parsedActiveActivation,
     jointActivation: parsedJointActivation,
     ...(parsedPendingReaction ? { pendingReaction: parsedPendingReaction } : {}),
+    ...(parsedInterruptStack && parsedInterruptStack.length > 0
+      ? { interruptStack: parsedInterruptStack }
+      : {}),
+    ...(parsedResolvedInterruptDedupKeys &&
+    parsedResolvedInterruptDedupKeys.length > 0
+      ? { resolvedInterruptDedupKeys: parsedResolvedInterruptDedupKeys }
+      : {}),
     ...(parsedMatchConfig ? { matchConfig: parsedMatchConfig } : {}),
     ...(parsedScenarioState ? { scenarioState: parsedScenarioState } : {}),
     ...(isFiniteNumber(s.rngCursor)

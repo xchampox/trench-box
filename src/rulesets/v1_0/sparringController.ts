@@ -345,6 +345,10 @@ export function formatBotPacketHeadline(
         : "Target";
       return `${unitTag(state, packet.unitId)}: ${weaponName} → ${tgtLabel}`;
     }
+    case "resolve_interrupt": {
+      const top = state.interruptStack?.[state.interruptStack.length - 1];
+      return top ? `Reaction: ${top.title}` : `Reaction (${packet.optionId})`;
+    }
     case "resolve_reaction": {
       const rxName = formatReactionKindTitle(packet.kind);
       return `Reaction: ${rxName}`;
@@ -2100,6 +2104,7 @@ export function classifyPacketBotBeatKind(
     case "break_vessel":
     case "arm_taedium_operandi":
       return "combat_or_action";
+    case "resolve_interrupt":
     default:
       return "activate_or_phase";
   }

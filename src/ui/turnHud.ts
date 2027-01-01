@@ -48,11 +48,13 @@ import {
   collectObjectiveGroups,
   collectUnitTraitTokens,
   computeSideFireteamSlotBudget,
+  consumeSilverDieForSide,
   evaluatePairEligibility,
   findBestSpecialInfiltratorPlacement,
   formatFireteamPairKindLabel,
   formatFireteamShortTag,
   generateVerifiedBattlefield,
+  getSilverDiceRemaining,
   getHighGroundSecretForSide,
   getHuntForHeroesSecretForSide,
   getScenarioDescriptor,
@@ -157,6 +159,7 @@ export class TurnHud {
   private stagedSacrificeIds = new Set<string>();
   private selectedMorpheanTargetId = "";
   private manualMoraleText: Record<Side, string> = { south: "", north: "" };
+  private moraleUseSilver: Record<Side, boolean> = { south: false, north: false };
   private knownClaimedSignature = "";
   private lastLayoutSignature = "";
   private deployFtExpandedSide: Side | null = null;
@@ -1940,8 +1943,19 @@ export class TurnHud {
                 diceMod: info.diceMod,
               });
               const mPassPct = formatOddsPercent(mOdds.hitProb);
+              const mSilverRem = getSilverDiceRemaining(state, side, ruleset);
+              if (mSilverRem <= 0 && this.moraleUseSilver[side]) {
+                this.moraleUseSilver[side] = false;
+              }
               actionControls = `
                 <div class="thud-morale-btns">
+                  ${
+                    mSilverRem > 0
+                      ? `<button type="button" class="mini-btn cbt-silver-chip${
+                          this.moraleUseSilver[side] ? " primary-mini is-active" : ""
+                        }" data-thud-morale-silver="${side}" title="Piece of Silver: substitute 1 Morale Check D6 with a fixed 6 (${mSilverRem}/3 remaining)">🪙 Silver 6 (${mSilverRem}/3)</button>`
+                      : ""
+                  }
                   <button type="button" class="action-btn dice-roll-btn compact-btn" data-thud-morale-act="${side}:roll">
                     🎲 Roll ${pool.poolSize}D6 (${
                 info.diceMod >= 0 ? `+${info.diceMod}` : info.diceMod
@@ -3223,6 +3237,17 @@ export class TurnHud {
       });
 
     this.rootEl
+      .querySelectorAll<HTMLButtonElement>("[data-thud-morale-silver]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const side = btn.dataset.thudMoraleSilver as Side;
+          if (side !== "south" && side !== "north") return;
+          this.moraleUseSilver[side] = !this.moraleUseSilver[side];
+          this.render();
+        });
+      });
+
+    this.rootEl
       .querySelectorAll<HTMLButtonElement>("[data-thud-morale-act]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -3237,29 +3262,36 @@ export class TurnHud {
           let err: string | null = null;
           let outcomeMsg: string | null = null;
           let outcomeTone: ToastTone = "info";
+          const wantsSilver =
+            modeStr === "roll" && this.moraleUseSilver[side];
 
           this.store.applyMatchStateMutation((draft) => {
+            const usedSilver = wantsSilver
+              ? consumeSilverDieForSide(draft, ruleset, side)
+              : false;
             const res = resolveSideMoraleCheck(draft, ruleset, descriptor, {
               side,
               mode: modeStr as Parameters<typeof resolveSideMoraleCheck>[3]["mode"],
               manualDice,
+              fixedDieValues: usedSilver ? [6] : undefined,
             });
             if (!res.ok) {
               err = res.reason;
               return;
             }
             const rName = draft.rosters[side].name;
+            const silverNote = usedSilver ? " [🪙 Silver 6]" : "";
             if (res.fled) {
               outcomeMsg = `${rName} routed / fled the battlefield!`;
               outcomeTone = "error";
             } else if (res.passed) {
               outcomeMsg = `${rName} passed Morale Check${
-                res.rollEntry ? ` (${res.rollEntry.total})` : ""
+                res.rollEntry ? ` (${res.rollEntry.total}${silverNote})` : ""
               }!`;
               outcomeTone = "success";
             } else {
               outcomeMsg = `${rName} failed Morale${
-                res.rollEntry ? ` (${res.rollEntry.total})` : ""
+                res.rollEntry ? ` (${res.rollEntry.total}${silverNote})` : ""
               } — marked SHAKEN!`;
               outcomeTone = "error";
             }
@@ -3269,6 +3301,7 @@ export class TurnHud {
             this.callbacks.onToast(err, "error");
           } else if (outcomeMsg) {
             this.manualMoraleText[side] = "";
+            this.moraleUseSilver[side] = false;
             this.callbacks.onToast(outcomeMsg, outcomeTone);
           }
         });

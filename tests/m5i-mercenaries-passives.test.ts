@@ -1126,8 +1126,10 @@ describe("Milestone 5I — Mercenaries Compendium & 1G Trench Companion", () => 
         keywords: [],
       },
     });
+    // ab_eyeofgod promoted in M8B.1; ab_voiceofgodaction stays honestly badged ⚠ v0.1
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_eyeofgod"), true);
     const flagged = unscriptedMercCheck.filter((n) => !n.isBookkeepingOnly);
-    assert.equal(flagged.length, 10, "All 10 intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1");
+    assert.equal(flagged.length, 9, "All 9 remaining intentionally unscripted Mercenary/Companion rules MUST remain flagged ⚠ v0.1 (Eye of God now scripted)");
     for (const notice of flagged) {
       assert.equal(notice.quip, EXPECTED_QUIP, `Notice ${notice.id} must use Mercenaries lore quip`);
     }

@@ -57,6 +57,7 @@ import {
 } from "./factions/newAntiochPassives";
 import {
   unitHasAlInbiqKit,
+  unitHasIronWallKalkan,
   unitHasSchoolOfMedicine,
   type IronSultanateSpecialActionId,
 } from "./factions/ironSultanatePassives";
@@ -87,6 +88,7 @@ import {
 } from "./factions/mercenariesPassives";
 import {
   computeUnitWeregildAndStats,
+  resolveBaseArchetypeModelId,
   resolveEffectiveUnitKeywords,
   resolveUnitEffectiveFactionId,
 } from "./loadoutRules";
@@ -150,6 +152,7 @@ const SPECIAL_ACTION_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   ammunition_sacrament: "Ammunition Sacrament",
   ilm_al_mizan: "'Ilm al-Mīzān",
   school_of_medicine: "School of Medicine",
+  othismos: "Othismos",
   scenario_take_sample: "Take Sample",
   scenario_trade_samples: "Trade Samples",
   scenario_steal_samples: "Steal Samples",
@@ -2024,6 +2027,88 @@ export function extractUnitSpecialActions(
     });
   }
 
+  // 3. Defenders of the Iron Wall: `Othismos ACTION` (`Iron Wall Kalkan`, Sultanate p. 20)
+  // Brazen Bull equipped with Iron Wall Kalkan touching 1 enemy on <=40mm base, replacing Move/Dash/Charge.
+  const isBrazenBull =
+    (profile.modelId ?? "").trim().toLowerCase() === "md_brazenbull" ||
+    resolveBaseArchetypeModelId(catalog, profile) === "md_brazenbull";
+  if (isBrazenBull && unitHasIronWallKalkan(profile, catalog)) {
+    const used =
+      isSpecialActionUsed("othismos") ||
+      Boolean(act?.appliedTriggers.includes("othismos_used"));
+    const movementSlotAlreadySpent = Boolean(
+      act &&
+        (act.movementSlot !== null ||
+          act.moveUsedInches > 1e-4 ||
+          act.dashAttempted ||
+          act.dashUsedInches > 1e-4)
+    );
+    const enemyTargets = collectTargetCandidates({
+      state,
+      ruleset,
+      actorProfile: profile,
+      actorState: u,
+      sideFilter: "enemy",
+      includeSelf: false,
+      maxRangeInches: 0.12,
+      requiresLoS: false,
+    }).filter((t) => {
+      const tp =
+        state.rosters.south.profiles.find((p) => p.id === t.unitId) ??
+        state.rosters.north.profiles.find((p) => p.id === t.unitId);
+      const tu = state.units[t.unitId];
+      if (!tp || !tu) return false;
+      if (tu.flags.includes("down")) return false;
+      return isBaseAtMostMm(tp.base, 40);
+    });
+    let enabled = true;
+    let lockReason: string | null = null;
+    if (!override) {
+      if (actEnded) {
+        enabled = false;
+        lockReason = actEndedReason;
+      } else if (used) {
+        enabled = false;
+        lockReason = "Othismos ACTION already taken this Activation.";
+      } else if (u.flags.includes("down")) {
+        enabled = false;
+        lockReason = "Stand Up before taking Othismos ACTION.";
+      } else if (movementSlotAlreadySpent) {
+        enabled = false;
+        lockReason =
+          "Othismos replaces Move, Dash, and Charge (already used this Activation).";
+      } else if (slothfulCapReached) {
+        enabled = false;
+        lockReason = slothfulCapReason;
+      } else if (enemyTargets.length === 0) {
+        enabled = false;
+        lockReason =
+          "Requires base contact with a standing enemy on a ≤40mm base.";
+      }
+    }
+    out.push({
+      actionId: "othismos",
+      dispatchKind: "unit_special_action",
+      name: "Othismos ACTION",
+      shortLabel: "Othismos",
+      dropdownLabel: '[ACTION] Othismos (Iron Wall Kalkan Push ≤40mm)',
+      summary:
+        'Replaces Move/Dash/Charge: push contacted ≤40mm enemy straight up to Bull Movement; >0.5" terrain slam triggers Injury Roll.',
+      targetKind: "enemy",
+      rangeInches: 0.12,
+      requiresLoS: false,
+      requiresRoll: false,
+      isRisky: false,
+      baseDiceMod: 0,
+      modifierBadges: ["🛡 Iron Wall Kalkan", "No Roll"],
+      usedThisActivation: used,
+      enabled,
+      lockReason,
+      legalTargets: enemyTargets,
+      sourceLabel: "Iron Wall Kalkan",
+    });
+  }
+
   // Enforce shared Holy Water of Lalibela (+1D) bonus on Pilgrims heal actions (`laying_on_of_hands`, `gift_of_the_sacrament`)
   if (hasHolyWaterBonus) {
     for (const item of out) {
@@ -2449,7 +2534,8 @@ export function previewUnitSpecialActionRoll(input: {
     option.actionId !== "scenario_claim_reliquary" &&
     option.actionId !== "torture" &&
     option.actionId !== "trample" &&
-    option.actionId !== "break_vessel"
+    option.actionId !== "break_vessel" &&
+    option.actionId !== "othismos"
   ) {
     const bonus = evaluateNewAntiochSpecialActionRollBonus({
       state,

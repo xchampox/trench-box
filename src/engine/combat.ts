@@ -630,20 +630,36 @@ export function rollKeepDicePool(input: {
   keepCount: KeepDiceCount;
   diceMod: number;
   manualDiceValues?: readonly number[] | null;
+  fixedDieValues?: readonly number[] | null;
   rng?: () => number;
 }): {
   poolSize: number;
   allDice: RolledDie[];
   keptSum: number;
   poolSummary: string;
+  fixedDieValues?: number[];
 } {
   const desc = describeGenericDicePool(input.keepCount, input.diceMod);
   const rng = input.rng ?? Math.random;
   const rolledValues: number[] = [];
+  const appliedFixed: number[] = [];
+
+  if (input.fixedDieValues && input.fixedDieValues.length > 0) {
+    for (const rawFix of input.fixedDieValues) {
+      if (appliedFixed.length >= desc.poolSize) break;
+      if (typeof rawFix === "number" && Number.isFinite(rawFix)) {
+        const clamped = clampInt(rawFix, 1, 6);
+        appliedFixed.push(clamped);
+        rolledValues.push(clamped);
+      }
+    }
+  }
 
   if (input.manualDiceValues && input.manualDiceValues.length > 0) {
-    for (let i = 0; i < desc.poolSize; i++) {
-      const v = input.manualDiceValues[i];
+    let manualIdx = 0;
+    while (rolledValues.length < desc.poolSize) {
+      const v = input.manualDiceValues[manualIdx];
+      manualIdx += 1;
       rolledValues.push(
         typeof v === "number" && Number.isFinite(v)
           ? clampInt(v, 1, 6)
@@ -651,7 +667,7 @@ export function rollKeepDicePool(input: {
       );
     }
   } else {
-    for (let i = 0; i < desc.poolSize; i++) {
+    while (rolledValues.length < desc.poolSize) {
       rolledValues.push(rollSingleD6(rng));
     }
   }
@@ -678,6 +694,7 @@ export function rollKeepDicePool(input: {
     allDice,
     keptSum,
     poolSummary: desc.summaryText,
+    ...(appliedFixed.length > 0 ? { fixedDieValues: appliedFixed } : {}),
   };
 }
 
@@ -764,6 +781,7 @@ export interface ResolveCombatActionInput {
   hasFumble?: boolean;
   isRisky?: boolean;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   rng?: () => number;
 }
 
@@ -811,6 +829,7 @@ export function resolveCombatActionRoll(
     keepCount: 2,
     diceMod: input.diceMod,
     manualDiceValues: input.manualActionDice,
+    fixedDieValues: input.fixedActionDieValues,
     rng: input.rng,
   });
 

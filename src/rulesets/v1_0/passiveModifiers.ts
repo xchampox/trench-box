@@ -28,6 +28,12 @@ export const CORE_GEAR_SCRIPTED_IDS: readonly string[] = [
   "ab_surveytheland",
   "ab_ropesandpitons",
   "kw_fireteam",
+  "kw_skirmisher",
+  "eq_pieceofsilver",
+  "eq_blessedicon",
+  "eq_unholytrinket",
+  "sk_necromanticward",
+  "ab_necromanticward",
 ];
 
 /* ============================================================================

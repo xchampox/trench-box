@@ -20,6 +20,7 @@ import {
   getEngagedOpposingUnits,
   getLockedTenderiserMaulState,
   getOpponentSpendableSuccessRollPools,
+  getSilverDiceRemaining,
   getTargetInjuryMarkerPool,
   isSupplyRaidMatch,
   listAttackableSupplyCachesForUnit,
@@ -990,6 +991,16 @@ export function renderCombatActionPanel(
                 }" id="cbt-tog-blackheart">🖤 Black Heart (1 Sin → +1D)</button>`
               : ""
           }
+          ${(() => {
+            const silverRem =
+              preview?.effectiveRollKind === "2d6" && attacker
+                ? getSilverDiceRemaining(state, attacker.side, ruleset)
+                : 0;
+            if (silverRem <= 0) return "";
+            return `<button type="button" class="mini-chip cbt-silver-chip ${
+              ui.toggles.usePieceOfSilver ? "active is-active" : ""
+            }" id="cbt-tog-silver" title="Piece of Silver: substitute 1 rolled D6 with a fixed 6 on Step 1 (${silverRem}/3 remaining)">🪙 Silver 6 (${silverRem}/3)</button>`;
+          })()}
           ${
             preview?.bloodMagicAvailable
               ? `<button type="button" class="mini-chip ${
@@ -1343,6 +1354,16 @@ export function renderCombatActionPanel(
                 ui.toggles.useBlackHeart ? "active" : ""
               }" id="cbt-tog-blackheart" title="Black Heart (1 Sin → +1 DICE)">🖤 Black Heart</button>`
             : "",
+          (() => {
+            const silverRem =
+              preview?.effectiveRollKind === "2d6" && attacker
+                ? getSilverDiceRemaining(state, attacker.side, ruleset)
+                : 0;
+            if (silverRem <= 0) return "";
+            return `<button type="button" class="mini-chip cbt-silver-chip ${
+              ui.toggles.usePieceOfSilver ? "active is-active" : ""
+            }" id="cbt-tog-silver" title="Piece of Silver: substitute 1 rolled D6 with a fixed 6 (${silverRem}/3 remaining)">🪙 Silver 6 (${silverRem}/3)</button>`;
+          })(),
           action.isTenderiserMaul
             ? `<button type="button" class="mini-chip active" id="cbt-tog-maul" ${
                 maulModeLocked ? "disabled" : ""
@@ -2331,6 +2352,13 @@ export function bindCombatActionPanelEvents(
     ?.addEventListener("click", () => {
       if (multiShotModeLocked) return;
       ui.toggles.useAutocannonFullAuto = !ui.toggles.useAutocannonFullAuto;
+      rerender();
+    });
+
+  panelEl
+    .querySelector<HTMLButtonElement>("#cbt-tog-silver")
+    ?.addEventListener("click", () => {
+      ui.toggles.usePieceOfSilver = !ui.toggles.usePieceOfSilver;
       rerender();
     });
 

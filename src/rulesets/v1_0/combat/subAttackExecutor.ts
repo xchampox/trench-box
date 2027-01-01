@@ -185,6 +185,10 @@ export interface PreComputedCombatHitSlot {
   getsDirectOrScatterBaseBonus: boolean;
   isFriendlySplash: boolean;
   isMeleeChainSplash: boolean;
+  /** True once Hit-Swap eligibility has been checked/resolved for this slot. */
+  hitSwapChecked?: boolean;
+  /** Optional note appended to target combat log notes when redirected via Hit-Swap. */
+  hitSwapNote?: string;
 }
 
 export interface PreComputedCombatStep1 {
@@ -513,6 +517,7 @@ export function executeCombatSubAttack(
     getsDirectOrScatterBaseBonus: boolean;
     isFriendlySplash: boolean;
     isMeleeChainSplash: boolean;
+    hitSwapNote?: string;
   }
 
   const hitSlots: ResolvedHitSlot[] = [];
@@ -547,6 +552,7 @@ export function executeCombatSubAttack(
         getsDirectOrScatterBaseBonus: hs.getsDirectOrScatterBaseBonus,
         isFriendlySplash: hs.isFriendlySplash,
         isMeleeChainSplash: hs.isMeleeChainSplash,
+        ...(hs.hitSwapNote ? { hitSwapNote: hs.hitSwapNote } : {}),
       });
     }
   } else {
@@ -3003,6 +3009,10 @@ export function executeCombatSubAttack(
           injury.notes.push(`Absorb ([${abs.code}]): TOUGH refreshed (≥40mm OoA)`);
         }
       }
+    }
+
+    if (slot.hitSwapNote && !injury.notes.includes(slot.hitSwapNote)) {
+      injury.notes.unshift(slot.hitSwapNote);
     }
 
     const netBloodPlacedOnTarget = Math.max(

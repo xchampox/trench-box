@@ -255,6 +255,7 @@ export interface StuntRollOptions {
   oracleBeastCloakUsed?: boolean;
   perversionSinStripped?: number;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   manualInjuryDice?: readonly number[] | null;
   rng?: () => number;
 }
@@ -1001,6 +1002,7 @@ export function executeV1SheerClimb(
       bloodSpentForAction: mods.actualBloodSpent,
       blessingSpentForAction: mods.actualBlessingSpent,
       manualActionDice: opts?.manualActionDice,
+      fixedActionDieValues: opts?.fixedActionDieValues,
       rng: opts?.rng,
     }),
     found.profile,
@@ -1054,6 +1056,7 @@ export function executeV1GapJump(
       blessingSpentForAction: mods.actualBlessingSpent,
       defense,
       manualActionDice: opts?.manualActionDice,
+      fixedActionDieValues: opts?.fixedActionDieValues,
       manualFallInjuryDice: opts?.manualInjuryDice,
       rng: opts?.rng,
     }),
@@ -1182,6 +1185,7 @@ export function executeV1DivingCharge(
       extraMarkerDeductions,
       defense,
       manualActionDice: opts?.manualActionDice,
+      fixedActionDieValues: opts?.fixedActionDieValues,
       manualFallInjuryDice: opts?.manualInjuryDice,
       rng: opts?.rng,
     }),
@@ -1330,6 +1334,7 @@ export function executeV1DangerousTerrain(
       blessingSpentForAction: mods.actualBlessingSpent,
       defense,
       manualActionDice: opts?.manualActionDice,
+      fixedActionDieValues: opts?.fixedActionDieValues,
       manualInjuryDice: opts?.manualInjuryDice,
       rng: opts?.rng,
     }),

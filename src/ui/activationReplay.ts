@@ -161,6 +161,9 @@ export function shallowCloneReplayState(state: MatchState): MatchState {
     pendingReaction: state.pendingReaction
       ? structuredClone(state.pendingReaction)
       : null,
+    ...(state.interruptStack && state.interruptStack.length > 0
+      ? { interruptStack: structuredClone(state.interruptStack) }
+      : {}),
     matchConfig: state.matchConfig ? { ...state.matchConfig } : null,
     scenarioState: state.scenarioState
       ? structuredClone(state.scenarioState)
@@ -215,6 +218,9 @@ function hasMeaningfulUnitOrBoardDelta(
 ): boolean {
   if (hasNewCombatLog(prev, next) || hasNewRollLog(prev, next)) return true;
   if (prev.pendingReaction?.id !== next.pendingReaction?.id) return true;
+  const prevTopInt = prev.interruptStack?.[prev.interruptStack.length - 1]?.frameId ?? null;
+  const nextTopInt = next.interruptStack?.[next.interruptStack.length - 1]?.frameId ?? null;
+  if (prevTopInt !== nextTopInt) return true;
 
   const prevIds = Object.keys(prev.units);
   const nextIds = Object.keys(next.units);
@@ -284,6 +290,7 @@ function classifyRecordedBeat(
     actType === "resolve_combat_post_damage" ||
     actType === "resolve_retreat_free_strike" ||
     actType === "resolve_special_choice" ||
+    actType === "resolve_interrupt" ||
     actType === "cast_left_hand_path" ||
     actType === "cast_slavemaster" ||
     next.pendingReaction?.kind === "combat_scatter" ||

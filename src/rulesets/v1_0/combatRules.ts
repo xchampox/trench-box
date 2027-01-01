@@ -49,6 +49,8 @@ export {
   type RulesetForcedDisplacementInput,
   type RulesetForcedDisplacementResult,
   resolveRulesetForcedDisplacement,
+  type OthismosPushResult,
+  resolveOthismosPush,
 } from "./combat/forcedDisplacement";
 export {
   type PreComputedCombatHitSlot,
@@ -97,6 +99,8 @@ export {
   resolveMultiStepCombatPreInjury,
   resolveMultiStepCombatLedgeFall,
   resolveMultiStepCombatPostDamage,
+  isCombatOwnedInterruptFrame,
+  resolveCombatInterruptFrame,
   drainPendingMultiStepCombat,
 } from "./combat/multiStepCombat";
 export {

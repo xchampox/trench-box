@@ -5656,11 +5656,14 @@ export function evaluateActivationEconomy(
   const endReason = act.reloadEndPending
     ? "Activation ended by RELOAD weapon."
     : "Activation ended by failed Risky Roll.";
+  const othismosUsedThisActivation = act.appliedTriggers.includes("othismos_used");
 
   // 1. Move
   let moveStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     moveStatus = gate(true, endReason);
+  } else if (othismosUsedThisActivation) {
+    moveStatus = gate(true, "Replaced by Othismos ACTION this Activation.");
   } else if (isDownLocked) {
     moveStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (act.moveActionClosed) {
@@ -5697,6 +5700,8 @@ export function evaluateActivationEconomy(
   let chargeStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     chargeStatus = gate(true, endReason);
+  } else if (othismosUsedThisActivation) {
+    chargeStatus = gate(true, "Replaced by Othismos ACTION this Activation.");
   } else if (isDownLocked) {
     chargeStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (act.movementSlot !== null && act.movementSlot !== "charge") {
@@ -5742,6 +5747,8 @@ export function evaluateActivationEconomy(
   let dashStatus: ActionButtonStatus = { enabled: true, reason: null };
   if (activationEndedByRollOrReload) {
     dashStatus = gate(true, endReason);
+  } else if (othismosUsedThisActivation) {
+    dashStatus = gate(true, "Replaced by Othismos ACTION this Activation.");
   } else if (isDownLocked) {
     dashStatus = gate(true, "Unit is Down — choose Stand Up first.");
   } else if (hasShroudOfBalak) {

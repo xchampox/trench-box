@@ -38,7 +38,7 @@ import {
  * Strict All-or-Nothing Honesty — excluded from all 3 sets (stay ⚠ v0.1):
  * - Mendelist Ammo Monk `Faithful Followers` (`ab_faithfulfollowers`)
  * - Combat Biologist `Vivisector` (`eq_vivisector`: unscripted Inflict Pain cascade)
- * - Observer `Eye of God` (`ab_eyeofgod`) & `Voice of God ACTION` (`ab_voiceofgodaction`)
+ * - Observer `Voice of God ACTION` (`ab_voiceofgodaction`; `Eye of God` live in M8B.1)
  * - Mamluk Faris `Automaton Destrier` (`ab_automatondestrier`)
  * - Goetic Warlock `Goetic Portal` (`up_goeticportal`, `ab_goeticportal`)
  * - Sin Eater `Devour the Guilty ACTION`, `Purge ACTION`, `Hunger for Sin`
@@ -71,7 +71,8 @@ export const MERCENARIES_SCRIPTED_IDS: readonly string[] = [
   "ab_ironfists",
   // Combat Biologist (p. 9) — Vivisector stays ⚠ v0.1 for Inflict Pain
   "ab_prizespecimens",
-  // Observer (p. 10) — Eye of God & Voice of God stay ⚠ v0.1
+  // Observer (p. 10) — Eye of God live in M8B.1; Voice of God stays ⚠ v0.1
+  "ab_eyeofgod",
   "ab_temporalfugue",
   "eq_spearofthesynod",
   // Scripture Guardian (p. 11)
@@ -123,7 +124,6 @@ export const MERCENARIES_CAMPAIGN_IDS: readonly string[] = [
  */
 export const MERCENARIES_UNSCRIPTED_QUIP_IDS: ReadonlySet<string> = new Set([
   "eq_vivisector",
-  "ab_eyeofgod",
   "ab_voiceofgodaction",
   "ab_voiceofgod",
   "ab_automatondestrier",

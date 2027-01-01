@@ -183,6 +183,12 @@ export interface CombatAttackToggles {
   attackerBloodSpentByOpponent?: number;
   attackerInfectionSpentByOpponent?: number;
   manualActionDiceMod?: number;
+  /** Optional `-2` modifier applied after a successful `Black Grail Shield` pre-shot contest roll. */
+  blackGrailShieldPenalty?: number;
+  /** Internal marker preventing `Black Grail Shield` from re-prompting on the same sub-attack. */
+  blackGrailShieldResolved?: boolean;
+  /** Optional `Piece of Silver` fixed `6` pre-roll substitution on Step 1 Action Success Roll (never Injury/Bloodbath). */
+  usePieceOfSilver?: boolean;
   useBlackHeart?: boolean; // 1 Sin -> +1 DICE
   useCharmOfAcedia?: boolean; // auto-Success if active on activation
   useTaediumRisky?: boolean; // +0 DICE, +2/+1 Sin + RISKY (Sloth DEMONIC only; disabled out of activation & on roll-less spells)
@@ -2311,6 +2317,15 @@ export function evaluateAttack(
     previewEffectiveIgnoreLongRange = effectiveIgnoreLongRange;
 
     if (action.isRangedAttack) {
+      if (
+        typeof toggles.blackGrailShieldPenalty === "number" &&
+        toggles.blackGrailShieldPenalty !== 0
+      ) {
+        actionModifiers.push({
+          label: "Black Grail Shield",
+          value: Math.round(toggles.blackGrailShieldPenalty),
+        });
+      }
       if (legality.isElevatedPosition) {
         const snipersElev = getElevatedRangedDiceBonus(attackerProfile, catalog);
         const ironWallElev = unitHasMarksmanshipOfIronWall(

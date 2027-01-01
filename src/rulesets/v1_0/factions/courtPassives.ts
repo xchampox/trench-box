@@ -66,6 +66,9 @@ export const COURT_OTHER_SINS_SCRIPTED_IDS: readonly string[] = [
   "rl_potestasnegata",
   "rl_conspicuousconsumption",
   "eq_tawdryfinery",
+  "up_meatshield",
+  "ab_meatshield",
+  "up_goetic_envy_meatshield",
   "rl_omniadevoranda",
   "rl_overindulgence",
   "rl_starvingmassesindolentelites",
@@ -2641,4 +2644,53 @@ export function listCourtSubfactionGrantedUnitAbilities(
   }
 
   return granted;
+}
+
+/**
+ * Court p. 15 (`Aura of Sin`): Base Court Desecrated Saint aura (6").
+ * Enemy models within 6" do not count friendly models as friendly models for abilities.
+ * Variant Sin Desecrated Saints replace `Aura of Sin` with their Sin aura.
+ */
+export function findOpposingAuraOfSinSaint(
+  state: MatchState,
+  ruleset: RulesetConstants,
+  unitId: string
+): UnitProfile | null {
+  const targetProf =
+    state.rosters.south.profiles.find((p) => p.id === unitId) ??
+    state.rosters.north.profiles.find((p) => p.id === unitId);
+  const targetState = state.units[unitId];
+  if (!targetProf || !targetState) return null;
+  if (!isUnitAliveOnBoard(targetState, ruleset.statusFlags)) return null;
+
+  const enemySide: Side = targetProf.side === "south" ? "north" : "south";
+  for (const enemy of state.rosters[enemySide].profiles) {
+    const eu = state.units[enemy.id];
+    if (!eu || !isUnitAliveOnBoard(eu, ruleset.statusFlags)) continue;
+    const isSaint = isDesecratedSaintProfile(ruleset.catalog, enemy);
+    const enemyFactionId = resolveUnitEffectiveFactionId(
+      state,
+      ruleset.catalog,
+      enemy
+    );
+    const sin = detectFactionDeadlySin(enemyFactionId);
+    const hasExplicitAuraOfSin =
+      (enemy.abilities ?? []).some((a) => a.toLowerCase() === "ab_auraofsin") ||
+      (enemy.loadout?.abilities ?? []).some(
+        (a) =>
+          a.id.toLowerCase() === "ab_auraofsin" ||
+          a.name.toLowerCase().trim() === "aura of sin"
+      );
+    // Variant Sins replace Aura of Sin on Desecrated Saints
+    const hasActiveAuraOfSin =
+      (isSaint && sin === null) || (!isSaint && hasExplicitAuraOfSin);
+    if (!hasActiveAuraOfSin) continue;
+
+    if (
+      isWithinBaseEdgeInches(targetProf, targetState, enemy, eu, 6.0)
+    ) {
+      return enemy;
+    }
+  }
+  return null;
 }

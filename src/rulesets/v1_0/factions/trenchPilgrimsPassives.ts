@@ -60,7 +60,6 @@ export const PILGRIM_FACTION_IDS = {
  * Excluded from all 3 sets (stay honestly badged `⚠ v0.1`):
  * - ab_brokenonthewheel (pre-game victim removal / phase swap)
  * - ab_whipofgod (friendly-fire Morale D6 bank)
- * - ab_bodyguard (out-of-turn hit-redirection interrupt)
  * - ab_loudspeakers / ab_loudspeakersaction (multi-unit 3" forced-charge chorus)
  * - ab_awaited (Martyrdom Device Morale exemption)
  * - eq_martyrdomdevice (Detonate ACTION / 4D6 self-blast)
@@ -69,11 +68,11 @@ export const PILGRIM_FACTION_IDS = {
  * - eq_fieldshrine (Tear It Down! destructible terrain / Morale tally)
  * - eq_armouredsanctum (Deployable terrain + voluntary Down prayer)
  * - eq_hornofjoshua (terrain destruction Blow Thy Horn ACTION)
- * - eq_blessedicon (optional mid-fail Risky prompt)
  * ========================================================================== */
 
 export const PILGRIM_SCRIPTED_IDS: readonly string[] = [
   // Base Trench Pilgrims & Sacred Affliction Abilities / Actions
+  "ab_bodyguard",
   "ab_mementomori",
   "ab_layingonofhandsaction",
   "ab_layingonhands",
@@ -94,6 +93,7 @@ export const PILGRIM_SCRIPTED_IDS: readonly string[] = [
   "ab_martyrpenitent",
   "up_martyrpenitent",
   // Shared Core / Glory Pilgrim Battlekit
+  "eq_blessedicon",
   "eq_puntgun",
   "eq_holyrelic",
   "eq_holygrenade",

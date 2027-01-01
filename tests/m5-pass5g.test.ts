@@ -1719,11 +1719,13 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `Missing campaign ID ${id}`);
     }
 
-    // 5B. Strict All-or-Nothing Honesty: these 12 MUST stay honestly badged ⚠ v0.1!
+    // 5B. Strict All-or-Nothing Honesty: these 10 MUST stay honestly badged ⚠ v0.1!
+    // (ab_bodyguard & eq_blessedicon promoted to FULLY_SCRIPTED_IN_MATCH_IDS in M8B.1)
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("ab_bodyguard"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_blessedicon"), true);
     const honestV01 = [
       "ab_brokenonthewheel",
       "ab_whipofgod",
-      "ab_bodyguard",
       "ab_loudspeakers",
       "ab_awaited",
       "eq_martyrdomdevice",
@@ -1732,7 +1734,6 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
       "eq_fieldshrine",
       "eq_armouredsanctum",
       "eq_hornofjoshua",
-      "eq_blessedicon",
     ];
     for (const id of honestV01) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), false, `${id} must NOT be in FULLY_SCRIPTED_IN_MATCH_IDS`);
@@ -1755,7 +1756,7 @@ describe("Milestone 5G — Trench Pilgrims & Procession of the Sacred Affliction
         ],
       },
     });
-    assert.equal(notices.length, 6, "All 6 deferred Pilgrim rules must surface honest ⚠ v0.1 notices");
+    assert.equal(notices.length, 4, "Remaining 4 deferred Pilgrim rules must surface honest ⚠ v0.1 notices (Bodyguard & Blessed Icon now scripted)");
 
     // 5C. One-way import invariant on trenchPilgrimsPassives.ts
     const leafSrc = fs.readFileSync(

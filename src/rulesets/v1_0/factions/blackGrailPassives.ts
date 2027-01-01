@@ -29,6 +29,7 @@ import type { SubfactionGrantedUnitAbility } from "../passiveModifiers";
 
 export const BLACK_GRAIL_SCRIPTED_IDS: readonly string[] = [
   "eq_plagueblade",
+  "eq_blackgrailshield",
   "eq_beelzebubsaxe",
   "eq_putridshotgun",
   "eq_corruptionbelcher",
@@ -40,6 +41,8 @@ export const BLACK_GRAIL_SCRIPTED_IDS: readonly string[] = [
   "eq_butcherbayonet",
   "eq_gluttonousarsenal",
   "ab_infectedproboscis",
+  "ab_bodyguard",
+  "ab_cadreofflesh",
   "ab_beelzebubstouch",
   "ab_crushingblows",
   "ab_diseasecarrier",

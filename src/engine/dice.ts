@@ -20,6 +20,8 @@ export interface RollDiceInput {
   flatMod?: number;
   /** Optional Critical threshold override for Attack rolls only (e.g. `11` under Pride `Proud Standard`). */
   critTargetOverride?: number;
+  /** Optional fixed die faces (1..6) substituted into the pool before rolling remaining dice (action rolls only). */
+  fixedDieValues?: readonly number[];
   turn: number;
   actorLabel: string;
   rng?: () => number;
@@ -158,7 +160,18 @@ export function rollDicePool(input: RollDiceInput): RollLogEntry {
   const rng = input.rng ?? Math.random;
 
   const rolledValues: number[] = [];
-  for (let i = 0; i < poolSize; i++) {
+  const appliedFixed: number[] = [];
+  if (mode === "action" && input.fixedDieValues && input.fixedDieValues.length > 0) {
+    for (const rawFix of input.fixedDieValues) {
+      if (appliedFixed.length >= poolSize) break;
+      if (typeof rawFix === "number" && Number.isFinite(rawFix)) {
+        const clamped = clampInt(rawFix, 1, 6);
+        appliedFixed.push(clamped);
+        rolledValues.push(clamped);
+      }
+    }
+  }
+  while (rolledValues.length < poolSize) {
     rolledValues.push(rollSingleD6(rng));
   }
 
@@ -201,6 +214,7 @@ export function rollDicePool(input: RollDiceInput): RollLogEntry {
     armourMod,
     flatMod,
     allDice,
+    ...(appliedFixed.length > 0 ? { fixedDieValues: appliedFixed } : {}),
     keptSum,
     total,
     outcome,

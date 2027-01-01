@@ -147,8 +147,8 @@ describe("Milestone 5E.2 — Leaf Casualties & Strict All-or-Nothing Allowlist A
       "eq_takwinanqbird must have 0 unscripted notices"
     );
 
-    // 1b. Iron Wall Kalkan demoted to ⚠ v0.1 for unscripted Othismos push while preserving COVER
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ironwallkalkan"), false);
+    // 1b. Iron Wall Kalkan promoted in M8B.1 (COVER + Othismos ACTION both fully scripted)
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ironwallkalkan"), true);
     const bullWithKalkan = makeUnit({
       id: "bull_kalkan",
       code: "BB1",
@@ -173,13 +173,12 @@ describe("Milestone 5E.2 — Leaf Casualties & Strict All-or-Nothing Allowlist A
     });
     assert.equal(
       kalkanNotices.some((n) => n.id === "eq_ironwallkalkan"),
-      true,
-      "eq_ironwallkalkan must remain badged ⚠ v0.1 for unscripted Othismos"
+      false,
+      "eq_ironwallkalkan must have 0 unscripted notices now that Othismos + COVER are scripted"
     );
 
-    // 1c. up_skirmisher strictly excluded; up_infiltrator promoted to INFILTRATOR deployment
-    assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has("up_skirmisher"), false);
-    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_skirmisher"), false);
+    // 1c. up_skirmisher promoted in M8B.1 (SKIRMISHER evade scripted); up_infiltrator stays INFILTRATOR baked
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_skirmisher"), true);
     assert.equal(IRON_SULTANATE_BAKED_IDS.includes("up_infiltrator"), true);
     assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has("up_infiltrator"), true);
 

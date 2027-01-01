@@ -20,6 +20,14 @@ import {
   type UnitFootprint3D,
 } from "../../engine/geometry";
 import {
+  clearInterruptStack,
+  hasPendingInterrupt,
+  peekInterruptFrame,
+  popInterruptFrame,
+  pushInterruptFrame,
+  replaceTopInterruptFrame,
+} from "../../engine/interruptStack";
+import {
   advanceProvingGroundTurn,
   applyMorpheanMindDecision,
   autoDeployRemainingUnits,
@@ -113,13 +121,16 @@ import {
   getPendingCombatPreInjury,
   getPendingCombatScatter,
   getPendingRetreatFreeStrike,
+  isCombatOwnedInterruptFrame,
   parseActiveAutomaticSequence,
   planDefaultSinDeductions,
+  resolveCombatInterruptFrame,
   resolveDefenderArmourSplit,
   resolveMultiStepCombatLedgeFall,
   resolveMultiStepCombatPostDamage,
   resolveMultiStepCombatPreInjury,
   resolveMultiStepCombatScatter,
+  resolveOthismosPush,
   resolveSideController,
   resolveSingleRetreatFreeStrike,
   startMultiStepCombatSubAttack,
@@ -136,6 +147,21 @@ import {
   isActiveJointActivationNonRisky,
   validateJointActivationPair,
 } from "./fireteamRules";
+import {
+  buildEyeOfGodInterruptFrame,
+  buildSkirmisherDecideFrame,
+  buildSkirmisherRepositionFrame,
+  buildTalismanInterruptFrame,
+  canOfferEyeOfGodReroll,
+  canOfferTalismanActivationSave,
+  canUnitSkirmisherEvade,
+  consumeSilverDieForSide,
+  didEyeOfGodRerollTriggerOne,
+  syncPieceOfSilverPoolOnUnitOoA,
+  validateSkirmisherEvadeDestination,
+  type UnspentTalismanSpec,
+} from "./interruptRules";
+import { runForcedDisplacementPostHooks } from "./combat/forcedDisplacement";
 import { formatDiceRollBreakdown, formatToastActionOutcome } from "./diceToastFormat";
 import { v1_0Ruleset } from "./index";
 import {
@@ -154,6 +180,7 @@ import {
   findPinningEnemyLionOfJabir,
   isIronSultanateSpecialActionId,
   unitHasAlInbiqKit,
+  unitHasIronWallKalkan,
   unitHasSchoolOfMedicine,
   type IronSultanateSpecialActionId,
 } from "./factions/ironSultanatePassives";
@@ -322,10 +349,12 @@ export interface MatchAttackPacketToggles {
   manualFlatInjuryMod?: number;
   perTargetModifiers?: Record<string, PerTargetInjuryModifiers>;
   useUnholyTrinketOnFail?: boolean;
+  usePieceOfSilver?: boolean;
 }
 
 export const SELECT_SCENARIO_POST_DEPLOY = "select_scenario_post_deploy" as const;
 export const RESOLVE_LEDGE_FALL = "resolve_ledge_fall" as const;
+export const RESOLVE_INTERRUPT = "resolve_interrupt" as const;
 
 export type MatchActionPacket =
   | { type: "lock_terrain"; side: Side; editedManually?: boolean; builderSide?: Side }
@@ -372,7 +401,7 @@ export type MatchActionPacket =
   | { type: "choose_first_activation"; side: Side; firstSide: Side }
   | { type: "begin_morale_phase"; side: Side }
   | { type: "choose_morale_order"; side: Side; firstSide: Side }
-  | { type: "resolve_morale_check"; side: Side; targetSide: Side; mode: "roll" | "sound_retreat" | "great_banner_pass" | "great_banner_flee" }
+  | { type: "resolve_morale_check"; side: Side; targetSide: Side; mode: "roll" | "sound_retreat" | "great_banner_pass" | "great_banner_flee"; usePieceOfSilver?: boolean }
   | { type: "score_turn_objectives"; side: Side }
   | {
       type: "start_activation";
@@ -393,7 +422,7 @@ export type MatchActionPacket =
   | { type: "arm_taedium_operandi"; side: Side; unitId: string }
   | { type: "break_vessel"; side: Side; unitId: string }
   | { type: "defer_activation"; side: Side; unitId: string; sinDeductions?: { unitId: string; amount: number }[] }
-  | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean; useHolyDieselBoost?: boolean }
+  | { type: "attempt_dash"; side: Side; unitId: string; attackerBlessingSpent?: number; useUnholyTrinketOnFail?: boolean; useHolyDieselBoost?: boolean; usePieceOfSilver?: boolean; manualActionDice?: number[] }
   | {
       type: "declare_charge";
       side: Side;
@@ -401,6 +430,7 @@ export type MatchActionPacket =
       targetUnitId?: string;
       targetUnitIds?: string[];
       manualBonusRoll?: number;
+      usePieceOfSilver?: boolean;
     }
   | {
       type: "move_unit";
@@ -500,6 +530,7 @@ export type MatchActionPacket =
       bloodSpentByOpponent?: number;
       infectionSpentByOpponent?: number;
       useBlackHeart?: boolean;
+      usePieceOfSilver?: boolean;
       sinDeductionsOverride?: { unitId: string; amount: number }[];
       manualActionDice?: number[];
       manualFallInjuryDice?: number[];
@@ -562,6 +593,19 @@ export type MatchActionPacket =
       manualInjuryDice?: number[];
       manualD3Roll?: number;
       useUnholyTrinketOnFail?: boolean;
+      usePieceOfSilver?: boolean;
+    }
+  | {
+      type: "resolve_interrupt";
+      side: Side;
+      frameId: string;
+      optionId: string;
+      evadeDestination?: { x: number; y: number; z?: number; rot?: number } | null;
+      blessingSpent?: number;
+      bloodSpent?: number;
+      infectionSpent?: number;
+      usePieceOfSilver?: boolean;
+      manualDice?: number[] | null;
     }
   | {
       type: "resolve_special_choice";
@@ -1752,7 +1796,12 @@ function cloneMatchStateForAction(
       ? { south: { ...state.sideState.south }, north: { ...state.sideState.north } }
       : undefined,
     activeActivation: state.activeActivation ? structuredClone(state.activeActivation) : null,
+    jointActivation: state.jointActivation ? structuredClone(state.jointActivation) : null,
     pendingReaction: state.pendingReaction ? structuredClone(state.pendingReaction) : null,
+    interruptStack: state.interruptStack ? structuredClone(state.interruptStack) : undefined,
+    resolvedInterruptDedupKeys: state.resolvedInterruptDedupKeys
+      ? [...state.resolvedInterruptDedupKeys]
+      : undefined,
     matchConfig: state.matchConfig ? { ...state.matchConfig } : state.matchConfig,
     scenarioState: state.scenarioState ? structuredClone(state.scenarioState) : state.scenarioState,
     vp: { ...state.vp },
@@ -1780,11 +1829,13 @@ export function applyMatchAction(
   const cleanPacket = jsonCheck.cloned;
 
   const rawExpectedSide = getAwaitingSide(state, ruleset);
+  const topInterrupt = peekInterruptFrame(state);
   const isSandboxActiveSpecialAction =
     !rawExpectedSide &&
     (cleanPacket.type === "unit_special_action" ||
       cleanPacket.type === "resolve_special_choice" ||
       cleanPacket.type === "break_vessel" ||
+      cleanPacket.type === "resolve_interrupt" ||
       cleanPacket.type === "resolve_retreat_free_strike" ||
       cleanPacket.type === "cancel_retreat_free_strike" ||
       cleanPacket.type === "resolve_combat_scatter" ||
@@ -1797,6 +1848,7 @@ export function applyMatchAction(
     Boolean(
       (state.activeActivation &&
         ("unitId" in cleanPacket ? state.activeActivation.unitId === cleanPacket.unitId : true)) ||
+        hasPendingInterrupt(state) ||
         state.pendingReaction?.kind === "retreat_free_strike" ||
         state.pendingReaction?.kind === "special_action_choice" ||
         state.pendingReaction?.kind === "combat_scatter" ||
@@ -1816,7 +1868,12 @@ export function applyMatchAction(
     state.scenarioState?.phase === "activation" &&
     !state.activeActivation &&
     !state.pendingReaction &&
+    !hasPendingInterrupt(state) &&
     (cleanPacket.type === "start_activation" || cleanPacket.type === "end_turn");
+  const isInterruptSideExempt =
+    Boolean(topInterrupt) &&
+    cleanPacket.type === "resolve_interrupt" &&
+    (Boolean(state.matchConfig?.provingGround) || !state.scenarioState);
   const isRetreatFsSideExempt =
     state.pendingReaction?.kind === "retreat_free_strike" &&
     (cleanPacket.type === "cancel_retreat_free_strike" ||
@@ -1835,13 +1892,23 @@ export function applyMatchAction(
   if (
     !isRefereeResetPacket &&
     !isProvingGroundFreeStart &&
+    !isInterruptSideExempt &&
     !isRetreatFsSideExempt &&
     !isCombatMultiStepSideExempt &&
     cleanPacket.side !== expectedSide
   ) {
     return { ok: false, state, awaitingSide: expectedSide, reason: `Wrong side for "${cleanPacket.type}": awaiting "${expectedSide}", got "${cleanPacket.side}".` };
   }
-  if (state.pendingReaction && !isRefereeResetPacket) {
+  if (topInterrupt && !isRefereeResetPacket) {
+    if (cleanPacket.type !== "resolve_interrupt") {
+      return {
+        ok: false,
+        state,
+        awaitingSide: topInterrupt.controllerSide,
+        reason: `Pending interrupt "${topInterrupt.title}" must be resolved first.`,
+      };
+    }
+  } else if (state.pendingReaction && !isRefereeResetPacket) {
     const isSpecialChoice = state.pendingReaction.kind === "special_action_choice";
     const isRetreatFs = state.pendingReaction.kind === "retreat_free_strike";
     const isCombatScatter = state.pendingReaction.kind === "combat_scatter";
@@ -1927,6 +1994,7 @@ export function applyMatchAction(
     cleanPacket.type === "swap_dz_sides" ||
     cleanPacket.type === "resolve_dz_choice" ||
     cleanPacket.type === "declare_attack" ||
+    cleanPacket.type === "resolve_interrupt" ||
     cleanPacket.type === "resolve_combat_scatter" ||
     cleanPacket.type === "resolve_combat_pre_injury" ||
     cleanPacket.type === "resolve_combat_post_damage" ||
@@ -1935,6 +2003,7 @@ export function applyMatchAction(
   const hooks = descriptor.buildLifecycleHooks();
   const fail = (reason: string): ApplyMatchActionResult => ({ ok: false, state, awaitingSide: expectedSide, reason });
   const succeed = (summary: string): ApplyMatchActionResult => {
+    syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
     if (isSupplyRaidMatch(draft)) {
       syncSupplyRaidVp(draft, ruleset);
     }
@@ -1972,6 +2041,7 @@ export function applyMatchAction(
   if (
     draft.activeActivation &&
     cleanPacket.type !== "declare_attack" &&
+    cleanPacket.type !== "resolve_interrupt" &&
     cleanPacket.type !== "resolve_reaction" &&
     cleanPacket.type !== "resolve_combat_scatter" &&
     cleanPacket.type !== "resolve_combat_pre_injury" &&
@@ -2208,11 +2278,19 @@ export function applyMatchAction(
 
     case "resolve_morale_check": {
       const prevTopId = draft.rollLog[0]?.id ?? null;
-      const res = resolveSideMoraleCheck(draft, ruleset, descriptor, { side: cleanPacket.targetSide, mode: cleanPacket.mode });
+      let usedSilver = false;
+      if (cleanPacket.mode === "roll" && cleanPacket.usePieceOfSilver) {
+        usedSilver = consumeSilverDieForSide(draft, ruleset, cleanPacket.targetSide);
+      }
+      const res = resolveSideMoraleCheck(draft, ruleset, descriptor, {
+        side: cleanPacket.targetSide,
+        mode: cleanPacket.mode,
+        fixedDieValues: usedSilver ? [6] : undefined,
+      });
       const newTop = draft.rollLog[0];
       const moraleFace =
         newTop && newTop.id !== prevTopId && newTop.allDice.length > 0
-          ? ` (${formatDiceRollBreakdown({ allDice: newTop.allDice, netDiceDiff: newTop.diceMod, total: newTop.total, mode: "action" })})`
+          ? ` (${formatDiceRollBreakdown({ allDice: newTop.allDice, fixedDieValues: newTop.fixedDieValues, netDiceDiff: newTop.diceMod, total: newTop.total, mode: "action" })})`
           : "";
       return res.ok ? succeed(`Morale (${cleanPacket.targetSide}): ${res.fled ? "FLED" : res.passed ? "PASSED" : "SHAKEN"}${moraleFace}.`) : fail(res.reason);
     }
@@ -2615,18 +2693,42 @@ export function applyMatchAction(
       act.dashAttempted = true;
       let passed = false;
       let dashFace = "";
+      let dashRollEntry: RollLogEntry | null = null;
+      const dashDiceModTotal = dashMods.diceMod + bless;
       if (act.charmOfAcediaPending) {
         act.charmOfAcediaPending = false;
         passed = true;
       } else {
+        let usedSilver = false;
+        if (cleanPacket.usePieceOfSilver) {
+          usedSilver = consumeSilverDieForSide(draft, ruleset, p.side);
+        }
+        const baseRng = nextDeterministicMatchRng(draft, `dash_${p.id}`);
+        let mIdx = 0;
+        const effRng =
+          cleanPacket.manualActionDice && cleanPacket.manualActionDice.length > 0
+            ? () => {
+                const v = cleanPacket.manualActionDice![mIdx++];
+                return typeof v === "number" && v >= 1 && v <= 6
+                  ? (Math.round(v) - 0.5) / 6
+                  : baseRng();
+              }
+            : baseRng;
         const entry = rollDicePool({
-          rulesetDice: ruleset.dice, mode: "action", diceMod: dashMods.diceMod + bless, turn: draft.turn,
-          actorLabel: `[${p.code}] Dash`, rng: nextDeterministicMatchRng(draft, `dash_${p.id}`),
+          rulesetDice: ruleset.dice,
+          mode: "action",
+          diceMod: dashDiceModTotal,
+          fixedDieValues: usedSilver ? [6] : undefined,
+          turn: draft.turn,
+          actorLabel: `[${p.code}] Dash`,
+          rng: effRng,
         });
+        dashRollEntry = entry;
         draft.rollLog = [entry, ...draft.rollLog].slice(0, 30);
         passed = entry.outcome !== "FAIL";
         dashFace = formatDiceRollBreakdown({
           allDice: entry.allDice,
+          fixedDieValues: entry.fixedDieValues,
           netDiceDiff: entry.diceMod,
           total: entry.total,
           mode: "action",
@@ -2640,6 +2742,34 @@ export function applyMatchAction(
         hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Dash" });
         return succeed(`[${p.code}] passed Dash${dashFaceTag}${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`);
       }
+
+      // Observer `Eye of God` on failed Dash Risky Roll
+      const dashRollTxId = `dash:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`;
+      if (
+        dashRollEntry &&
+        canOfferEyeOfGodReroll(draft, p, dashRollTxId, ruleset.catalog)
+      ) {
+        const eyeFrame = buildEyeOfGodInterruptFrame({
+          frameId: makeReactionId(draft, "int_eog_dash"),
+          rollTxId: dashRollTxId,
+          observerProfile: p,
+          rollLabel: "Risky Dash",
+          failedTotal: dashRollEntry.total,
+          poolSummary: describeDicePool("action", dashDiceModTotal).summaryText,
+          payload: {
+            contextKind: "dash_eye_of_god",
+            unitId: p.id,
+            diceMod: dashDiceModTotal,
+            dashVKey,
+            holyDieselBloodNote,
+            useUnholyTrinketOnFail: Boolean(cleanPacket.useUnholyTrinketOnFail),
+          },
+        });
+        if (pushInterruptFrame(draft, eyeFrame)) {
+          return succeed(`👁 [${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote} — Eye of God re-roll available.`);
+        }
+      }
+
       if (isActiveJointActivationNonRisky(draft, p.id)) {
         if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
         return succeed(`[${p.code}] failed Dash${dashFaceTag}${holyDieselBloodNote} (Plutocracy joint roll: normal Success Roll, Activation continues).`);
@@ -2652,6 +2782,26 @@ export function applyMatchAction(
         u.flags.push("unholy_trinket_spent");
         if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
         return succeed(`[${p.code}] failed Dash${dashFaceTag}${holyDieselBloodNote} but spent Unholy Trinket.`);
+      }
+      // Blessed Icon / Unholy Trinket interactive Talisman Activation Save
+      const dashTalisman = canOfferTalismanActivationSave(draft, ruleset, p, u);
+      if (dashTalisman) {
+        const talFrame = buildTalismanInterruptFrame({
+          frameId: makeReactionId(draft, "int_tal_dash"),
+          dedupKey: `talisman_dash:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+          actorProfile: p,
+          talisman: dashTalisman,
+          failedRollLabel: "Dash",
+          payload: {
+            contextKind: "dash_talisman",
+            unitId: p.id,
+            dashVKey,
+            holyDieselBloodNote,
+          },
+        });
+        if (pushInterruptFrame(draft, talFrame)) {
+          return succeed(`✨ [${p.code}] failed Risky Dash${dashFaceTag}${holyDieselBloodNote} — ${dashTalisman.label} available to keep Activation!`);
+        }
       }
       act.dashFailedEndPending = true;
       finishActiveActivation(draft, ruleset, descriptor, p.side);
@@ -2699,6 +2849,14 @@ export function applyMatchAction(
       const hasManualBonus =
         typeof cleanPacket.manualBonusRoll === "number" &&
         Number.isFinite(cleanPacket.manualBonusRoll);
+      let usedSilverOnCharge = false;
+      if (
+        cleanPacket.usePieceOfSilver &&
+        spec.kind === "d6" &&
+        !hasManualBonus
+      ) {
+        usedSilverOnCharge = consumeSilverDieForSide(draft, ruleset, p.side);
+      }
       const bonusRoll =
         spec.kind === "heavy_zero"
           ? 0
@@ -2706,6 +2864,10 @@ export function applyMatchAction(
           ? spec.maxBonusInches
           : hasManualBonus
           ? Math.max(1, Math.min(spec.dieSides, Math.round(cleanPacket.manualBonusRoll!)))
+          : usedSilverOnCharge
+          ? unitHasShockCharge(p, ruleset.catalog)
+            ? Math.max(6, rollD6WithRng(rng))
+            : 6
           : spec.kind === "d6"
           ? unitHasShockCharge(p, ruleset.catalog)
             ? Math.max(rollD6WithRng(rng), rollD6WithRng(rng))
@@ -2730,8 +2892,27 @@ export function applyMatchAction(
       act.chargeTargetIds = [requestedTargetId];
       act.chargeBonusRoll = bonusRoll;
       act.moveAllowanceInches = computeChargeMoveAllowance(p, ruleset, act.stoodUpFromDown, bonusRoll, false, draft);
-      const tgtCode = matchedCand?.code ?? findProfile(draft, requestedTargetId)?.code ?? requestedTargetId;
-      return succeed(`[${p.code}] declared Charge → [${tgtCode}] (${act.moveAllowanceInches}").`);
+      const tgtProf = findProfile(draft, requestedTargetId);
+      const tgtCode = matchedCand?.code ?? tgtProf?.code ?? requestedTargetId;
+      const silverTag = usedSilverOnCharge ? " [🪙 Silver 6]" : "";
+
+      // Rulebook p. 27: `SKIRMISHER` pre-charge D3" Evade interrupt before charger moves
+      if (tgtProf && canUnitSkirmisherEvade(draft, ruleset, tgtProf.id)) {
+        const skirmFrame = buildSkirmisherDecideFrame({
+          frameId: makeReactionId(draft, "int_skirm"),
+          dedupKey: `skirmisher_evade:${draft.turn}:${p.id}:${tgtProf.id}:${draft.rngCursor ?? 0}`,
+          chargerProfile: p,
+          targetProfile: tgtProf,
+          chargeAllowanceInches: act.moveAllowanceInches,
+        });
+        if (pushInterruptFrame(draft, skirmFrame)) {
+          return succeed(
+            `[${p.code}] declared Charge → [${tgtCode}] (${act.moveAllowanceInches}"${silverTag}) — [${tgtCode}] SKIRMISHER Evade available!`
+          );
+        }
+      }
+
+      return succeed(`[${p.code}] declared Charge → [${tgtCode}] (${act.moveAllowanceInches}"${silverTag}).`);
     }
 
     case "move_unit": {
@@ -2993,6 +3174,20 @@ export function applyMatchAction(
           if (cleanPacket.useUnholyTrinketOnFail && unitHasUnholyTrinket(p, u, ruleset.catalog)) {
             u.flags.push("unholy_trinket_spent");
             return succeed(`[${p.code}] failed Climb but spent Unholy Trinket.`);
+          }
+          const climbTal = canOfferTalismanActivationSave(draft, ruleset, p, u);
+          if (climbTal) {
+            const talFrame = buildTalismanInterruptFrame({
+              frameId: makeReactionId(draft, "int_tal_climb"),
+              dedupKey: `talisman_climb:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+              actorProfile: p,
+              talisman: climbTal,
+              failedRollLabel: "Sheer Climb",
+              payload: { contextKind: "special_talisman", unitId: p.id, actionLabel: "Sheer Climb" },
+            });
+            if (pushInterruptFrame(draft, talFrame)) {
+              return succeed(`✨ [${p.code}] failed Risky Climb — ${climbTal.label} available to keep Activation!`);
+            }
           }
           finishActiveActivation(draft, ruleset, descriptor, p.side);
           return succeed(`[${p.code}] failed Risky Climb — Activation ended.`);
@@ -4266,6 +4461,221 @@ export function applyMatchAction(
         closeInProgressMovementActions(act, "special_action");
       }
 
+      // Defenders of the Iron Wall: `Othismos ACTION` (`Iron Wall Kalkan`, Sultanate p. 20)
+      if (actionId === "othismos") {
+        if (!unitHasIronWallKalkan(p, ruleset.catalog)) {
+          return fail(`[${p.code}] does not carry an Iron Wall Kalkan.`);
+        }
+        if (
+          !act.refereeOverride &&
+          (act.movementSlot !== null ||
+            act.moveUsedInches > 1e-4 ||
+            act.dashAttempted ||
+            act.dashUsedInches > 1e-4 ||
+            act.appliedTriggers.includes("othismos_used"))
+        ) {
+          return fail(
+            "Othismos ACTION replaces Move, Dash, and Charge (already used this Activation)."
+          );
+        }
+        const targetId = cleanPacket.targetUnitId ?? null;
+        const targetP = targetId ? findProfile(draft, targetId) : undefined;
+        const targetU = targetId ? draft.units[targetId] : undefined;
+        if (
+          !targetP ||
+          !targetU ||
+          targetP.side === p.side ||
+          isUnitNonBlocking(targetU, ruleset.statusFlags)
+        ) {
+          return fail("Select an active enemy model in base contact for Othismos.");
+        }
+        const g2 = measureBaseEdgeGap2D(
+          { center: { x: u.x, y: u.y }, rot: u.rot, base: p.base },
+          { center: { x: targetU.x, y: targetU.y }, rot: targetU.rot, base: targetP.base }
+        ).gap2D;
+        const g3 = measureBaseEdgeGap3D(g2, u.z, targetU.z);
+        if (!act.refereeOverride && g3 > 0.12) {
+          return fail(
+            `Othismos requires base contact with [${targetP.code}] (currently ${g3.toFixed(2)}").`
+          );
+        }
+
+        const blockersExcludingBoth: UnitFootprint3D[] = [];
+        for (const s of ["south", "north"] as const) {
+          for (const op of draft.rosters[s].profiles) {
+            if (op.id === p.id || op.id === targetP.id) continue;
+            const ou = draft.units[op.id];
+            if (!ou || isUnitNonBlocking(ou, ruleset.statusFlags)) continue;
+            blockersExcludingBoth.push({
+              id: op.id,
+              side: op.side,
+              center: { x: ou.x, y: ou.y },
+              rot: ou.rot,
+              base: op.base,
+              z: ou.z,
+              effHeight: getEffectiveSilhouetteHeight(op, ou, ruleset.statusFlags),
+            });
+          }
+        }
+
+        const maxBullMove = computeStandardMoveAllowance(
+          p,
+          act.stoodUpFromDown,
+          false,
+          ruleset.catalog,
+          draft,
+          ruleset
+        );
+        const prevEnemyPose = { x: targetU.x, y: targetU.y, z: targetU.z, rot: targetU.rot };
+        const prevBullPose = { x: u.x, y: u.y, z: u.z, rot: u.rot };
+        const othRes = resolveOthismosPush({
+          state: draft,
+          ruleset,
+          bullProfile: p,
+          bullState: u,
+          enemyProfile: targetP,
+          enemyState: targetU,
+          maxMoveInches: maxBullMove,
+          blockersExcludingBoth,
+          manualSlamInjuryDice: cleanPacket.manualInjuryDice ?? null,
+          rng: nextDeterministicMatchRng(draft, `othismos_${p.id}_${targetP.id}`),
+        });
+        if (!othRes.ok) {
+          return fail(othRes.reason ?? "Othismos ACTION failed.");
+        }
+
+        // Consume movement/dash/charge replacement lock
+        act.appliedTriggers.push(usedKey);
+        if (!act.appliedTriggers.includes("othismos_used")) {
+          act.appliedTriggers.push("othismos_used");
+        }
+        act.movementSlot = "move";
+        act.moveActionClosed = true;
+        act.dashAttempted = true;
+        act.dashActionClosed = true;
+        if (
+          !act.appliedTriggers.includes("first_action_charge") &&
+          !act.appliedTriggers.includes("first_action_non_charge")
+        ) {
+          act.appliedTriggers.push("first_action_non_charge");
+        }
+
+        if (!othRes.immune) {
+          u.x = othRes.bullTo.x;
+          u.y = othRes.bullTo.y;
+          u.z = othRes.bullTo.z;
+          u.flags = u.flags.filter((f) => f !== "fortified" && f !== "dug_in");
+
+          targetU.x = othRes.enemyTo.x;
+          targetU.y = othRes.enemyTo.y;
+          targetU.z = othRes.enemyTo.z;
+          targetU.flags = targetU.flags.filter((f) => f !== "fortified" && f !== "dug_in");
+
+          for (const [mk, mv] of Object.entries(othRes.slamMarkerDeltas)) {
+            adjustMarker(draft, ruleset, targetP.id, mk, mv);
+          }
+          for (const f of othRes.slamAddFlags) {
+            if (!targetU.flags.includes(f)) targetU.flags.push(f);
+          }
+          if (targetU.flags.includes("ooa")) {
+            targetU.flags = targetU.flags.filter((f) => f !== "down");
+          }
+          for (const [mk, mv] of Object.entries(othRes.fallMarkerDeltas)) {
+            adjustMarker(draft, ruleset, targetP.id, mk, mv);
+          }
+          for (const f of othRes.fallAddFlags) {
+            if (!targetU.flags.includes(f)) targetU.flags.push(f);
+          }
+          if (targetU.flags.includes("ooa")) {
+            targetU.flags = targetU.flags.filter((f) => f !== "down");
+          }
+          if (othRes.slamInjuryRollLog) {
+            draft.rollLog = [othRes.slamInjuryRollLog, ...draft.rollLog].slice(0, 30);
+          }
+          if (othRes.fallRollLogEntries.length > 0) {
+            draft.rollLog = [...othRes.fallRollLogEntries, ...draft.rollLog].slice(0, 30);
+          }
+
+          if (othRes.movedInches > 1e-4) {
+            runForcedDisplacementPostHooks({
+              draft,
+              ruleset,
+              movedUnitId: targetP.id,
+              causedByUnitId: p.id,
+              prevPose: prevEnemyPose,
+            });
+            runForcedDisplacementPostHooks({
+              draft,
+              ruleset,
+              movedUnitId: p.id,
+              causedByUnitId: p.id,
+              prevPose: prevBullPose,
+            });
+          }
+        }
+
+        const cbtEntry: CombatLogEntry = {
+          id: `othismos_${draft.turn}_${(draft.combatLog?.length ?? 0) + 1}`,
+          timestamp: Date.now(),
+          turn: draft.turn,
+          kind: "fight",
+          attackerId: p.id,
+          attackerLabel: `[${p.code}] ${p.name}`,
+          weaponOrSpellLabel: "★ Othismos (Iron Wall Kalkan)",
+          targetLabel: `[${targetP.code}] ${targetP.name}`,
+          actionOutcome: "NO_ROLL",
+          targets: [
+            {
+              unitId: targetP.id,
+              code: targetP.code,
+              name: targetP.name,
+              injuryDice: othRes.slamInjuryRollLog?.allDice,
+              injuryTotal: othRes.slamInjuryRollLog?.total,
+              outcome: targetU.flags.includes("ooa")
+                ? "OUT_OF_ACTION"
+                : targetU.flags.includes("down")
+                ? "DOWN"
+                : othRes.slamMarkerDeltas.blood
+                ? "MINOR_HIT"
+                : "NO_EFFECT",
+              outcomeLabel: othRes.slamOutcomeLabel ?? "Pushed",
+              bloodPlaced:
+                (othRes.slamMarkerDeltas.blood ?? 0) +
+                (othRes.fallMarkerDeltas.blood ?? 0),
+              forcedPullFall: othRes.fallSummary,
+              forcedMoveTelemetry: `Pushed ${othRes.movedInches.toFixed(1)}"${
+                othRes.terrainSlamTriggered
+                  ? ` (slammed ${othRes.haltingTerrainLabel ?? "terrain"})`
+                  : othRes.haltedBy === "unit"
+                  ? " (stopped by model)"
+                  : ""
+              }`,
+              notes: othRes.notes,
+            },
+          ],
+        };
+        draft.combatLog = [cbtEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+        hooks.onUnitMarkersOrFlagsChanged?.({ draft, before: state, ruleset });
+        checkImmediateTableWipe(draft, ruleset);
+        return succeed(
+          othRes.immune
+            ? `[${p.code}] Othismos: [${targetP.code}] is immune to forced moves.`
+            : `[${p.code}] Othismos pushed [${targetP.code}] ${othRes.movedInches.toFixed(
+                1
+              )}"${
+                othRes.terrainSlamTriggered
+                  ? ` into ${othRes.haltingTerrainLabel ?? "terrain"} → ${
+                      othRes.slamOutcomeLabel ?? "Injury Roll"
+                    }`
+                  : othRes.haltedBy === "unit"
+                  ? " (stopped by another model)"
+                  : othRes.haltedBy === "bull_blocked"
+                  ? " (Bull halted by narrow obstacle)"
+                  : ""
+              }.`
+        );
+      }
+
       // Scenario VIII (From Below) — 4 Roll-Free Scenario ★ Actions (Rulebook p. 91)
       if (
         actionId === "scenario_take_sample" ||
@@ -5112,10 +5522,15 @@ export function applyMatchAction(
                   return rng();
                 }
               : rng;
+          let usedSilverSpecial = false;
+          if (cleanPacket.usePieceOfSilver) {
+            usedSilverSpecial = consumeSilverDieForSide(draft, ruleset, p.side);
+          }
           const entry = rollDicePool({
             rulesetDice: ruleset.dice,
             mode: "action",
             diceMod,
+            fixedDieValues: usedSilverSpecial ? [6] : undefined,
             turn: draft.turn,
             actorLabel: `[${p.code}] ${actionLabel}`,
             rng: effRng,
@@ -5163,6 +5578,7 @@ export function applyMatchAction(
         actionRollEntry && actionRollEntry.allDice.length > 0
           ? formatDiceRollBreakdown({
               allDice: actionRollEntry.allDice,
+              fixedDieValues: actionRollEntry.fixedDieValues,
               netDiceDiff: actionRollEntry.diceMod,
               total: actionRollEntry.total,
               mode: "action",
@@ -5172,6 +5588,33 @@ export function applyMatchAction(
 
       if (!passed) {
         const rollTotalStr = rollFaceBreakdown || (actionRollEntry ? `${actionRollEntry.total} on 2D6` : "2D6");
+        // Observer `Eye of God` on failed ★ Action Success/Risky Roll
+        const spRollTxId = `special:${draft.turn}:${p.id}:${actionId}:${draft.rngCursor ?? 0}`;
+        if (
+          actionRollEntry &&
+          canOfferEyeOfGodReroll(draft, p, spRollTxId, ruleset.catalog)
+        ) {
+          const eyeFrame = buildEyeOfGodInterruptFrame({
+            frameId: makeReactionId(draft, "int_eog_sp"),
+            rollTxId: spRollTxId,
+            observerProfile: p,
+            rollLabel: actionLabel,
+            failedTotal: actionRollEntry.total,
+            poolSummary: describeDicePool("action", actionRollEntry.diceMod).summaryText,
+            payload: {
+              contextKind: "special_eye_of_god",
+              unitId: p.id,
+              actionId,
+              actionLabel,
+              diceMod: actionRollEntry.diceMod,
+              effectiveSpecialIsRisky,
+              packet: { ...cleanPacket, usePieceOfSilver: false },
+            },
+          });
+          if (pushInterruptFrame(draft, eyeFrame)) {
+            return succeed(`👁 [${p.code}] failed ${actionLabel} (${rollTotalStr}) — Eye of God re-roll available.`);
+          }
+        }
         if (!effectiveSpecialIsRisky) {
           pushSpecialCombatLog();
           return succeed(`[${p.code}] missed ${actionLabel} (${rollTotalStr} — Activation continues)`);
@@ -5184,6 +5627,25 @@ export function applyMatchAction(
           u.flags.push("unholy_trinket_spent");
           pushSpecialCombatLog();
           return succeed(`[${p.code}] failed Risky ${actionLabel} (${rollTotalStr} — spent Unholy Trinket, Activation continues)`);
+        }
+        const spTalisman = canOfferTalismanActivationSave(draft, ruleset, p, u);
+        if (spTalisman) {
+          const talFrame = buildTalismanInterruptFrame({
+            frameId: makeReactionId(draft, "int_tal_sp"),
+            dedupKey: `talisman_sp:${draft.turn}:${p.id}:${actionId}:${draft.rngCursor ?? 0}`,
+            actorProfile: p,
+            talisman: spTalisman,
+            failedRollLabel: actionLabel,
+            payload: {
+              contextKind: "special_talisman",
+              unitId: p.id,
+              actionLabel,
+            },
+          });
+          if (pushInterruptFrame(draft, talFrame)) {
+            pushSpecialCombatLog();
+            return succeed(`✨ [${p.code}] failed Risky ${actionLabel} (${rollTotalStr}) — ${spTalisman.label} available to keep Activation!`);
+          }
         }
         finishActiveActivation(draft, ruleset, descriptor, p.side);
         pushSpecialCombatLog({ activationEndedReason: `Failed Risky ${actionLabel}` });
@@ -6974,6 +7436,7 @@ export function applyMatchAction(
         bloodSpentByOpponent: cleanPacket.bloodSpentByOpponent,
         infectionSpentByOpponent: cleanPacket.infectionSpentByOpponent,
         useBlackHeart: cleanPacket.useBlackHeart,
+        usePieceOfSilver: cleanPacket.usePieceOfSilver,
         sinDeductionsOverride: cleanPacket.sinDeductionsOverride,
         manualActionDice: cleanPacket.manualActionDice,
         manualFallInjuryDice: cleanPacket.manualFallInjuryDice,
@@ -7104,7 +7567,410 @@ export function applyMatchAction(
       };
     }
 
+    case "resolve_interrupt": {
+      const top = peekInterruptFrame(draft);
+      if (!top) return fail("No pending interrupt frame to resolve.");
+      if (top.frameId !== cleanPacket.frameId) {
+        return fail(`Interrupt frame ID mismatch (expected "${top.frameId}", got "${cleanPacket.frameId}").`);
+      }
+
+      // 1. Combat-owned interrupt frames (`Black Grail Shield`, `Eye of God` combat/ledge, 4 Hit-Swaps, Combat Talisman)
+      if (isCombatOwnedInterruptFrame(top)) {
+        const hadActive = Boolean(draft.activeActivation);
+        const activeUid = draft.activeActivation?.unitId ?? null;
+        const msRes = resolveCombatInterruptFrame({
+          state: draft,
+          ruleset,
+          frameId: cleanPacket.frameId,
+          optionId: cleanPacket.optionId,
+          blessingSpent: cleanPacket.blessingSpent,
+          bloodSpent: cleanPacket.bloodSpent,
+          infectionSpent: cleanPacket.infectionSpent,
+          usePieceOfSilver: cleanPacket.usePieceOfSilver,
+          manualDice: cleanPacket.manualDice ?? null,
+          rng: nextDeterministicMatchRng(draft, `int_cbt_${top.frameId}`),
+        });
+        if (!msRes.ok) {
+          return fail(msRes.reason ?? "Failed to resolve combat interrupt.");
+        }
+        const nextState = msRes.state;
+        syncPieceOfSilverPoolOnUnitOoA(nextState, ruleset);
+        if (isSupplyRaidMatch(nextState)) {
+          syncSupplyRaidVp(nextState, ruleset);
+        }
+        if (msRes.committedLogEntry) {
+          hooks.onCombatSubAttackCommitted?.({
+            draft: nextState,
+            before: state,
+            ruleset,
+            attackerId: msRes.committedLogEntry.attackerId,
+            actionMode: msRes.committedLogEntry.kind,
+            isMeleeAttack: msRes.committedLogEntry.isMeleeAttack,
+            isTrueAttack: true,
+            unitDeltas: msRes.committedPlan?.unitDeltas ?? [],
+            combatLogEntry: msRes.committedLogEntry,
+          });
+        }
+        if (hadActive && activeUid && !nextState.activeActivation) {
+          hooks.onActivationEnded?.({
+            draft: nextState,
+            ruleset,
+            unitId: activeUid,
+          });
+        }
+        if (isFromBelowMatch(nextState)) {
+          syncFromBelowOoADropsAndVisuals(nextState, ruleset);
+        }
+        nextState.actionLog = [
+          ...(nextState.actionLog ?? []),
+          cleanPacket as SerializedMatchAction,
+        ];
+        return {
+          ok: true,
+          state: nextState,
+          awaitingSide: getAwaitingSide(nextState, ruleset),
+          summary: msRes.toastMessage,
+        };
+      }
+
+      const payload = (top.payload ?? {}) as Record<string, unknown>;
+      const ruleTag = String(payload.rule ?? "");
+      const ctxKind = String(payload.contextKind ?? "");
+
+      // 2. `SKIRMISHER` Pre-Charge `D3"` Evade & Post-Evade Interposing Redirect (Rulebook p. 27)
+      if (ruleTag === "skirmisher_evade") {
+        const phase = String(payload.phase ?? "decide");
+        const chargerId = String(payload.chargerId ?? "");
+        const targetId = String(payload.targetId ?? "");
+        const chargeAllowance = Number(payload.chargeAllowanceInches ?? 6);
+        const chargerProf = findProfile(draft, chargerId);
+        const targetProf = findProfile(draft, targetId);
+        const targetU = draft.units[targetId];
+        if (!chargerProf || !targetProf || !targetU) {
+          popInterruptFrame(draft, { recordDedup: true });
+          return succeed("SKIRMISHER evade skipped (unit unavailable).");
+        }
+
+        if (phase === "decide") {
+          if (cleanPacket.optionId === "hold_ground") {
+            popInterruptFrame(draft, { recordDedup: true });
+            return succeed(`[${targetProf.code}] held ground against [${chargerProf.code}]'s Charge.`);
+          }
+          // Roll D3" (1..3) and transition to active reposition stage
+          const rng = nextDeterministicMatchRng(draft, `skirm_d3_${targetId}`);
+          const manualD3 =
+            Array.isArray(cleanPacket.manualDice) &&
+            typeof cleanPacket.manualDice[0] === "number"
+              ? Math.max(1, Math.min(3, Math.round(cleanPacket.manualDice[0])))
+              : Math.ceil(rollD6WithRng(rng) / 2);
+          const repoFrame = buildSkirmisherRepositionFrame({
+            frameId: `${top.frameId}_repo`,
+            dedupKey: top.dedupKey,
+            chargerProfile: chargerProf,
+            targetProfile: targetProf,
+            chargeAllowanceInches: chargeAllowance,
+            rolledAllowanceInches: manualD3,
+          });
+          replaceTopInterruptFrame(draft, repoFrame);
+          return succeed(
+            `💨 [${targetProf.code}] rolled D3 = ${manualD3}" for SKIRMISHER Evade — choose legal destination (>1" from all enemies).`
+          );
+        }
+
+        // Phase === "reposition"
+        const rolledD3 = Number(payload.rolledAllowanceInches ?? 1);
+        let movedNote = `stayed put (0")`;
+        if (cleanPacket.optionId !== "stay_put" && cleanPacket.evadeDestination) {
+          const check = validateSkirmisherEvadeDestination(
+            draft,
+            ruleset,
+            targetId,
+            rolledD3,
+            cleanPacket.evadeDestination
+          );
+          if (!check.ok) {
+            return fail(check.reason ?? "Illegal SKIRMISHER evade destination.");
+          }
+          targetU.x = check.x;
+          targetU.y = check.y;
+          targetU.z = check.z;
+          targetU.rot = roundCoord(normalizeDegrees(check.rot));
+          targetU.flags = targetU.flags.filter((f) => f !== "fortified" && f !== "dug_in");
+          movedNote = `evaded ${check.spentInches.toFixed(1)}" to (${check.x.toFixed(1)}", ${check.y.toFixed(1)}")`;
+        }
+        popInterruptFrame(draft, { recordDedup: true });
+
+        // Post-Evade Interposing Enemy Redirect (Rulebook p. 27 & p. 18):
+        // Re-evaluate shortest-route Interposing Enemy geometry from charger to target's NEW position.
+        let redirectNote = "";
+        const act = draft.activeActivation;
+        if (act && act.unitId === chargerId && act.movementSlot === "charge") {
+          const reCandidates = evaluateChargeTargetCandidates(draft, ruleset, chargerId);
+          const updatedTargetCand = reCandidates.find((c) => c.targetId === targetId);
+          if (
+            updatedTargetCand &&
+            updatedTargetCand.interposingScreens.length > 0
+          ) {
+            // Pick nearest interposing enemy model (already sorted by route/distance)
+            const newTargetId = updatedTargetCand.interposingScreens[0].unitId;
+            const newTargetProf = findProfile(draft, newTargetId);
+            act.declaredChargeTargetId = newTargetId;
+            act.chargeTargetIds = [newTargetId];
+            redirectNote = ` — Interposing Enemy [${newTargetProf?.code ?? newTargetId}] becomes mandatory Charge target!`;
+          }
+        }
+        return succeed(`💨 [${targetProf.code}] ${movedNote}${redirectNote}`);
+      }
+
+      // 3. `Observer` `Eye of God` on Risky Dash
+      if (ctxKind === "dash_eye_of_god") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const uid = String(payload.unitId ?? "");
+        const p = findProfile(draft, uid);
+        const u = draft.units[uid];
+        const act = draft.activeActivation;
+        const dashVKey = (payload.dashVKey as string | null) ?? null;
+        const holyDieselBloodNote = String(payload.holyDieselBloodNote ?? "");
+        if (!p || !u || !act || act.unitId !== uid) {
+          return succeed("Eye of God Dash interrupt cleared.");
+        }
+
+        if (cleanPacket.optionId === "reroll_eye_of_god") {
+          const diceMod = Number(payload.diceMod ?? 0);
+          const baseRng = nextDeterministicMatchRng(draft, `eog_dash_${uid}`);
+          let mIdx = 0;
+          const effRng =
+            cleanPacket.manualDice && cleanPacket.manualDice.length > 0
+              ? () => {
+                  const v = cleanPacket.manualDice![mIdx++];
+                  return typeof v === "number" && v >= 1 && v <= 6
+                    ? (Math.round(v) - 0.5) / 6
+                    : baseRng();
+                }
+              : baseRng;
+          const reroll = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] Eye of God Re-roll (Dash)`,
+            rng: effRng,
+          });
+          draft.rollLog = [reroll, ...draft.rollLog].slice(0, 30);
+          const triggeredOne = didEyeOfGodRerollTriggerOne(reroll.allDice);
+          const face = formatDiceRollBreakdown({
+            allDice: reroll.allDice,
+            netDiceDiff: reroll.diceMod,
+            total: reroll.total,
+            mode: "action",
+          });
+          if (triggeredOne) {
+            if (unitHasActiveSacrificialLamb(p, u, ruleset.catalog)) {
+              u.flags.push("sacrificial_lamb_spent");
+            } else {
+              adjustMarker(draft, ruleset, p.id, "blood", 1);
+            }
+            if (!u.flags.includes("down")) u.flags.push("down");
+            act.dashFailedEndPending = true;
+            finishActiveActivation(draft, ruleset, descriptor, p.side);
+            return succeed(
+              `👁 [${p.code}] Eye of God Dash re-roll rolled a 1 (${face}) — Failure, +1 Blood, Down, Activation ended!`
+            );
+          }
+          if (reroll.outcome !== "FAIL") {
+            act.dashPassed = true;
+            act.activeDragMode = "dash";
+            act.dashStartPose = {
+              x: roundCoord(u.x),
+              y: roundCoord(u.y),
+              rot: roundCoord(normalizeDegrees(u.rot)),
+            };
+            hooks.onRiskyRollPassed?.({ draft, ruleset, unitId: p.id, sourceLabel: "Dash" });
+            return succeed(
+              `👁 [${p.code}] Eye of God Dash succeeded (${face})${holyDieselBloodNote} — up to ${act.dashAllowanceInches}".`
+            );
+          }
+        }
+
+        // Still failed after Eye of God (or declined): check Talisman / Crucifix / Plutocracy
+        if (isActiveJointActivationNonRisky(draft, p.id)) {
+          if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
+          return succeed(`[${p.code}] failed Dash (Plutocracy joint roll — Activation continues).`);
+        }
+        if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+          if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
+          return succeed(`[${p.code}] failed Risky Dash (Supreme Pontiff's Crucifix keeps Activation open).`);
+        }
+        const tal = canOfferTalismanActivationSave(draft, ruleset, p, u);
+        if (tal) {
+          const talFrame = buildTalismanInterruptFrame({
+            frameId: makeReactionId(draft, "int_tal_dash"),
+            dedupKey: `talisman_dash:${draft.turn}:${p.id}:${draft.rngCursor ?? 0}`,
+            actorProfile: p,
+            talisman: tal,
+            failedRollLabel: "Dash",
+            payload: { contextKind: "dash_talisman", unitId: p.id, dashVKey, holyDieselBloodNote },
+          });
+          if (pushInterruptFrame(draft, talFrame)) {
+            return succeed(`✨ [${p.code}] failed Risky Dash — ${tal.label} available!`);
+          }
+        }
+        act.dashFailedEndPending = true;
+        finishActiveActivation(draft, ruleset, descriptor, p.side);
+        return succeed(`[${p.code}] failed Risky Dash — Activation ended.`);
+      }
+
+      // 4. `Blessed Icon` / `Unholy Trinket` *Talisman* on Risky Dash
+      if (ctxKind === "dash_talisman") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const uid = String(payload.unitId ?? "");
+        const p = findProfile(draft, uid);
+        const u = draft.units[uid];
+        const act = draft.activeActivation;
+        const tal = payload.talisman as UnspentTalismanSpec | undefined;
+        const dashVKey = (payload.dashVKey as string | null) ?? null;
+        if (!p || !u || !act || act.unitId !== uid) {
+          return succeed("Talisman Dash interrupt cleared.");
+        }
+        if (cleanPacket.optionId === "use_talisman" && tal) {
+          if (!u.flags.includes(tal.spentFlag)) u.flags.push(tal.spentFlag);
+          if (dashVKey) resolveArmedVolatileReactionBlood(draft, ruleset, p.id, dashVKey);
+          return succeed(
+            `✨ [${p.code}] used ${tal.label} — Dash remains a Failure, Activation continues!`
+          );
+        }
+        act.dashFailedEndPending = true;
+        finishActiveActivation(draft, ruleset, descriptor, p.side);
+        return succeed(`[${p.code}] declined ${tal?.label ?? "Talisman"} — Activation ended.`);
+      }
+
+      // 5. `Observer` `Eye of God` on ★ Action
+      if (ctxKind === "special_eye_of_god") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const uid = String(payload.unitId ?? "");
+        const p = findProfile(draft, uid);
+        const u = draft.units[uid];
+        const act = draft.activeActivation;
+        const actionLabel = String(payload.actionLabel ?? "Action");
+        const effectiveSpecialIsRisky = Boolean(payload.effectiveSpecialIsRisky);
+        if (!p || !u || !act || act.unitId !== uid) {
+          return succeed("Eye of God Action interrupt cleared.");
+        }
+        if (cleanPacket.optionId === "reroll_eye_of_god") {
+          const diceMod = Number(payload.diceMod ?? 0);
+          const baseRng = nextDeterministicMatchRng(draft, `eog_sp_${uid}`);
+          let mIdx = 0;
+          const effRng =
+            cleanPacket.manualDice && cleanPacket.manualDice.length > 0
+              ? () => {
+                  const v = cleanPacket.manualDice![mIdx++];
+                  return typeof v === "number" && v >= 1 && v <= 6
+                    ? (Math.round(v) - 0.5) / 6
+                    : baseRng();
+                }
+              : baseRng;
+          const reroll = rollDicePool({
+            rulesetDice: ruleset.dice,
+            mode: "action",
+            diceMod,
+            turn: draft.turn,
+            actorLabel: `[${p.code}] Eye of God Re-roll (${actionLabel})`,
+            rng: effRng,
+          });
+          draft.rollLog = [reroll, ...draft.rollLog].slice(0, 30);
+          const triggeredOne = didEyeOfGodRerollTriggerOne(reroll.allDice);
+          const face = formatDiceRollBreakdown({
+            allDice: reroll.allDice,
+            netDiceDiff: reroll.diceMod,
+            total: reroll.total,
+            mode: "action",
+          });
+          if (triggeredOne) {
+            if (unitHasActiveSacrificialLamb(p, u, ruleset.catalog)) {
+              u.flags.push("sacrificial_lamb_spent");
+            } else {
+              adjustMarker(draft, ruleset, p.id, "blood", 1);
+            }
+            if (!u.flags.includes("down")) u.flags.push("down");
+            finishActiveActivation(draft, ruleset, descriptor, p.side);
+            return succeed(
+              `👁 [${p.code}] Eye of God ${actionLabel} re-roll rolled a 1 (${face}) — Failure, +1 Blood, Down, Activation ended!`
+            );
+          }
+          if (reroll.outcome !== "FAIL") {
+            // Re-run the ★ Action with forced passing dice so its full effect applies cleanly
+            const origPkt = payload.packet as Extract<MatchActionPacket, { type: "unit_special_action" }>;
+            const usedKey = `special_action:${origPkt.actionId}`;
+            act.appliedTriggers = act.appliedTriggers.filter((k) => k !== usedKey);
+            const rerunRes = applyMatchAction(
+              draft,
+              {
+                ...origPkt,
+                manualActionDice: reroll.allDice.map((d) => d.value),
+                usePieceOfSilver: false,
+              },
+              ruleset,
+              descriptor
+            );
+            if (rerunRes.ok) {
+              return {
+                ok: true,
+                state: rerunRes.state,
+                awaitingSide: rerunRes.awaitingSide,
+                summary: `👁 Eye of God (${face}) • ${rerunRes.summary}`,
+              };
+            }
+          }
+        }
+        if (!effectiveSpecialIsRisky) {
+          return succeed(`[${p.code}] missed ${actionLabel} — Activation continues.`);
+        }
+        if (unitHasSupremePontiffsCrucifix(p, ruleset.catalog)) {
+          return succeed(`[${p.code}] failed Risky ${actionLabel} (Supreme Pontiff's Crucifix keeps Activation open).`);
+        }
+        const tal = canOfferTalismanActivationSave(draft, ruleset, p, u);
+        if (tal) {
+          const talFrame = buildTalismanInterruptFrame({
+            frameId: makeReactionId(draft, "int_tal_sp"),
+            dedupKey: `talisman_sp:${draft.turn}:${p.id}:${actionLabel}:${draft.rngCursor ?? 0}`,
+            actorProfile: p,
+            talisman: tal,
+            failedRollLabel: actionLabel,
+            payload: { contextKind: "special_talisman", unitId: p.id, actionLabel },
+          });
+          if (pushInterruptFrame(draft, talFrame)) {
+            return succeed(`✨ [${p.code}] failed Risky ${actionLabel} — ${tal.label} available!`);
+          }
+        }
+        finishActiveActivation(draft, ruleset, descriptor, p.side);
+        return succeed(`[${p.code}] failed Risky ${actionLabel} — Activation ended.`);
+      }
+
+      // 6. `Blessed Icon` / `Unholy Trinket` *Talisman* on Risky ★ Action
+      if (ctxKind === "special_talisman") {
+        popInterruptFrame(draft, { recordDedup: true });
+        const uid = String(payload.unitId ?? "");
+        const p = findProfile(draft, uid);
+        const u = draft.units[uid];
+        const tal = payload.talisman as UnspentTalismanSpec | undefined;
+        const actionLabel = String(payload.actionLabel ?? "Action");
+        if (!p || !u) return succeed("Talisman interrupt cleared.");
+        if (cleanPacket.optionId === "use_talisman" && tal) {
+          if (!u.flags.includes(tal.spentFlag)) u.flags.push(tal.spentFlag);
+          return succeed(
+            `✨ [${p.code}] used ${tal.label} — ${actionLabel} remains a Failure, Activation continues!`
+          );
+        }
+        finishActiveActivation(draft, ruleset, descriptor, p.side);
+        return succeed(`[${p.code}] declined ${tal?.label ?? "Talisman"} — Activation ended.`);
+      }
+
+      popInterruptFrame(draft, { recordDedup: true });
+      return succeed(`Resolved interrupt "${top.title}".`);
+    }
+
     case "referee_reset_activation": {
+      clearInterruptStack(draft, { clearDedup: true });
       const p = findProfile(draft, cleanPacket.unitId);
       const u = draft.units[cleanPacket.unitId];
       if (!p || !u) {

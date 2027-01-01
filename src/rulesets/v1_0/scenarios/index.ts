@@ -4,6 +4,10 @@ import type {
   ScenarioCanvasUnitHighlight,
   Side,
 } from "../../../engine/types";
+import {
+  initPieceOfSilverPoolsForState,
+  syncPieceOfSilverPoolOnUnitOoA,
+} from "../interruptRules";
 import { CLAIM_NO_MANS_LAND_SCENARIO } from "./claimNoMansLand";
 import { isSecretKeyRevealed } from "./deeds";
 import { FIELDS_OF_GLORY_SCENARIO } from "./fieldsOfGlory";
@@ -253,6 +257,10 @@ function withInteractiveInfiltratorHooks(
     desc.specialObjectiveBufferInches ?? desc.noInfiltrateObjectiveRadiusInches;
   return {
     ...desc,
+    onMatchInitialized: (draft, ruleset) => {
+      desc.onMatchInitialized?.(draft, ruleset);
+      initPieceOfSilverPoolsForState(draft, ruleset);
+    },
     collectInfiltratorExclusionDiscs:
       desc.collectInfiltratorExclusionDiscs ??
       ((state, ruleset, profile, opts) =>
@@ -388,10 +396,12 @@ export function createRegistryScenarioLifecycleHooks(): ScenarioEngineLifecycleH
     onCombatSubAttackCommitted: (ctx) => {
       const desc = getScenarioDescriptor(ctx.draft.matchConfig?.scenarioId);
       desc.buildLifecycleHooks().onCombatSubAttackCommitted?.(ctx);
+      syncPieceOfSilverPoolOnUnitOoA(ctx.draft, ctx.ruleset);
     },
     onUnitMarkersOrFlagsChanged: (ctx) => {
       const desc = getScenarioDescriptor(ctx.draft.matchConfig?.scenarioId);
       desc.buildLifecycleHooks().onUnitMarkersOrFlagsChanged?.(ctx);
+      syncPieceOfSilverPoolOnUnitOoA(ctx.draft, ctx.ruleset);
     },
   };
 }

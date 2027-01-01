@@ -180,6 +180,8 @@ export interface RollLogEntry {
   armourMod: number;
   flatMod: number;
   allDice: RolledDie[];
+  /** Optional pre-rolled fixed die values substituted into the pool before rolling remaining dice. */
+  fixedDieValues?: number[];
   keptSum: number;
   total: number;
   outcome: RollOutcome;
@@ -573,6 +575,45 @@ export interface PendingMatchReaction {
   payload: Record<string, unknown>;
 }
 
+export type EngineInterruptKind =
+  | "evade_reposition"
+  | "target_redirect"
+  | "pre_roll_contest"
+  | "post_roll_reroll"
+  | "activation_save"
+  | "custom_choice";
+
+export interface EngineInterruptOption {
+  id: string;
+  label: string;
+  detail?: string;
+  tone?: "primary" | "secondary" | "danger";
+  highlightUnitId?: string | null;
+  disabled?: boolean;
+}
+
+export interface EngineInterruptEvadeSpec {
+  evadeUnitId: string;
+  rolledAllowanceInches: number | null;
+  forbidEnemyEngagementZone: true;
+  minEnemyClearanceInches: number;
+}
+
+export interface EngineInterruptFrame {
+  frameId: string;
+  kind: EngineInterruptKind;
+  controllerSide: Side;
+  sourceUnitId: string;
+  actorUnitId?: string;
+  dedupKey: string;
+  title: string;
+  summary: string;
+  options: EngineInterruptOption[];
+  evadeSpec?: EngineInterruptEvadeSpec | null;
+  supportsMarkerSpend?: boolean;
+  payload?: Record<string, unknown>;
+}
+
 export type JointActivationEndPolicy = "shared" | "independent_carry_on";
 
 export interface JointActivationUnitResetSnapshot {
@@ -608,6 +649,8 @@ export interface MatchState {
   activeActivation?: ActiveActivationState | null;
   jointActivation?: JointActivationState | null;
   pendingReaction?: PendingMatchReaction | null;
+  interruptStack?: EngineInterruptFrame[];
+  resolvedInterruptDedupKeys?: string[];
   matchConfig?: MatchConfig | null;
   scenarioState?: ScenarioRuntimeState | null;
   rngCursor?: number;

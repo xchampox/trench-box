@@ -903,6 +903,10 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} must be in CAMPAIGN_BOOKKEEPING_ONLY_IDS`);
     }
 
+    // eq_bloodcloak, ab_fianna, up_fianna, rl_fianna, rl_looseformation promoted in M8B.1 (SKIRMISHER scripted)
+    for (const id of ["eq_bloodcloak", "ab_fianna", "up_fianna", "rl_fianna", "rl_looseformation"]) {
+      assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), true, `${id} promoted in M8B.1`);
+    }
     const mustStayUnscripted = [
       "ab_holdyourfireaction", "ab_holdyourfire",
       "ab_setmineaction", "ab_setmine", "ab_minesetting", "ab_defusemine",
@@ -910,7 +914,6 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       "eq_atonementbell", "ab_channelledsorrow",
       "rl_wearandtear", "ab_wearandtear",
       "ab_grenadeharness", "ab_mercydog", "up_mercydog",
-      "eq_bloodcloak", "ab_fianna", "up_fianna", "rl_fianna", "rl_looseformation",
     ];
     for (const id of mustStayUnscripted) {
       assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has(id), false, `${id} must NOT be in FULLY_SCRIPTED_IN_MATCH_IDS`);
@@ -936,6 +939,10 @@ describe("Milestone 5F — Principality of New Antioch, Free State of Prussia & 
       "src/engine/types.ts",
       "src/engine/state.ts",
       "src/engine/matchLoop.ts",
+      "src/engine/interruptStack.ts",
+      "src/engine/dice.ts",
+      "src/engine/combat.ts",
+      "src/engine/stunts.ts",
       "src/engine/canvas.ts",
       "src/engine/losSlice.ts",
       "src/engine/movementContour.ts",

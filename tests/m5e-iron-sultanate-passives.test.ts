@@ -546,12 +546,15 @@ describe("Milestone 5E: Iron Sultanate, Iron Wall, House of Wisdom & Alamut Pass
     for (const id of IRON_SULTANATE_BAKED_IDS) assert.equal(PURE_STAT_OR_KEYWORD_BAKED_IDS.has(id), true, `${id} in BAKED`);
     for (const id of IRON_SULTANATE_CAMPAIGN_IDS) assert.equal(CAMPAIGN_BOOKKEEPING_ONLY_IDS.has(id), true, `${id} in CAMPAIGN`);
 
+    // up_skirmisher & eq_ironwallkalkan promoted in M8B.1
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("up_skirmisher"), true);
+    assert.equal(FULLY_SCRIPTED_IN_MATCH_IDS.has("eq_ironwallkalkan"), true);
     for (const excluded of [
-      "up_skirmisher", "ab_skirmisher", "ab_temporalassassin", "ab_timeslip",
+      "ab_skirmisher", "ab_temporalassassin", "ab_timeslip",
       "eq_assassinsdagger", "eq_bowofalamut", "ab_minesetting", "ab_setmineaction",
       "ab_demine", "ab_defusemine", "ab_forwardpositions",
       "eq_anqaguard", "eq_explosivecharges", "eq_sultanategrandcannon", "eq_mobilesultanategrandcannon",
-      "eq_muradbombard", "eq_flamecannon", "eq_ironwallkalkan", "eq_windamulet",
+      "eq_muradbombard", "eq_flamecannon", "eq_windamulet",
       "eq_elixirofalkhidr", "eq_hashashinleaf", "ab_masteryoftheelements", "eq_masterworkjezzail",
       "ab_rapidredeployment",
     ]) {

@@ -3,6 +3,8 @@ import type { RolledDie } from "../../engine/types";
 export interface DiceRollBreakdownInput {
   allDice?: readonly RolledDie[];
   diceRolled?: readonly number[];
+  /** Optional fixed die values substituted pre-roll (e.g. Piece of Silver `[6]`). */
+  fixedDieValues?: readonly number[];
   netDiceDiff?: number;
   poolDesc?: string;
   total?: number;
@@ -141,5 +143,9 @@ export function formatDiceRollBreakdown(input: DiceRollBreakdownInput): string {
   }
 
   const tagSuffix = tags.length > 0 ? ` ${tags.join(" ")}` : "";
-  return `${faces.length}D6${tagSuffix} [${faces.join(", ")}] → ${total}`;
+  const silverSuffix =
+    input.fixedDieValues && input.fixedDieValues.includes(6)
+      ? " [🪙 Silver 6]"
+      : "";
+  return `${faces.length}D6${tagSuffix} [${faces.join(", ")}] → ${total}${silverSuffix}`;
 }

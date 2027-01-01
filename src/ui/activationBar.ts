@@ -8,6 +8,10 @@ import {
 } from "../engine/dice";
 import { computeActionOdds, formatOddsPercent } from "../engine/diceOdds";
 import { isUnitNonBlocking } from "../engine/geometry";
+import {
+  hasPendingInterrupt,
+  pushInterruptFrame,
+} from "../engine/interruptStack";
 import { getAwaitingSide, isUnitLockedByMorpheanMind } from "../engine/matchLoop";
 import { evaluateStagedMoveGhost } from "../engine/stagedMove";
 import type { EngineStore } from "../engine/state";
@@ -29,8 +33,10 @@ import {
   applyMatchAction,
   autoDeployRemainingMatchUnits,
   buildLeftHandPathOverlaySpec,
+  buildSkirmisherDecideFrame,
   canAutoStageRetreatForEngagedUnit,
   canCastDistinctSpell,
+  canUnitSkirmisherEvade,
   checkDivingChargeEligibility,
   classifyEngagedMoveDestination,
   computeChargeMoveAllowance,
@@ -38,6 +44,7 @@ import {
   computeDashRollModifiers,
   computeStandardMoveAllowance,
   computeUnitWeregildAndStats,
+  consumeSilverDieForSide,
   COURT_SIN_FACTION_IDS,
   describeReactionChoices,
   evaluateActivationEconomy,
@@ -58,6 +65,7 @@ import {
   getOpponentSpendableSuccessRollPools,
   getPendingRetreatFreeStrike,
   getPendingSpecialChoice,
+  getSilverDiceRemaining,
   getUnitTaediumSinGain,
   isEnemyBlockedFromFreeStrikeByUnstoppable,
   isHumanGameplayDispatchLocked,
@@ -561,6 +569,7 @@ export class ActivationBar {
   private selectedChargeTargetIds = new Set<string>();
   private chargeShowManualDice = false;
   private chargeManualDieText = "";
+  private chargeUseSilver = false;
 
   // Dash popover transient state
   private dashDiceMod = 0;
@@ -1008,7 +1017,7 @@ export class ActivationBar {
       activeSide: state.activeSide ?? null,
       unitSide: profile.side,
       activeUnitId: state.activeActivation?.unitId ?? null,
-      hasPendingReaction: Boolean(state.pendingReaction),
+      hasPendingReaction: Boolean(state.pendingReaction || hasPendingInterrupt(state)),
     });
     if (!startGuard.allowed) {
       const msg =
@@ -2179,10 +2188,24 @@ export class ActivationBar {
             </button>
           `;
 
+      const silverChargeRem =
+        spec.dieSides === 6
+          ? getSilverDiceRemaining(state, profile.side, ruleset)
+          : 0;
+      if (silverChargeRem <= 0 && this.chargeUseSilver) {
+        this.chargeUseSilver = false;
+      }
       const manualDiceHtml =
         spec.dieSides > 0
           ? `
-            <div class="act-charge-manual-row" style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+            <div class="act-charge-manual-row" style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
+              ${
+                silverChargeRem > 0
+                  ? `<button type="button" id="act-charge-toggle-silver" class="mini-btn cbt-silver-chip ${
+                      this.chargeUseSilver ? "primary-mini is-active" : ""
+                    }" title="Piece of Silver: substitute 1 Charge Bonus D6 with a fixed 6 (${silverChargeRem}/3 remaining)">🪙 Silver 6 (${silverChargeRem}/3)</button>`
+                  : ""
+              }
               <button type="button" id="act-charge-toggle-manual" class="mini-btn ${
                 this.chargeShowManualDice ? "primary-mini" : ""
               }" title="Enter physical Charge Bonus die roll (1–${spec.dieSides})">🎲 Physical Dice</button>
@@ -4781,10 +4804,18 @@ export class ActivationBar {
         });
 
       this.rootEl
+        .querySelector<HTMLButtonElement>("#act-charge-toggle-silver")
+        ?.addEventListener("click", () => {
+          this.chargeUseSilver = !this.chargeUseSilver;
+          this.render();
+        });
+
+      this.rootEl
         .querySelector<HTMLButtonElement>("#act-charge-roll")
         ?.addEventListener("click", () => {
           const primaryId = [...this.selectedChargeTargetIds][0] ?? null;
           let bonus: number;
+          let usedSilver = false;
           if (this.chargeShowManualDice && this.chargeManualDieText.trim()) {
             const parsed = Number.parseInt(this.chargeManualDieText.trim(), 10);
             if (
@@ -4799,6 +4830,13 @@ export class ActivationBar {
               return;
             }
             bonus = parsed;
+          } else if (
+            this.chargeUseSilver &&
+            econ.chargeSpec.dieSides === 6 &&
+            getSilverDiceRemaining(state, profile.side, ruleset) > 0
+          ) {
+            usedSilver = true;
+            bonus = 6;
           } else if (econ.chargeSpec.dieSides === 3) {
             bonus = Math.ceil((Math.floor(Math.random() * 6) + 1) / 2);
           } else {
@@ -4820,22 +4858,43 @@ export class ActivationBar {
             : null;
           const dashClosedOnCharge = Boolean(act.dashAttempted && act.dashPassed);
           this.openPopover = null;
+          this.chargeUseSilver = false;
           this.store.clearCanvasPickMode();
-          this.store.updateActiveActivation({
-            movementSlot: "charge",
-            activeDragMode: "charge",
-            declaredChargeTargetId: primaryId,
-            chargeSucceeded: null,
-            chargeTargetIds: primaryId ? [primaryId] : [],
-            chargeBonusRoll: bonus,
-            moveAllowanceInches: allowance,
-            ...(dashClosedOnCharge ? { dashActionClosed: true } : {}),
+          let skirmisherTriggered = false;
+          this.store.applyMatchStateMutation((draft) => {
+            if (usedSilver) {
+              consumeSilverDieForSide(draft, ruleset, profile.side);
+            }
+            if (draft.activeActivation) {
+              draft.activeActivation.movementSlot = "charge";
+              draft.activeActivation.activeDragMode = "charge";
+              draft.activeActivation.declaredChargeTargetId = primaryId;
+              draft.activeActivation.chargeSucceeded = null;
+              draft.activeActivation.chargeTargetIds = primaryId ? [primaryId] : [];
+              draft.activeActivation.chargeBonusRoll = bonus;
+              draft.activeActivation.moveAllowanceInches = allowance;
+              if (dashClosedOnCharge) {
+                draft.activeActivation.dashActionClosed = true;
+              }
+            }
+            if (primaryId && tgtProf && canUnitSkirmisherEvade(draft, ruleset, primaryId)) {
+              const skFrame = buildSkirmisherDecideFrame({
+                frameId: `int_skirm_${draft.turn}_${Date.now().toString(36)}`,
+                dedupKey: `skirmisher_evade:${draft.turn}:${profile.id}:${primaryId}:${draft.rngCursor ?? 0}`,
+                chargerProfile: profile,
+                targetProfile: tgtProf,
+                chargeAllowanceInches: allowance,
+              });
+              skirmisherTriggered = pushInterruptFrame(draft, skFrame);
+            }
           });
           this.callbacks.onToast(
-            `Rolled +${bonus}" Charge Bonus${
+            `Rolled +${bonus}" Charge Bonus${usedSilver ? " [🪙 Silver 6]" : ""}${
               tgtProf ? ` → [${tgtProf.code}]` : ""
-            } (${allowance.toFixed(1)}" total Charge allowance)!`,
-            "success"
+            } (${allowance.toFixed(1)}" total Charge allowance)${
+              skirmisherTriggered ? ` — [${tgtProf?.code}] SKIRMISHER Evade!` : "!"
+            }`,
+            skirmisherTriggered ? "info" : "success"
           );
         });
     }

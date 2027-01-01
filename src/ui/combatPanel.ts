@@ -30,6 +30,8 @@ import {
   extractUnitCombatActions,
   extractUnitSpecialActions,
   filterCombatActionsForMenuGroup,
+  getActiveInterruptFrame,
+  validateSkirmisherEvadeDestination,
   getBlackGrailBloodbathDiscount,
   getEligibleSinDonors,
   getEngagedOpposingUnits,
@@ -53,6 +55,7 @@ import {
   resolveMultiStepCombatPostDamage,
   resolveMultiStepCombatPreInjury,
   resolveMultiStepCombatScatter,
+  resolveSideController,
   sideHasOverindulgence,
   sinAllocationMapToDeductions,
   startMultiStepCombatSubAttack,
@@ -75,6 +78,11 @@ import {
 import {
   mountJointPartnerBarInPanel,
 } from "./combatPanel/jointPartnerBar";
+import {
+  createInterruptChoiceBarState,
+  renderPendingInterruptBar,
+  resetInterruptChoiceBarState,
+} from "./combatPanel/interruptChoiceBar";
 import {
   renderCombatActionPanel,
   type CombatActionStripTransientState,
@@ -210,6 +218,27 @@ export class CombatPanel {
   // Priority-0 Secret Intel state
   private secretState = createPostDeploySecretBarState();
 
+  // Priority-0 Interrupt Stack bar state (M8B.1)
+  private interruptState = createInterruptChoiceBarState();
+
+  public setStagedInterruptEvadeDestination(
+    dest: { x: number; y: number; z: number; rot: number } | null
+  ): void {
+    this.interruptState.stagedEvadeDest = dest ? { ...dest } : null;
+    this.render();
+  }
+
+  public getStagedInterruptEvadeDestination(): {
+    x: number;
+    y: number;
+    z: number;
+    rot: number;
+  } | null {
+    return this.interruptState.stagedEvadeDest
+      ? { ...this.interruptState.stagedEvadeDest }
+      : null;
+  }
+
   /**
    * Returns the live uncommitted Secret Intel picks while the active human player
    * is choosing during `"post_deploy_secret"` (cleared immediately upon lock).
@@ -234,6 +263,7 @@ export class CombatPanel {
   public triggerPrimaryPendingReactionAction(): boolean {
     if (this.panelEl.classList.contains("hidden")) return false;
     const selectors = [
+      "#cbt-interrupt-primary-btn",
       "#cbt-scatter-autopick-btn",
       "#cbt-step2-roll-btn",
       "#cbt-ledge-roll-btn",
@@ -1772,6 +1802,34 @@ export class CombatPanel {
   }): boolean {
     if (this.checkHumanDispatchLock().locked) return false;
     this.callbacks.onBeforeHumanAction?.();
+    const topInt = getActiveInterruptFrame(this.store.getState());
+    if (
+      topInt &&
+      topInt.kind === "evade_reposition" &&
+      topInt.evadeSpec &&
+      topInt.evadeSpec.rolledAllowanceInches != null &&
+      resolveSideController(this.store.getState(), topInt.controllerSide) === "human"
+    ) {
+      const evCheck = validateSkirmisherEvadeDestination(
+        this.store.getState(),
+        this.store.getRuleset(),
+        topInt.evadeSpec.evadeUnitId,
+        topInt.evadeSpec.rolledAllowanceInches,
+        picked.worldPoint
+      );
+      if (!evCheck.ok) {
+        this.callbacks.onToast(`⛔ ${evCheck.reason ?? "Illegal evade destination"}`, "error");
+        return true;
+      }
+      this.setStagedInterruptEvadeDestination({
+        x: evCheck.x,
+        y: evCheck.y,
+        z: evCheck.z,
+        rot: evCheck.rot,
+      });
+      this.callbacks.onFocusRequested?.();
+      return true;
+    }
     const pendingScatter = getPendingCombatScatter(this.store.getState());
     if (pendingScatter) {
       const angleDeg = projectCursorToScatterAngle(
@@ -2575,6 +2633,34 @@ export class CombatPanel {
 
     const state = this.store.getState();
     const ruleset = this.store.getRuleset();
+
+    // Priority 0 (M8B.1): Controller-scoped Interrupt Stack bar renders before all other bars
+    const activeInterrupt = getActiveInterruptFrame(state);
+    if (activeInterrupt) {
+      this.showingTaediumUnitId = null;
+      if (resolveSideController(state, activeInterrupt.controllerSide) === "human") {
+        renderPendingInterruptBar(
+          {
+            panelEl: this.panelEl,
+            store: this.store,
+            callbacks: this.callbacks,
+            intState: this.interruptState,
+            rerender: () => this.render(),
+          },
+          state,
+          activeInterrupt
+        );
+      } else {
+        resetInterruptChoiceBarState(this.interruptState, this.callbacks);
+        this.panelEl.classList.add("hidden");
+        this.panelEl.innerHTML = "";
+      }
+      return;
+    }
+    if (this.interruptState.frameId) {
+      resetInterruptChoiceBarState(this.interruptState, this.callbacks);
+    }
+
     // Priority 0a (M7B): Post-Deploy Secret Intel choice bar for human sides (Scenario II Marks & Assets / Scenario XI Top Priority Objective)
     if (
       state.scenarioState?.phase === "post_deploy_secret" &&

@@ -426,6 +426,7 @@ export interface ResolveSheerClimbStuntInput {
   bloodSpentForAction?: number;
   blessingSpentForAction?: number;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   rng?: () => number;
 }
 
@@ -468,6 +469,7 @@ export function resolveSheerClimbStunt(
     isRisky: !input.autoSuccessByCharm,
     canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
+    fixedActionDieValues: input.fixedActionDieValues,
     rng: input.rng,
   });
 
@@ -559,6 +561,7 @@ export interface ResolveGapJumpStuntInput {
   }>;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   manualFallInjuryDice?: readonly number[] | null;
   rng?: () => number;
 }
@@ -602,6 +605,7 @@ export function resolveGapJumpStunt(
     isRisky: !input.autoSuccessByCharm,
     canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
+    fixedActionDieValues: input.fixedActionDieValues,
     rng: input.rng,
   });
 
@@ -792,6 +796,7 @@ export interface ResolveDivingChargeStuntInput {
   }>;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   manualFallInjuryDice?: readonly number[] | null;
   rng?: () => number;
 }
@@ -816,6 +821,7 @@ export function resolveDivingChargeStunt(
     isRisky: !input.autoSuccessByCharm,
     canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
+    fixedActionDieValues: input.fixedActionDieValues,
     rng: input.rng,
   });
 
@@ -1200,6 +1206,7 @@ export interface ResolveDangerousTerrainStuntInput {
   autoSuccessByCharm?: boolean;
   defense: EnvironmentalTargetDefenseSpec;
   manualActionDice?: readonly number[] | null;
+  fixedActionDieValues?: readonly number[] | null;
   manualInjuryDice?: readonly number[] | null;
   rng?: () => number;
 }
@@ -1250,6 +1257,7 @@ export function resolveDangerousTerrainStunt(
     isRisky: !input.autoSuccessByCharm,
     canCrit: !input.autoSuccessByCharm,
     manualActionDice: input.manualActionDice,
+    fixedActionDieValues: input.fixedActionDieValues,
     rng: input.rng,
   });
 

@@ -118,7 +118,7 @@ export function extractReplayParitySnapshot(state: MatchState): ReplayParitySnap
   };
 }
 
-function buildProgressFingerprint(state: MatchState): string {
+export function buildProgressFingerprint(state: MatchState): string {
   const act = state.activeActivation;
   const ja = state.jointActivation;
   const sc = state.scenarioState;
@@ -132,6 +132,8 @@ function buildProgressFingerprint(state: MatchState): string {
     `${act?.shootUsed ?? false}|${act?.fightUsed ?? false}|${(act?.fightWeaponsUsed ?? []).join(",")}|` +
     `${(act?.appliedTriggers ?? []).join(",")}|${(act?.spellsCastIds ?? []).join(",")}|` +
     `${ja ? `${ja.unitIds.join(",")}:${ja.endedUnitIds.join(",")}:${JSON.stringify(ja.hitsInflictedByUnitId)}` : ""}|` +
+    `${(state.interruptStack ?? []).map((f) => `${f.frameId}:${f.kind}:${f.controllerSide}:${f.evadeSpec?.rolledAllowanceInches ?? ""}`).join(";")}|` +
+    `${JSON.stringify(state.sidePools)}|` +
     `${state.pendingReaction?.id ?? ""}|${sc?.preDeployMarkers?.placedCount ?? 0}|` +
     `${sc?.deployment?.placedOrderUnitIds.length ?? 0}|` +
     `${(sc?.reinforcementQueueBySide?.south ?? []).length}:${(sc?.reinforcementQueueBySide?.north ?? []).length}|` +
@@ -320,7 +322,12 @@ export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
         `Ping-pong consecutive joint activation switches (${prevPacketType} -> ${decision.packet.type})`
       );
     }
-    if (decision.packet.type === "resolve_reaction") reactionsResolved += 1;
+    if (
+      decision.packet.type === "resolve_reaction" ||
+      decision.packet.type === "resolve_interrupt"
+    ) {
+      reactionsResolved += 1;
+    }
 
     const res = applyMatchAction(state, jsonCheck.cloned, ruleset, descriptor);
     if (!res.ok) return failMatch(`Action "${decision.packet.type}" rejected: ${res.reason}`);
@@ -350,7 +357,8 @@ export function runHeadlessFuzzMatch(config: FuzzMatchConfig): FuzzMatchResult {
       decision.packet.type === "move_unit" ||
       decision.packet.type === "declare_attack" ||
       decision.packet.type === "cast_slavemaster" ||
-      decision.packet.type === "resolve_reaction";
+      decision.packet.type === "resolve_reaction" ||
+      decision.packet.type === "resolve_interrupt";
     if (spatialMutating) {
       const spatialErr = checkSpatialAndNumericIntegrity(state, ruleset);
       if (spatialErr) return failMatch(`Spatial/Numeric invariant violated: ${spatialErr}`);

@@ -14,6 +14,7 @@ import {
   computePointToPointLoS25D,
   computePointToUnitLoS25D,
   distance2D,
+  detectLedgeDropOffProximity,
   getBaseRadiiInches,
   getEffectiveSilhouetteHeight,
   isUnitNonBlocking,
@@ -24,6 +25,11 @@ import {
   pointInPolygon,
   roundCoord,
 } from "../../../engine/geometry";
+import {
+  peekInterruptFrame,
+  popInterruptFrame,
+  pushInterruptFrame,
+} from "../../../engine/interruptStack";
 import {
   checkImmediateTableWipe,
   nextDeterministicMatchRng,
@@ -42,6 +48,22 @@ import type {
   UnitState,
 } from "../../../engine/types";
 import { formatToastActionOutcome, formatDiceRollBreakdown } from "../diceToastFormat";
+import {
+  buildBlackGrailShieldInterruptFrame,
+  buildEyeOfGodInterruptFrame,
+  buildHitSwapInterruptFrame,
+  buildTalismanInterruptFrame,
+  canOfferEyeOfGodReroll,
+  canOfferTalismanActivationSave,
+  collectHitSwapCandidates,
+  consumeSilverDieForSide,
+  didEyeOfGodRerollTriggerOne,
+  sortBlastHitUnitIdsForCadreOfFlesh,
+  syncPieceOfSilverPoolOnUnitOoA,
+  unitHasBlackGrailShield,
+  type HitSwapCandidate,
+  type UnspentTalismanSpec,
+} from "../interruptRules";
 import { runForcedDisplacementPostHooks } from "./forcedDisplacement";
 import { executeRetreatFreeStrikes } from "./retreatFreeStrikes";
 import { isActiveJointActivationNonRisky } from "../fireteamRules";
@@ -146,6 +168,7 @@ export type EffectiveSideController = "human" | "bot";
 
 export type MultiStepCombatStage =
   | "done"
+  | "interrupt"
   | "combat_scatter"
   | "combat_pre_injury"
   | "combat_ledge_fall"
@@ -542,6 +565,7 @@ function applyDraftUnitDelta(
   }
   if (u.flags.includes("ooa")) {
     u.flags = u.flags.filter((f) => f !== "down");
+    syncPieceOfSilverPoolOnUnitOoA(draft, ruleset);
   }
   if (typeof delta.setOracleCloakUsedTurn === "number") {
     u.oracleCloakUsedTurn = Math.max(1, Math.round(delta.setOracleCloakUsedTurn));
@@ -1543,10 +1567,12 @@ function finalizeDeferredCombatSubAttack(input: {
   bloodMagicCastSpent: boolean;
   extraAppliedTriggerKeys?: readonly string[];
   hitTargetIds?: readonly string[];
+  skipTalismanPrompt?: boolean;
 }): {
   endedAttackerActivation: boolean;
   endsReason: string | null;
   nextSubAttackRecommended: boolean;
+  talismanPrompted?: boolean;
 } {
   const {
     draft,
@@ -1556,6 +1582,7 @@ function finalizeDeferredCombatSubAttack(input: {
     bloodMagicCastSpent,
     extraAppliedTriggerKeys,
     hitTargetIds,
+    skipTalismanPrompt = false,
   } = input;
 
   draft.pendingReaction = null;
@@ -1563,6 +1590,7 @@ function finalizeDeferredCombatSubAttack(input: {
   const attackerProf = findUnitProfile(draft, fin.attackerId);
   const act = draft.activeActivation;
   let endsReason: string | null = null;
+  let talismanPrompted = false;
 
   if (attackerSelfIncapacitated) {
     endsReason = "Attacker incapacitated by self-hit";
@@ -1582,6 +1610,38 @@ function finalizeDeferredCombatSubAttack(input: {
     ) {
       if (!atkU.flags.includes("unholy_trinket_spent")) {
         atkU.flags.push("unholy_trinket_spent");
+      }
+    } else if (
+      !skipTalismanPrompt &&
+      act &&
+      act.unitId === fin.attackerId &&
+      atkU
+    ) {
+      const talisman = canOfferTalismanActivationSave(
+        draft,
+        ruleset,
+        attackerProf,
+        atkU
+      );
+      if (talisman) {
+        const frame = buildTalismanInterruptFrame({
+          frameId: makeId("int_tal", draft),
+          dedupKey: `talisman:${draft.turn}:${fin.attackerId}:${fin.actionKey}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+          actorProfile: attackerProf,
+          talisman,
+          failedRollLabel: fin.shortLabel,
+          payload: {
+            contextKind: "combat_talisman",
+            fin,
+          },
+        });
+        if (pushInterruptFrame(draft, frame)) {
+          talismanPrompted = true;
+        } else {
+          endsReason = "RISKY Success Roll failed";
+        }
+      } else {
+        endsReason = "RISKY Success Roll failed";
       }
     } else {
       endsReason = "RISKY Success Roll failed";
@@ -1868,6 +1928,7 @@ function finalizeDeferredCombatSubAttack(input: {
     endedAttackerActivation,
     endsReason,
     nextSubAttackRecommended,
+    talismanPrompted,
   };
 }
 
@@ -2496,6 +2557,14 @@ export interface StartMultiStepCombatInput {
   useUnholyTrinketOnFail?: boolean;
   /** When true (BenchTourBar Space cadence / headless auto-drain), drains all intermediate steps synchronously. */
   autoDrainSteps?: boolean;
+  /** Internal resume hook after pre-shot Black Grail Shield or Eye of God interrupt. */
+  _resumeStep1?: {
+    skipPreRollCosts: boolean;
+    effectiveTargetUnitId: string | null;
+    meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"];
+    forcedActionRoll?: ResolvedCombatActionRoll;
+    skipEyeOfGod?: boolean;
+  };
   rng?: () => number;
 }
 
@@ -2819,6 +2888,47 @@ export function startMultiStepCombatSubAttack(
   });
   const attackerKws = new Set(attackerMetrics.keywords);
 
+  // 1a-1d. Hit-stage costs & Shooting into Melee Pre-Roll (skipped when resuming from Black Grail Shield / Eye of God)
+  let effectiveTargetUnit = preview.targetUnit;
+  let effectiveActionDiceMod = preview.totalActionDiceMod;
+  let meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"] = null;
+  const puntGunOverchargeExecuted = Boolean(
+    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+  );
+  const hasReload = Boolean(
+    action.parsed.hasReload ||
+      (action.canExcruciate && toggles.useExcruciate) ||
+      puntGunOverchargeExecuted ||
+      (action.canAutocannonFullAuto && toggles.useAutocannonFullAuto)
+  );
+  const oppSide = oppositeSide(attackerProfile.side);
+
+  if (input._resumeStep1?.skipPreRollCosts) {
+    meleeRedirect = input._resumeStep1.meleeRedirect;
+    if (input._resumeStep1.effectiveTargetUnitId) {
+      const ep = findUnitProfile(draft, input._resumeStep1.effectiveTargetUnitId);
+      const es = ep ? draft.units[ep.id] : undefined;
+      if (ep && es) {
+        effectiveTargetUnit = { profile: ep, state: es };
+        if (meleeRedirect?.redirectedToUnitId === ep.id) {
+          const redEval = evaluateAttack({
+            state: draft,
+            ruleset,
+            attackerId,
+            action,
+            targetUnitId: ep.id,
+            toggles,
+            subAttackIndex: subIdx0,
+            allowFriendlyRedirectTarget: true,
+            lightweightSightlineOnly: true,
+          });
+          if (redEval) effectiveActionDiceMod = redEval.totalActionDiceMod;
+        }
+      }
+    } else {
+      effectiveTargetUnit = null;
+    }
+  } else {
   // 1a. Hit-stage attacker Blessing / opponent Blood & Infection spends
   const atkBlessSpent = Math.max(
     0,
@@ -2983,21 +3093,7 @@ export function startMultiStepCombatSubAttack(
     }
   }
 
-  const puntGunOverchargeExecuted = Boolean(
-    action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
-  );
-  const hasReload = Boolean(
-    action.parsed.hasReload ||
-      (action.canExcruciate && toggles.useExcruciate) ||
-      puntGunOverchargeExecuted ||
-      (action.canAutocannonFullAuto && toggles.useAutocannonFullAuto)
-  );
-
   // 1d. Shooting into Melee Pre-Roll
-  let effectiveTargetUnit = preview.targetUnit;
-  let effectiveActionDiceMod = preview.totalActionDiceMod;
-  let meleeRedirect: ExecutedCombatSubAttackPlan["meleeRedirect"] = null;
-
   if (preview.legality.shootingIntoMelee.applies) {
     const pre = resolveShootingIntoMeleePreRoll({
       shootingIntoMelee: preview.legality.shootingIntoMelee,
@@ -3154,6 +3250,7 @@ export function startMultiStepCombatSubAttack(
       };
     }
   }
+  } // end !skipPreRollCosts
 
   // 1e. Taedium +Sin credit & Charm of Acedia consumption
   const consumesCharm = Boolean(
@@ -3163,7 +3260,11 @@ export function startMultiStepCombatSubAttack(
           draft.activeActivation.charmOfAcediaPending))
   );
   const consumesTaedium = Boolean(!consumesCharm && preview.taediumIsOn);
-  if (consumesTaedium && !preview.taediumArmedFromBar) {
+  if (
+    !input._resumeStep1?.skipPreRollCosts &&
+    consumesTaedium &&
+    !preview.taediumArmedFromBar
+  ) {
     const maxSin = ruleset.markerTypes.find((m) => m.id === "sin")?.max ?? 6;
     const curSin = Math.max(
       0,
@@ -3179,20 +3280,103 @@ export function startMultiStepCombatSubAttack(
     }
   }
 
-  // 1f. Action / Success Roll (Auto-Hit / Charm of Acedia skips dice roll -> AUTO_SUCCESS)
-  const actionRoll = resolveCombatActionRoll({
-    rulesetDice: ruleset.dice,
-    rollKind: consumesCharm ? "auto_success" : preview.effectiveRollKind,
-    diceMod: effectiveActionDiceMod,
-    critTargetOverride: preview.critThreshold,
-    canCrit: !consumesCharm && preview.effectiveRollKind === "2d6",
-    hasFumble: action.parsed.hasFumble,
-    isRisky: preview.isRisky,
-    manualActionDice: input.manualActionDice,
-    rng,
-  });
+  // 1e.5. Pre-Shot `Black Grail Shield` (`Power of the Black Grail`, Black Grail p. 8)
+  // Triggers once the shield-bearer is the finalized model target of a Ranged Attack
+  // (including after Shooting-into-Melee randomization; excludes ground-point BLAST & FLAMETHROWER).
+  if (
+    action.isRangedAttack &&
+    effectiveTargetUnit &&
+    !consumesCharm &&
+    preview.effectiveRollKind === "2d6" &&
+    !toggles.blackGrailShieldResolved &&
+    unitHasBlackGrailShield(effectiveTargetUnit.profile, ruleset.catalog)
+  ) {
+    // Commit hit-stage costs once before pausing so resume never double-charges them
+    for (const d of deltaMap.values()) applyDraftUnitDelta(draft, ruleset, d);
+    deltaMap.clear();
+    if (draft.activeActivation?.unitId === attackerId) {
+      closeInProgressMovementActions(draft.activeActivation, "shoot");
+    }
 
-  if (actionRoll.allDice.length > 0) {
+    const shieldFrame = buildBlackGrailShieldInterruptFrame({
+      frameId: makeId("int_bgs", draft),
+      dedupKey: `black_grail_shield:${draft.turn}:${attackerId}:${effectiveTargetUnit.profile.id}:s${subIdx}:${draft.rngCursor ?? 0}`,
+      attackerProfile,
+      defenderProfile: effectiveTargetUnit.profile,
+      defenderIsDown: effectiveTargetUnit.state.flags.includes("down"),
+      weaponLabel: action.shortLabel,
+      payload: {
+        contextKind: "black_grail_shield",
+        attackerId,
+        actionKey: action.actionKey,
+        actionMode: action.actionMode,
+        targetUnitId: input.targetUnitId ?? null,
+        effectiveTargetUnitId: effectiveTargetUnit.profile.id,
+        extraTargetUnitIds: [...(input.extraTargetUnitIds ?? [])],
+        targetPoint: preview.targetPoint,
+        toggles: { ...toggles, blackGrailShieldResolved: true },
+        meleeRedirect,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        useUnholyTrinketOnFail: input.useUnholyTrinketOnFail,
+        manualActionDice: input.manualActionDice ? [...input.manualActionDice] : null,
+        manualInjuryDice: input.manualInjuryDice ? [...input.manualInjuryDice] : null,
+        perTargetModifiers: input.perTargetModifiers ?? null,
+        perTargetDecisions: input.perTargetDecisions ?? null,
+      },
+    });
+    if (pushInterruptFrame(draft, shieldFrame)) {
+      if (input.autoDrainSteps) {
+        return resolveCombatInterruptFrame({
+          state: draft,
+          ruleset,
+          frameId: shieldFrame.frameId,
+          optionId: "roll_shield",
+          autoDrainSteps: true,
+          rng,
+        });
+      }
+      return {
+        ok: true,
+        state: draft,
+        stage: "interrupt",
+        toastMessage: `🛡 [${effectiveTargetUnit.profile.code}] Black Grail Shield — roll Power of the Black Grail before [${attackerProfile.code}] shoots`,
+        toastTone: "info",
+        nextSubAttackRecommended: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: false,
+      };
+    }
+  }
+
+  // 1f. Action / Success Roll (Auto-Hit / Charm of Acedia skips dice roll -> AUTO_SUCCESS)
+  let silverUsedOnStep1 = false;
+  if (
+    !input._resumeStep1?.forcedActionRoll &&
+    !consumesCharm &&
+    preview.effectiveRollKind === "2d6" &&
+    toggles.usePieceOfSilver
+  ) {
+    silverUsedOnStep1 = consumeSilverDieForSide(draft, ruleset, attackerProfile.side);
+  }
+
+  const actionRoll =
+    input._resumeStep1?.forcedActionRoll ??
+    resolveCombatActionRoll({
+      rulesetDice: ruleset.dice,
+      rollKind: consumesCharm ? "auto_success" : preview.effectiveRollKind,
+      diceMod: effectiveActionDiceMod,
+      critTargetOverride: preview.critThreshold,
+      canCrit: !consumesCharm && preview.effectiveRollKind === "2d6",
+      hasFumble: action.parsed.hasFumble,
+      isRisky: preview.isRisky,
+      manualActionDice: input.manualActionDice,
+      fixedActionDieValues: silverUsedOnStep1 ? [6] : undefined,
+      rng,
+    });
+
+  if (actionRoll.allDice.length > 0 && !input._resumeStep1?.forcedActionRoll) {
     const rollEntry: RollLogEntry = {
       id: makeId("roll", draft),
       timestamp: Date.now(),
@@ -3203,6 +3387,7 @@ export function startMultiStepCombatSubAttack(
       armourMod: 0,
       flatMod: 0,
       allDice: actionRoll.allDice,
+      ...(silverUsedOnStep1 ? { fixedDieValues: [6] } : {}),
       keptSum: actionRoll.keptSum,
       total: actionRoll.keptSum,
       outcome:
@@ -3215,6 +3400,72 @@ export function startMultiStepCombatSubAttack(
         actionRoll.outcome === "FUMBLE" ? "Fumble!" : actionRoll.outcome,
     };
     draft.rollLog = [rollEntry, ...draft.rollLog].slice(0, 30);
+  }
+
+  // 1f.5. Observer `Eye of God` (`ab_eyeofgod`, Mercenaries p. 10) on failed Step 1 Success/Risky Roll
+  const step1RollTxId = `combat_s1:${draft.turn}:${attackerId}:${action.actionKey}:s${subIdx}:${draft.rngCursor ?? 0}`;
+  if (
+    !input._resumeStep1?.skipEyeOfGod &&
+    !input._resumeStep1?.forcedActionRoll &&
+    (actionRoll.outcome === "FAIL" || actionRoll.outcome === "FUMBLE") &&
+    canOfferEyeOfGodReroll(draft, attackerProfile, step1RollTxId, ruleset.catalog) &&
+    !input.autoDrainSteps
+  ) {
+    for (const d of deltaMap.values()) applyDraftUnitDelta(draft, ruleset, d);
+    deltaMap.clear();
+    if (draft.activeActivation?.unitId === attackerId) {
+      if (action.actionMode === "shoot") {
+        closeInProgressMovementActions(draft.activeActivation, "shoot");
+      } else if (action.actionMode === "fight" || action.actionMode === "torture" || action.isTrampleAction) {
+        closeInProgressMovementActions(draft.activeActivation, "fight");
+      } else if (action.actionMode === "spell" && spellUsesCastSpellAction(action.sourceId, ruleset.catalog)) {
+        closeInProgressMovementActions(draft.activeActivation, "cast_spell");
+      }
+    }
+    const eyeFrame = buildEyeOfGodInterruptFrame({
+      frameId: makeId("int_eog", draft),
+      rollTxId: step1RollTxId,
+      observerProfile: attackerProfile,
+      rollLabel: action.shortLabel,
+      failedTotal: actionRoll.keptSum,
+      poolSummary: actionRoll.poolSummary,
+      payload: {
+        contextKind: "combat_step1_eye_of_god",
+        attackerId,
+        actionKey: action.actionKey,
+        actionMode: action.actionMode,
+        targetUnitId: input.targetUnitId ?? null,
+        effectiveTargetUnitId: effectiveTargetUnit?.profile.id ?? null,
+        extraTargetUnitIds: [...(input.extraTargetUnitIds ?? [])],
+        targetPoint: preview.targetPoint,
+        toggles: { ...toggles, usePieceOfSilver: false, blackGrailShieldResolved: true },
+        meleeRedirect,
+        effectiveActionDiceMod,
+        critThreshold: preview.critThreshold,
+        isRisky: preview.isRisky,
+        hasFumble: action.parsed.hasFumble,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        useUnholyTrinketOnFail: input.useUnholyTrinketOnFail,
+        failedActionRoll: actionRoll,
+        perTargetModifiers: input.perTargetModifiers ?? null,
+        perTargetDecisions: input.perTargetDecisions ?? null,
+        manualInjuryDice: input.manualInjuryDice ? [...input.manualInjuryDice] : null,
+      },
+    });
+    if (pushInterruptFrame(draft, eyeFrame)) {
+      return {
+        ok: true,
+        state: draft,
+        stage: "interrupt",
+        toastMessage: `👁 [${attackerProfile.code}] failed ${action.shortLabel} (${actionRoll.keptSum}) — Eye of God re-roll available`,
+        toastTone: "warn",
+        nextSubAttackRecommended: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: false,
+      };
+    }
   }
 
   // 1g. Step 1 weapon self-triggers & activation trigger keys
@@ -3656,11 +3907,13 @@ export function startMultiStepCombatSubAttack(
     return {
       ok: true,
       state: draft,
-      stage: "done",
-      toastMessage: riskyEnded
+      stage: finalRes.talismanPrompted ? "interrupt" : "done",
+      toastMessage: finalRes.talismanPrompted
+        ? `✨ ${action.shortLabel}${subTag}: Failed Risky Roll (${missFace}) — Talisman available to keep Activation!`
+        : riskyEnded
         ? `⚠ ${action.shortLabel}${subTag}: Failed Risky Roll (${missFace} — ${finalRes.endsReason} — Activation ends)`
         : `${action.shortLabel}${subTag}: Missed (${missFace} — Activation continues)`,
-      toastTone: riskyEnded ? "error" : "warn",
+      toastTone: finalRes.talismanPrompted ? "warn" : riskyEnded ? "error" : "warn",
       nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
       subAttackIndex: subIdx,
       subAttackTotal: subTotal,
@@ -3903,12 +4156,87 @@ function enterOrDrainPreInjuryStep(input: {
   rng?: () => number;
 }): MultiStepCombatResult {
   const { draft, ruleset, action, fin } = input;
+
+  // Step 1.5a: Great Hunger `Cadre of Flesh` BLAST ordering (Matagot Hag resolves first)
+  const orderedSlots: PreComputedCombatHitSlot[] = input.blastOutcome
+    ? sortBlastHitUnitIdsForCadreOfFlesh(draft, ruleset.catalog, input.hitSlots)
+    : [...input.hitSlots];
+
+  // Step 1.5b: Unified Post-Hit / Pre-Injury Hit-Swaps (`Bodyguard`, `Meat Shield`, `Secrets of Takwin`, `Cadre of Flesh`)
+  const isBlastAttack = Boolean(input.blastOutcome);
+  const lowSourceId = action.sourceId.trim().toLowerCase();
+  const isMultiModelAttack = Boolean(
+    isBlastAttack ||
+      action.isGasCenserCloud ||
+      action.isVomitus ||
+      lowSourceId === "eq_flamecannon" ||
+      lowSourceId === "eq_martyrdomdevice" ||
+      /flame\s*cannon/i.test(action.shortLabel)
+  );
+  const attackerProf = findUnitProfile(draft, fin.attackerId);
+  if (attackerProf && !input.autoDrainSteps) {
+    for (let i = 0; i < orderedSlots.length; i++) {
+      const slot = orderedSlots[i];
+      if (slot.hitSwapChecked) continue;
+      const targetProf = findUnitProfile(draft, slot.unitId);
+      const targetState = targetProf ? draft.units[targetProf.id] : undefined;
+      if (!targetProf || !targetState || isUnitNonBlocking(targetState, ruleset.statusFlags)) {
+        slot.hitSwapChecked = true;
+        continue;
+      }
+      const candidates = collectHitSwapCandidates({
+        state: draft,
+        ruleset,
+        targetUnitId: slot.unitId,
+        isBlastAttack,
+        isMultiModelAttack,
+      });
+      if (candidates.length > 0) {
+        const frame = buildHitSwapInterruptFrame({
+          frameId: makeId("int_swap", draft),
+          dedupKey: `hit_swap:${draft.turn}:${fin.attackerId}:${slot.unitId}:idx${i}:s${fin.subAttackIndex}:${draft.rngCursor ?? 0}`,
+          attackerProfile: attackerProf,
+          targetProfile: targetProf,
+          weaponLabel: action.shortLabel,
+          isCritical: slot.isPrimaryCritEligible,
+          candidates,
+          payload: {
+            contextKind: "combat_hit_swap",
+            slotIndex: i,
+            fin,
+            hitSlots: orderedSlots,
+            blastOutcome: input.blastOutcome,
+            step1BadgeKind: input.step1BadgeKind,
+            step1SummaryText: input.step1SummaryText,
+            botScatterVisual: input.botScatterVisual ?? null,
+            step2Overrides: input.step2Overrides ?? null,
+          },
+        });
+        if (pushInterruptFrame(draft, frame)) {
+          return {
+            ok: true,
+            state: draft,
+            stage: "interrupt",
+            toastMessage: `🛡 [${targetProf.code}] hit by ${action.shortLabel} — ${candidates[0].ruleLabel} redirect available`,
+            toastTone: "info",
+            nextSubAttackRecommended: false,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            endedAttackerActivation: false,
+            botScatterVisual: input.botScatterVisual ?? null,
+          };
+        }
+      }
+      slot.hitSwapChecked = true;
+    }
+  }
+
   const prePayload = buildPreInjuryEvaluation({
     draft,
     ruleset,
     action,
     fin,
-    hitSlots: input.hitSlots,
+    hitSlots: orderedSlots,
     blastOutcome: input.blastOutcome,
     step1BadgeKind: input.step1BadgeKind,
     step1SummaryText: input.step1SummaryText,
@@ -4476,10 +4804,13 @@ export function resolveMultiStepCombatLedgeFall(input: {
   bloodSpentByOpponent?: number;
   infectionSpentByOpponent?: number;
   useBlackHeart?: boolean;
+  usePieceOfSilver?: boolean;
   sinDeductionsOverride?: readonly { unitId: string; amount: number }[];
   manualActionDice?: readonly number[] | null;
   manualFallInjuryDice?: readonly number[] | null;
   autoDrainSteps?: boolean;
+  _forcedSaveRoll?: ResolvedCombatActionRoll;
+  _skipEyeOfGod?: boolean;
   rng?: () => number;
 }): MultiStepCombatResult {
   const pending = getPendingCombatLedgeFall(input.state);
@@ -4580,17 +4911,29 @@ export function resolveMultiStepCombatLedgeFall(input: {
     }
   }
 
-  const saveRoll = resolveCombatActionRoll({
-    rulesetDice: input.ruleset.dice,
-    rollKind: "2d6",
-    diceMod: stuntMods.diceMod,
-    isRisky: false,
-    canCrit: true,
-    manualActionDice: input.manualActionDice,
-    rng,
-  });
+  let silverUsedOnLedgeSave = false;
+  if (!input._forcedSaveRoll && input.usePieceOfSilver) {
+    silverUsedOnLedgeSave = consumeSilverDieForSide(
+      draft,
+      input.ruleset,
+      victimProf.side
+    );
+  }
 
-  if (saveRoll.allDice.length > 0) {
+  const saveRoll =
+    input._forcedSaveRoll ??
+    resolveCombatActionRoll({
+      rulesetDice: input.ruleset.dice,
+      rollKind: "2d6",
+      diceMod: stuntMods.diceMod,
+      isRisky: false,
+      canCrit: true,
+      manualActionDice: input.manualActionDice,
+      fixedActionDieValues: silverUsedOnLedgeSave ? [6] : undefined,
+      rng,
+    });
+
+  if (saveRoll.allDice.length > 0 && !input._forcedSaveRoll) {
     const saveLog: RollLogEntry = {
       id: makeId("roll_ledge", draft),
       timestamp: Date.now(),
@@ -4601,6 +4944,7 @@ export function resolveMultiStepCombatLedgeFall(input: {
       armourMod: 0,
       flatMod: 0,
       allDice: saveRoll.allDice,
+      ...(silverUsedOnLedgeSave ? { fixedDieValues: [6] } : {}),
       keptSum: saveRoll.keptSum,
       total: saveRoll.keptSum,
       outcome:
@@ -4614,10 +4958,62 @@ export function resolveMultiStepCombatLedgeFall(input: {
     draft.rollLog = [saveLog, ...draft.rollLog].slice(0, 30);
   }
 
+  // Observer `Eye of God` on failed Ledge Fall 2D6 Success Roll
+  const ledgeRollTxId = `ledge_save:${draft.turn}:${chk.unitId}:${pending.reactionId}`;
+  if (
+    !input._skipEyeOfGod &&
+    !input._forcedSaveRoll &&
+    saveRoll.outcome === "FAIL" &&
+    canOfferEyeOfGodReroll(draft, victimProf, ledgeRollTxId, input.ruleset.catalog) &&
+    !input.autoDrainSteps
+  ) {
+    p.checks.unshift(chk);
+    draft.pendingReaction = {
+      ...pending,
+      id: pending.reactionId,
+      kind: "combat_ledge_fall",
+      awaitingSide: victimProf.side,
+      actorUnitId: fin.attackerId,
+      targetUnitId: chk.unitId,
+      payload: p as unknown as Record<string, unknown>,
+    };
+    const eyeFrame = buildEyeOfGodInterruptFrame({
+      frameId: makeId("int_eog_ledge", draft),
+      rollTxId: ledgeRollTxId,
+      observerProfile: victimProf,
+      rollLabel: "Ledge Fall Check",
+      failedTotal: saveRoll.keptSum,
+      poolSummary: saveRoll.poolSummary,
+      payload: {
+        contextKind: "combat_ledge_eye_of_god",
+        reactionId: pending.reactionId,
+        diceMod: stuntMods.diceMod,
+        failedSaveRoll: saveRoll,
+        manualFallInjuryDice: input.manualFallInjuryDice
+          ? [...input.manualFallInjuryDice]
+          : null,
+      },
+    });
+    if (pushInterruptFrame(draft, eyeFrame)) {
+      return {
+        ok: true,
+        state: draft,
+        stage: "interrupt",
+        toastMessage: `👁 [${victimProf.code}] failed Ledge Check (${saveRoll.keptSum}) — Eye of God re-roll available`,
+        toastTone: "warn",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+  }
+
   const saveFaceStr =
     saveRoll.allDice.length > 0
       ? formatDiceRollBreakdown({
           allDice: saveRoll.allDice,
+          fixedDieValues: silverUsedOnLedgeSave ? [6] : undefined,
           poolDesc: saveRoll.poolSummary,
           total: saveRoll.keptSum,
           mode: "action",
@@ -5214,9 +5610,936 @@ export function resolveMultiStepCombatPostDamage(input: {
   };
 }
 
+/* ============================================================================
+ * Public Combat Interrupt Resolver (`M8B.1`)
+ * Handles `black_grail_shield`, `combat_step1_eye_of_god`, `combat_ledge_eye_of_god`,
+ * `combat_hit_swap` (all 4 Hit-Swaps + BLAST Cadre of Flesh Hag-first sequencing),
+ * and `combat_talisman` (`Blessed Icon` / `Unholy Trinket`).
+ * ========================================================================== */
+
+export function isCombatOwnedInterruptFrame(
+  frame: Pick<import("../../../engine/types").EngineInterruptFrame, "payload"> | null | undefined
+): boolean {
+  const ctx = frame?.payload?.contextKind;
+  return (
+    ctx === "black_grail_shield" ||
+    ctx === "combat_step1_eye_of_god" ||
+    ctx === "combat_ledge_eye_of_god" ||
+    ctx === "combat_hit_swap" ||
+    ctx === "combat_talisman"
+  );
+}
+
+export function resolveCombatInterruptFrame(input: {
+  state: MatchState;
+  ruleset: RulesetConstants;
+  frameId: string;
+  optionId: string;
+  blessingSpent?: number;
+  bloodSpent?: number;
+  infectionSpent?: number;
+  usePieceOfSilver?: boolean;
+  manualDice?: readonly number[] | null;
+  autoDrainSteps?: boolean;
+  rng?: () => number;
+}): MultiStepCombatResult {
+  const top = peekInterruptFrame(input.state);
+  if (!top || top.frameId !== input.frameId) {
+    return {
+      ok: false,
+      reason: "No matching combat interrupt frame on top of stack.",
+      state: input.state,
+      stage: "done",
+      toastMessage: "Interrupt frame mismatch.",
+      toastTone: "error",
+      nextSubAttackRecommended: false,
+      subAttackIndex: 1,
+      subAttackTotal: 1,
+      endedAttackerActivation: false,
+    };
+  }
+
+  const draft = structuredClone(input.state);
+  const payload = structuredClone(top.payload ?? {}) as Record<string, unknown>;
+  const ctxKind = String(payload.contextKind ?? "");
+  const rng =
+    input.rng ?? nextDeterministicMatchRng(draft, `int_cbt_${top.frameId}`);
+
+  // -------------------------------------------------------------------------
+  // 1. `Black Grail Shield` (`Power of the Black Grail`, Black Grail p. 8)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "black_grail_shield") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const attackerId = String(payload.attackerId ?? "");
+    const effectiveTargetUnitId = String(payload.effectiveTargetUnitId ?? "");
+    const defenderProf = findUnitProfile(draft, effectiveTargetUnitId);
+    const defenderState = draft.units[effectiveTargetUnitId];
+    const attackerProf = findUnitProfile(draft, attackerId);
+    const subIdx = Number(payload.subAttackIndex ?? 1);
+    const subTotal = Number(payload.subAttackTotal ?? 1);
+    const toggles = (payload.toggles ?? {}) as CombatAttackToggles;
+    const actionKey = String(payload.actionKey ?? "");
+    const actionMode = String(payload.actionMode ?? "shoot") as UnitCombatActionOption["actionMode"];
+    const meleeRedirect = (payload.meleeRedirect ?? null) as ExecutedCombatSubAttackPlan["meleeRedirect"];
+    const action = extractUnitCombatActions(draft, input.ruleset, attackerId, {
+      freeStrikeOnly: actionMode === "free_strike",
+      ignoreActivationLocks: true,
+      activeSequenceActionKey: actionKey,
+    }).find((a) => a.actionKey === actionKey);
+
+    if (!defenderProf || !defenderState || !attackerProf || !action) {
+      return {
+        ok: false,
+        reason: "Black Grail Shield units or weapon no longer available.",
+        state: input.state,
+        stage: "done",
+        toastMessage: "Black Grail Shield target unavailable.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    // Defender's Success Roll: includes -1D when Down (p. 23) + shell_shocked + marker spends + Piece of Silver.
+    // Guard #1: Failing this out-of-activation defender roll NEVER ends the active attacker's Activation (p. 13)!
+    const defenderIsDown = defenderState.flags.includes("down");
+    const blessSpent = Math.max(
+      0,
+      Math.min(defenderState.markers.blessing ?? 0, Math.round(input.blessingSpent ?? 0))
+    );
+    const oppPools = getOpponentSpendableSuccessRollPools({
+      state: draft,
+      profile: defenderProf,
+      uState: defenderState,
+      catalog: input.ruleset.catalog,
+    });
+    const oppSpend = resolveOpponentSuccessRollMarkerSpend({
+      pools: oppPools,
+      requestedBlood: input.bloodSpent,
+      requestedInfection: input.infectionSpent,
+      oppHasOverindulgence: sideHasOverindulgence(
+        draft,
+        input.ruleset.catalog,
+        oppositeSide(defenderProf.side)
+      ),
+    });
+    if (blessSpent > 0) {
+      adjustDraftMarker(draft, input.ruleset, defenderProf.id, "blessing", -blessSpent);
+    }
+    if (oppSpend.bloodSpent > 0) {
+      adjustDraftMarker(draft, input.ruleset, defenderProf.id, "blood", -oppSpend.bloodSpent);
+    }
+    if (oppSpend.infectionSpent > 0) {
+      adjustDraftMarker(draft, input.ruleset, defenderProf.id, "infection", -oppSpend.infectionSpent);
+    }
+
+    const shieldDiceMod =
+      (defenderIsDown ? -1 : 0) +
+      (defenderState.flags.includes("shell_shocked") ? -1 : 0) +
+      blessSpent -
+      oppSpend.bloodSpent -
+      oppSpend.infectionSpent;
+
+    let usedSilver = false;
+    if (input.usePieceOfSilver) {
+      usedSilver = consumeSilverDieForSide(draft, input.ruleset, defenderProf.side);
+    }
+
+    const shieldRoll = resolveCombatActionRoll({
+      rulesetDice: input.ruleset.dice,
+      rollKind: "2d6",
+      diceMod: shieldDiceMod,
+      isRisky: false, // Out-of-activation defender roll NEVER ends attacker's activation
+      canCrit: true,
+      manualActionDice: input.manualDice,
+      fixedActionDieValues: usedSilver ? [6] : undefined,
+      rng,
+    });
+
+    const shieldRollLog: RollLogEntry = {
+      id: makeId("roll_bgs", draft),
+      timestamp: Date.now(),
+      turn: draft.turn,
+      mode: "action",
+      actorLabel: `[${defenderProf.code}] Black Grail Shield`,
+      diceMod: shieldDiceMod,
+      armourMod: 0,
+      flatMod: 0,
+      allDice: shieldRoll.allDice,
+      ...(usedSilver ? { fixedDieValues: [6] } : {}),
+      keptSum: shieldRoll.keptSum,
+      total: shieldRoll.keptSum,
+      outcome:
+        shieldRoll.outcome === "CRITICAL"
+          ? "CRITICAL"
+          : shieldRoll.outcome === "SUCCESS"
+          ? "SUCCESS"
+          : "FAIL",
+      outcomeLabel: shieldRoll.outcome,
+    };
+    draft.rollLog = [shieldRollLog, ...draft.rollLog].slice(0, 30);
+
+    const shieldFace = formatDiceRollBreakdown({
+      allDice: shieldRoll.allDice,
+      fixedDieValues: usedSilver ? [6] : undefined,
+      poolDesc: shieldRoll.poolSummary,
+      total: shieldRoll.keptSum,
+      mode: "action",
+    });
+
+    if (shieldRoll.outcome === "CRITICAL") {
+      // 12+: Ranged Attack is automatically a Failure (no Step 1 roll, no Scatter!)
+      const finAutoMiss: DeferredCombatFinalizationContext = {
+        attackerId,
+        attackerSide: attackerProf.side,
+        actionKey: action.actionKey,
+        actionMode: action.actionMode,
+        weaponSlotKey: action.slotKey,
+        sourceId: action.sourceId,
+        shortLabel: action.shortLabel,
+        isAssaultWeapon: action.parsed.hasAssault,
+        isHeavyWeapon: action.parsed.hasHeavy,
+        isMeleeAttack: false,
+        isRangedAttack: true,
+        isSubmachineGun: Boolean(action.isSubmachineGun),
+        isSubmachineGunSecondBurst:
+          Boolean(action.isSubmachineGun) &&
+          Boolean(draft.activeActivation?.shootUsed) &&
+          subIdx === 1,
+        isTenderiserMaul: false,
+        isTrampleAction: false,
+        prevFightUsedBeforeTrample: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        targetUnitId: (payload.targetUnitId as string | null) ?? null,
+        extraTargetUnitIds: (payload.extraTargetUnitIds as string[]) ?? [],
+        targetPoint: (payload.targetPoint as { x: number; y: number; z: number } | null) ?? null,
+        toggles,
+        useUnholyTrinketOnFail: Boolean(payload.useUnholyTrinketOnFail),
+        hasReload: Boolean(
+          action.parsed.hasReload ||
+            (action.canExcruciate && toggles.useExcruciate) ||
+            (action.canPuntGunOvercharge && toggles.usePuntGunOvercharge) ||
+            (action.canAutocannonFullAuto && toggles.useAutocannonFullAuto)
+        ),
+        puntGunOverchargeExecuted: Boolean(
+          action.canPuntGunOvercharge && toggles.usePuntGunOvercharge
+        ),
+        consumesCharmOfAcedia: false,
+        consumesTaediumRisky: false,
+        consumesDivingChargeBonus: false,
+        usedDivingCharge: false,
+        usedLongRangeModifier: false,
+        usedDefendedObstacle: false,
+        wasRiskyRoll: false,
+        marksOmniaDevorandaMeleeDown: false,
+        appliedActivationTriggerKeys: [],
+        endsAttackerActivationOnRiskyFail: false,
+        actionOutcome: "FAIL",
+        actionKeptSum: 0,
+        actionAllDice: [],
+        actionPoolSummary: "Blocked by Black Grail Shield Critical (12+)",
+        meleeRedirect,
+        effectiveTargetUnitId,
+        rangeInches: 0,
+      };
+      const finalRes = finalizeDeferredCombatSubAttack({
+        draft,
+        ruleset: input.ruleset,
+        fin: finAutoMiss,
+        attackerSelfIncapacitated: false,
+        bloodMagicCastSpent: false,
+      });
+      const logEntry: CombatLogEntry = {
+        id: makeId("cbt", draft),
+        timestamp: Date.now(),
+        turn: draft.turn,
+        kind: action.actionMode,
+        attackerId,
+        attackerLabel: `[${attackerProf.code}] ${attackerProf.name}`,
+        weaponOrSpellLabel: action.shortLabel,
+        targetLabel: `[${defenderProf.code}] ${defenderProf.name}`,
+        subAttackIndex: subTotal > 1 ? subIdx : undefined,
+        subAttackTotal: subTotal > 1 ? subTotal : undefined,
+        actionPoolDesc: "Black Grail Shield Critical (12+) — Auto-Miss",
+        actionOutcome: "FAIL",
+        isRangedAttack: true,
+        targets: [],
+        activationEndedReason: finalRes.endsReason,
+      };
+      draft.combatLog = [logEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+      return {
+        ok: true,
+        state: draft,
+        stage: "done",
+        toastMessage: `🛡 [${defenderProf.code}] Black Grail Shield CRITICAL (${shieldFace}) — [${attackerProf.code}] ${action.shortLabel} automatically missed!`,
+        toastTone: "success",
+        nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: finalRes.endedAttackerActivation,
+        committedLogEntry: logEntry,
+      };
+    }
+
+    const shieldPenalty = shieldRoll.outcome === "SUCCESS" ? -2 : 0;
+    const resumed = startMultiStepCombatSubAttack({
+      state: draft,
+      ruleset: input.ruleset,
+      attackerId,
+      action,
+      targetUnitId: (payload.targetUnitId as string | null) ?? null,
+      extraTargetUnitIds: (payload.extraTargetUnitIds as string[]) ?? [],
+      targetPoint: (payload.targetPoint as { x: number; y: number; z: number } | null) ?? null,
+      toggles: {
+        ...toggles,
+        blackGrailShieldResolved: true,
+        blackGrailShieldPenalty: shieldPenalty,
+      },
+      perTargetModifiers: (payload.perTargetModifiers as Record<string, PerTargetInjuryModifiers> | null) ?? undefined,
+      perTargetDecisions: (payload.perTargetDecisions as Record<string, PerTargetInjuryDecision> | null) ?? undefined,
+      manualActionDice: (payload.manualActionDice as number[] | null) ?? null,
+      manualInjuryDice: (payload.manualInjuryDice as number[] | null) ?? null,
+      subAttackIndex: subIdx,
+      subAttackTotal: subTotal,
+      useUnholyTrinketOnFail: Boolean(payload.useUnholyTrinketOnFail),
+      autoDrainSteps: input.autoDrainSteps,
+      _resumeStep1: {
+        skipPreRollCosts: true,
+        effectiveTargetUnitId,
+        meleeRedirect,
+      },
+      rng,
+    });
+    const shieldPrefix =
+      shieldPenalty < 0
+        ? `🛡 Black Grail Shield (${shieldFace} → -2D) • `
+        : `🛡 Black Grail Shield Failed (${shieldFace}) • `;
+    return {
+      ...resumed,
+      toastMessage: `${shieldPrefix}${resumed.toastMessage}`,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. `Observer` `Eye of God` on Combat Step 1 (`ab_eyeofgod`, Mercenaries p. 10)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_step1_eye_of_god") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const attackerId = String(payload.attackerId ?? "");
+    const attackerProf = findUnitProfile(draft, attackerId);
+    const attackerState = draft.units[attackerId];
+    const actionKey = String(payload.actionKey ?? "");
+    const actionMode = String(payload.actionMode ?? "shoot") as UnitCombatActionOption["actionMode"];
+    const toggles = (payload.toggles ?? {}) as CombatAttackToggles;
+    const subIdx = Number(payload.subAttackIndex ?? 1);
+    const subTotal = Number(payload.subAttackTotal ?? 1);
+    const meleeRedirect = (payload.meleeRedirect ?? null) as ExecutedCombatSubAttackPlan["meleeRedirect"];
+    const effectiveTargetUnitId = (payload.effectiveTargetUnitId as string | null) ?? null;
+    const failedActionRoll = payload.failedActionRoll as ResolvedCombatActionRoll;
+    const action = extractUnitCombatActions(draft, input.ruleset, attackerId, {
+      freeStrikeOnly: actionMode === "free_strike",
+      ignoreActivationLocks: true,
+      activeSequenceActionKey: actionKey,
+    }).find((a) => a.actionKey === actionKey);
+
+    if (!attackerProf || !attackerState || !action) {
+      return {
+        ok: false,
+        reason: "Observer or combat action unavailable for Eye of God.",
+        state: input.state,
+        stage: "done",
+        toastMessage: "Eye of God context unavailable.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    if (input.optionId !== "reroll_eye_of_god") {
+      return startMultiStepCombatSubAttack({
+        state: draft,
+        ruleset: input.ruleset,
+        attackerId,
+        action,
+        targetUnitId: (payload.targetUnitId as string | null) ?? null,
+        extraTargetUnitIds: (payload.extraTargetUnitIds as string[]) ?? [],
+        targetPoint: (payload.targetPoint as { x: number; y: number; z: number } | null) ?? null,
+        toggles,
+        perTargetModifiers: (payload.perTargetModifiers as Record<string, PerTargetInjuryModifiers> | null) ?? undefined,
+        perTargetDecisions: (payload.perTargetDecisions as Record<string, PerTargetInjuryDecision> | null) ?? undefined,
+        manualInjuryDice: (payload.manualInjuryDice as number[] | null) ?? null,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        useUnholyTrinketOnFail: Boolean(payload.useUnholyTrinketOnFail),
+        autoDrainSteps: input.autoDrainSteps,
+        _resumeStep1: {
+          skipPreRollCosts: true,
+          effectiveTargetUnitId,
+          meleeRedirect,
+          forcedActionRoll: failedActionRoll,
+          skipEyeOfGod: true,
+        },
+        rng,
+      });
+    }
+
+    // Re-roll full xD6 pool
+    const diceMod = Number(payload.effectiveActionDiceMod ?? 0);
+    const critThreshold = Number(payload.critThreshold ?? input.ruleset.dice.critTarget);
+    const isRisky = Boolean(payload.isRisky);
+    const hasFumble = Boolean(payload.hasFumble);
+    const reroll = resolveCombatActionRoll({
+      rulesetDice: input.ruleset.dice,
+      rollKind: "2d6",
+      diceMod,
+      critTargetOverride: critThreshold,
+      canCrit: true,
+      hasFumble,
+      isRisky,
+      manualActionDice: input.manualDice,
+      rng,
+    });
+    const triggeredOne = didEyeOfGodRerollTriggerOne(reroll.allDice);
+    const rerollFace = formatDiceRollBreakdown({
+      allDice: reroll.allDice,
+      poolDesc: reroll.poolSummary,
+      total: reroll.keptSum,
+      mode: "action",
+    });
+
+    const rerollLog: RollLogEntry = {
+      id: makeId("roll_eog", draft),
+      timestamp: Date.now(),
+      turn: draft.turn,
+      mode: "action",
+      actorLabel: `[${attackerProf.code}] Eye of God Re-roll (${action.shortLabel})`,
+      diceMod,
+      armourMod: 0,
+      flatMod: 0,
+      allDice: reroll.allDice,
+      keptSum: reroll.keptSum,
+      total: reroll.keptSum,
+      outcome: triggeredOne
+        ? "FAIL"
+        : reroll.outcome === "CRITICAL"
+        ? "CRITICAL"
+        : reroll.outcome === "SUCCESS"
+        ? "SUCCESS"
+        : "FAIL",
+      outcomeLabel: triggeredOne ? "Eye of God (1 → Down!)" : reroll.outcome,
+    };
+    draft.rollLog = [rerollLog, ...draft.rollLog].slice(0, 30);
+
+    if (triggeredOne) {
+      // Strict All-Dice 1 Rule: Force Failure, +1 Blood + Down (with Ledge Fall check if <=1.0" of ledge), End Activation immediately!
+      const wasStanding = !attackerState.flags.includes("down");
+      const ledge = wasStanding
+        ? detectLedgeDropOffProximity({
+            unitPos: {
+              x: attackerState.x,
+              y: attackerState.y,
+              z: attackerState.z,
+              rot: attackerState.rot,
+            },
+            base: attackerProf.base,
+            effHeight: getEffectiveSilhouetteHeight(
+              attackerProf,
+              attackerState,
+              input.ruleset.statusFlags
+            ),
+            terrain: draft.terrain,
+            movementRules: input.ruleset.movement,
+            board: draft.board,
+          })
+        : null;
+      const finDown: DeferredCombatFinalizationContext = {
+        attackerId,
+        attackerSide: attackerProf.side,
+        actionKey: action.actionKey,
+        actionMode: action.actionMode,
+        weaponSlotKey: action.slotKey,
+        sourceId: action.sourceId,
+        shortLabel: action.shortLabel,
+        isAssaultWeapon: action.parsed.hasAssault,
+        isHeavyWeapon: action.parsed.hasHeavy,
+        isMeleeAttack: action.isMeleeAttack,
+        isRangedAttack: action.isRangedAttack,
+        isSubmachineGun: Boolean(action.isSubmachineGun),
+        isSubmachineGunSecondBurst: false,
+        isTenderiserMaul: false,
+        isTrampleAction: Boolean(action.isTrampleAction),
+        prevFightUsedBeforeTrample: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        targetUnitId: (payload.targetUnitId as string | null) ?? null,
+        extraTargetUnitIds: (payload.extraTargetUnitIds as string[]) ?? [],
+        targetPoint: (payload.targetPoint as { x: number; y: number; z: number } | null) ?? null,
+        toggles,
+        hasReload: false,
+        puntGunOverchargeExecuted: false,
+        consumesCharmOfAcedia: false,
+        consumesTaediumRisky: false,
+        consumesDivingChargeBonus: false,
+        usedDivingCharge: false,
+        usedLongRangeModifier: false,
+        usedDefendedObstacle: false,
+        wasRiskyRoll: isRisky,
+        marksOmniaDevorandaMeleeDown: false,
+        appliedActivationTriggerKeys: [],
+        endsAttackerActivationOnRiskyFail: false,
+        actionOutcome: "FAIL",
+        actionKeptSum: reroll.keptSum,
+        actionAllDice: reroll.allDice,
+        actionPoolSummary: reroll.poolSummary,
+        meleeRedirect,
+        effectiveTargetUnitId,
+        rangeInches: 0,
+      };
+      const logEntry: CombatLogEntry = {
+        id: makeId("cbt", draft),
+        timestamp: Date.now(),
+        turn: draft.turn,
+        kind: action.actionMode,
+        attackerId,
+        attackerLabel: `[${attackerProf.code}] ${attackerProf.name}`,
+        weaponOrSpellLabel: action.shortLabel,
+        targetLabel: effectiveTargetUnitId
+          ? `[${findUnitProfile(draft, effectiveTargetUnitId)?.code ?? effectiveTargetUnitId}]`
+          : "Target",
+        actionPoolDesc: `${reroll.poolSummary} (Eye of God rolled 1)`,
+        actionDice: reroll.allDice,
+        actionTotal: reroll.keptSum,
+        actionOutcome: "FAIL",
+        targets: [],
+        activationEndedReason: "Eye of God rolled 1 — Observer taken Down",
+      };
+      draft.combatLog = [logEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+
+      const bloodDelta: Record<string, number> = {};
+      const addFlags: string[] = ["down"];
+      if (
+        unitHasActiveSacrificialLamb(attackerProf, attackerState, input.ruleset.catalog)
+      ) {
+        addFlags.push("sacrificial_lamb_spent");
+      } else {
+        bloodDelta.blood = 1;
+      }
+
+      if (ledge && ledge.withinThreshold && !input.autoDrainSteps) {
+        const ledgePayload: PendingCombatLedgeFallPayload = {
+          finalization: finDown,
+          combatLogEntryId: logEntry.id,
+          checks: [
+            {
+              unitId: attackerId,
+              code: attackerProf.code,
+              name: attackerProf.name,
+              side: attackerProf.side,
+              ledge,
+              pendingDownMarkerDeltas: bloodDelta,
+              pendingAddFlags: addFlags,
+              pendingRemoveFlags: [],
+              wasActiveUnit: draft.activeActivation?.unitId === attackerId,
+            },
+          ],
+          injurySummaryText: `Eye of God rolled 1 (${rerollFace}) — [${attackerProf.code}] taken Down near ledge!`,
+          attackerSelfIncapacitated: true,
+          bloodMagicCastSpent: false,
+          extraAppliedTriggerKeys: [],
+        };
+        draft.pendingReaction = {
+          id: makeId("rx_ledge_eog", draft),
+          kind: "combat_ledge_fall",
+          awaitingSide: attackerProf.side,
+          actorUnitId: attackerId,
+          targetUnitId: attackerId,
+          payload: ledgePayload as unknown as Record<string, unknown>,
+        };
+        return {
+          ok: true,
+          state: draft,
+          stage: "combat_ledge_fall",
+          toastMessage: `👁 [${attackerProf.code}] Eye of God rolled a 1 (${rerollFace}) — Ledge Fall Check before going Down!`,
+          toastTone: "error",
+          nextSubAttackRecommended: false,
+          subAttackIndex: subIdx,
+          subAttackTotal: subTotal,
+          endedAttackerActivation: false,
+          committedLogEntry: logEntry,
+        };
+      }
+
+      applyDraftUnitDelta(draft, input.ruleset, {
+        unitId: attackerId,
+        markerDeltas: bloodDelta,
+        addFlags,
+        removeFlags: [],
+      });
+      const finalRes = finalizeDeferredCombatSubAttack({
+        draft,
+        ruleset: input.ruleset,
+        fin: finDown,
+        attackerSelfIncapacitated: true,
+        bloodMagicCastSpent: false,
+        skipTalismanPrompt: true,
+      });
+      return {
+        ok: true,
+        state: draft,
+        stage: "done",
+        toastMessage: `👁 [${attackerProf.code}] Eye of God rolled a 1 (${rerollFace}) — Failure, +1 Blood, Down, Activation ended!`,
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: subIdx,
+        subAttackTotal: subTotal,
+        endedAttackerActivation: finalRes.endedAttackerActivation,
+        committedLogEntry: logEntry,
+      };
+    }
+
+    // Clean re-roll (no 1 in pool): continue Step 1 with the re-rolled outcome
+    const resumed = startMultiStepCombatSubAttack({
+      state: draft,
+      ruleset: input.ruleset,
+      attackerId,
+      action,
+      targetUnitId: (payload.targetUnitId as string | null) ?? null,
+      extraTargetUnitIds: (payload.extraTargetUnitIds as string[]) ?? [],
+      targetPoint: (payload.targetPoint as { x: number; y: number; z: number } | null) ?? null,
+      toggles,
+      perTargetModifiers: (payload.perTargetModifiers as Record<string, PerTargetInjuryModifiers> | null) ?? undefined,
+      perTargetDecisions: (payload.perTargetDecisions as Record<string, PerTargetInjuryDecision> | null) ?? undefined,
+      manualInjuryDice: (payload.manualInjuryDice as number[] | null) ?? null,
+      subAttackIndex: subIdx,
+      subAttackTotal: subTotal,
+      useUnholyTrinketOnFail: Boolean(payload.useUnholyTrinketOnFail),
+      autoDrainSteps: input.autoDrainSteps,
+      _resumeStep1: {
+        skipPreRollCosts: true,
+        effectiveTargetUnitId,
+        meleeRedirect,
+        forcedActionRoll: reroll,
+        skipEyeOfGod: true,
+      },
+      rng,
+    });
+    return {
+      ...resumed,
+      toastMessage: `👁 Eye of God (${rerollFace}) • ${resumed.toastMessage}`,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. `Observer` `Eye of God` on Ledge Fall 2D6 Check
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_ledge_eye_of_god") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const reactionId = String(payload.reactionId ?? "");
+    const failedSaveRoll = payload.failedSaveRoll as ResolvedCombatActionRoll;
+    const manualFallInjuryDice = (payload.manualFallInjuryDice as number[] | null) ?? null;
+
+    if (input.optionId !== "reroll_eye_of_god") {
+      return resolveMultiStepCombatLedgeFall({
+        state: draft,
+        ruleset: input.ruleset,
+        reactionId,
+        manualFallInjuryDice,
+        autoDrainSteps: input.autoDrainSteps,
+        _forcedSaveRoll: failedSaveRoll,
+        _skipEyeOfGod: true,
+        rng,
+      });
+    }
+
+    const diceMod = Number(payload.diceMod ?? 0);
+    const reroll = resolveCombatActionRoll({
+      rulesetDice: input.ruleset.dice,
+      rollKind: "2d6",
+      diceMod,
+      isRisky: false,
+      canCrit: true,
+      manualActionDice: input.manualDice,
+      rng,
+    });
+    const triggeredOne = didEyeOfGodRerollTriggerOne(reroll.allDice);
+    const effectiveSave: ResolvedCombatActionRoll = triggeredOne
+      ? { ...reroll, outcome: "FAIL", isHit: false, isCrit: false }
+      : reroll;
+
+    const res = resolveMultiStepCombatLedgeFall({
+      state: draft,
+      ruleset: input.ruleset,
+      reactionId,
+      manualFallInjuryDice,
+      autoDrainSteps: input.autoDrainSteps,
+      _forcedSaveRoll: effectiveSave,
+      _skipEyeOfGod: true,
+      rng,
+    });
+    return {
+      ...res,
+      toastMessage: `👁 Eye of God Ledge Re-roll${triggeredOne ? " (rolled 1 → Fail!)" : ""} • ${res.toastMessage}`,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. All 4 Post-Hit / Pre-Injury Hit-Swaps (`Bodyguard`, `Meat Shield`,
+  //    `Secrets of Takwin`, `Cadre of Flesh` + BLAST Hag-first ordering)
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_hit_swap") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const slotIndex = Number(payload.slotIndex ?? 0);
+    const fin = payload.fin as DeferredCombatFinalizationContext;
+    const hitSlots = (payload.hitSlots as PreComputedCombatHitSlot[]).map((s) => ({
+      ...s,
+    }));
+    const blastOutcome = (payload.blastOutcome as ResolvedBlastOutcome | null) ?? null;
+    const step1BadgeKind = payload.step1BadgeKind as PendingCombatPreInjuryPayload["step1BadgeKind"];
+    const step1SummaryText = String(payload.step1SummaryText ?? "");
+    const botScatterVisual = (payload.botScatterVisual as TransientBotScatterVisual | null) ?? null;
+    const step2Overrides = (payload.step2Overrides as Record<string, unknown> | null) ?? undefined;
+    const candidates = (payload.candidates as HitSwapCandidate[]) ?? [];
+
+    const action = collectActionFromState(draft, input.ruleset, fin);
+    if (!action || slotIndex < 0 || slotIndex >= hitSlots.length) {
+      return {
+        ok: false,
+        reason: "Hit-Swap target slot no longer available.",
+        state: input.state,
+        stage: "done",
+        toastMessage: "Hit-Swap slot unavailable.",
+        toastTone: "error",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    const slot = hitSlots[slotIndex];
+    const origProf = findUnitProfile(draft, slot.unitId);
+    let swapPrefix = "";
+
+    if (input.optionId.startsWith("redirect:")) {
+      const protectorId = input.optionId.slice("redirect:".length);
+      const cand = candidates.find((c) => c.protectorId === protectorId);
+      const protProf = findUnitProfile(draft, protectorId);
+      const protState = protProf ? draft.units[protProf.id] : undefined;
+      if (cand && protProf && protState && !isUnitNonBlocking(protState, input.ruleset.statusFlags)) {
+        const origCode = origProf?.code ?? slot.unitId;
+        slot.unitId = protProf.id;
+        slot.isFriendlySplash = protProf.side === fin.attackerSide;
+        slot.hitSwapChecked = true;
+        slot.hitSwapNote = `${cand.ruleLabel}: hit redirected from [${origCode}] to [${protProf.code}]`;
+        if (fin.effectiveTargetUnitId === origProf?.id) {
+          fin.effectiveTargetUnitId = protProf.id;
+        }
+        swapPrefix = `${cand.calloutText} ([${origCode}] → [${protProf.code}]) • `;
+
+        // Special BLAST + Cadre of Flesh sequential resolution (Great Hunger p. 12):
+        // If the chosen Ravenous was ALSO caught in the same BLAST in another slot,
+        // resolve the redirected Matagot Hag hit FIRST so that if the Ravenous goes OoA,
+        // its own blast hit is skipped; if it survives, its own blast hit still resolves!
+        const duplicateLaterIdx = blastOutcome
+          ? hitSlots.findIndex((s, idx) => idx !== slotIndex && s.unitId === protProf.id)
+          : -1;
+        if (duplicateLaterIdx >= 0) {
+          const singleStep1: PreComputedCombatStep1 = {
+            actionRoll: {
+              outcome: fin.actionOutcome,
+              isHit: fin.actionOutcome !== "FAIL" && fin.actionOutcome !== "FUMBLE",
+              isCrit: fin.actionOutcome === "CRITICAL",
+              isFumbleSelfHit: fin.actionOutcome === "FUMBLE",
+              endsActivationOnRiskyFail: fin.endsAttackerActivationOnRiskyFail,
+              poolSummary: fin.actionPoolSummary,
+              allDice: fin.actionAllDice,
+              keptSum: fin.actionKeptSum,
+            },
+            meleeRedirect: fin.meleeRedirect,
+            effectiveTargetUnitId: protProf.id,
+            blastOutcome,
+            hitSlots: [slot],
+            consumesCharmOfAcedia: false,
+            consumesTaediumRisky: false,
+          };
+          const firstPlan = executeCombatSubAttack({
+            state: draft,
+            ruleset: input.ruleset,
+            attackerId: fin.attackerId,
+            action,
+            targetUnitId: protProf.id,
+            targetPoint: fin.targetPoint,
+            toggles: fin.toggles,
+            preComputedStep1: singleStep1,
+            perTargetDecisions:
+              step2Overrides?.manualInjuryDice &&
+              (step2Overrides.manualInjuryDice as readonly number[]).length > 0
+                ? {
+                    [protProf.id]: {
+                      manualInjuryDice: step2Overrides.manualInjuryDice as readonly number[],
+                    },
+                  }
+                : undefined,
+            subAttackIndex: fin.subAttackIndex,
+            subAttackTotal: fin.subAttackTotal,
+            rng,
+          });
+          if (firstPlan.legal) {
+            for (const d of firstPlan.unitDeltas) {
+              applyDraftUnitDelta(draft, input.ruleset, d, fin.attackerId);
+            }
+            if (firstPlan.rollLogEntries.length > 0) {
+              draft.rollLog = [...firstPlan.rollLogEntries, ...draft.rollLog].slice(0, 30);
+            }
+            draft.combatLog = [firstPlan.combatLogEntry, ...(draft.combatLog ?? [])].slice(0, 40);
+          }
+          // Remove resolved Hag slot and filter out any later slot whose model is now OoA
+          const remainingSlots = hitSlots.filter((s, idx) => {
+            if (idx === slotIndex) return false;
+            const u = draft.units[s.unitId];
+            return Boolean(u && !isUnitNonBlocking(u, input.ruleset.statusFlags));
+          });
+          if (remainingSlots.length === 0) {
+            const finalRes = finalizeDeferredCombatSubAttack({
+              draft,
+              ruleset: input.ruleset,
+              fin,
+              attackerSelfIncapacitated: false,
+              bloodMagicCastSpent: false,
+              hitTargetIds: [protProf.id],
+            });
+            return {
+              ok: true,
+              state: draft,
+              stage: "done",
+              toastMessage: `${swapPrefix}${firstPlan.combatLogEntry.targets[0]?.outcomeLabel ?? "Resolved"} (remaining blast hits skipped — [${protProf.code}] OoA)`,
+              toastTone: "success",
+              nextSubAttackRecommended: finalRes.nextSubAttackRecommended,
+              subAttackIndex: fin.subAttackIndex,
+              subAttackTotal: fin.subAttackTotal,
+              endedAttackerActivation: finalRes.endedAttackerActivation,
+              committedLogEntry: firstPlan.combatLogEntry,
+            };
+          }
+          const nextRes = enterOrDrainPreInjuryStep({
+            draft,
+            ruleset: input.ruleset,
+            action,
+            fin,
+            hitSlots: remainingSlots,
+            blastOutcome,
+            step1BadgeKind,
+            step1SummaryText,
+            botScatterVisual,
+            step2Overrides: step2Overrides as Parameters<typeof enterOrDrainPreInjuryStep>[0]["step2Overrides"],
+            autoDrainSteps: input.autoDrainSteps,
+            rng,
+          });
+          return {
+            ...nextRes,
+            toastMessage: `${swapPrefix}${firstPlan.combatLogEntry.targets[0]?.outcomeLabel ?? "Resolved"} • ${nextRes.toastMessage}`,
+          };
+        }
+      } else {
+        slot.hitSwapChecked = true;
+      }
+    } else {
+      slot.hitSwapChecked = true;
+    }
+
+    const continued = enterOrDrainPreInjuryStep({
+      draft,
+      ruleset: input.ruleset,
+      action,
+      fin,
+      hitSlots,
+      blastOutcome,
+      step1BadgeKind,
+      step1SummaryText,
+      botScatterVisual,
+      step2Overrides: step2Overrides as Parameters<typeof enterOrDrainPreInjuryStep>[0]["step2Overrides"],
+      autoDrainSteps: input.autoDrainSteps,
+      rng,
+    });
+    return {
+      ...continued,
+      toastMessage: swapPrefix
+        ? `${swapPrefix}${continued.toastMessage}`
+        : continued.toastMessage,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. `Blessed Icon` / `Unholy Trinket` *Talisman* on Risky Combat Failure
+  // -------------------------------------------------------------------------
+  if (ctxKind === "combat_talisman") {
+    popInterruptFrame(draft, { recordDedup: true });
+    const fin = payload.fin as DeferredCombatFinalizationContext;
+    const talisman = payload.talisman as UnspentTalismanSpec;
+    const atkProf = findUnitProfile(draft, fin.attackerId);
+    const atkState = draft.units[fin.attackerId];
+
+    if (input.optionId === "use_talisman" && atkState && talisman) {
+      if (!atkState.flags.includes(talisman.spentFlag)) {
+        atkState.flags.push(talisman.spentFlag);
+      }
+      return {
+        ok: true,
+        state: draft,
+        stage: "done",
+        toastMessage: `✨ [${atkProf?.code ?? fin.attackerId}] used ${talisman.label} — roll stays Failure, Activation continues!`,
+        toastTone: "success",
+        nextSubAttackRecommended: false,
+        subAttackIndex: fin.subAttackIndex,
+        subAttackTotal: fin.subAttackTotal,
+        endedAttackerActivation: false,
+      };
+    }
+
+    const finalRes = finalizeDeferredCombatSubAttack({
+      draft,
+      ruleset: input.ruleset,
+      fin,
+      attackerSelfIncapacitated: false,
+      bloodMagicCastSpent: false,
+      skipTalismanPrompt: true,
+    });
+    return {
+      ok: true,
+      state: draft,
+      stage: "done",
+      toastMessage: `[${atkProf?.code ?? fin.attackerId}] declined ${talisman?.label ?? "Talisman"} — Activation ended.`,
+      toastTone: "warn",
+      nextSubAttackRecommended: false,
+      subAttackIndex: fin.subAttackIndex,
+      subAttackTotal: fin.subAttackTotal,
+      endedAttackerActivation: finalRes.endedAttackerActivation,
+    };
+  }
+
+  return {
+    ok: false,
+    reason: `Unsupported combat interrupt context: ${ctxKind}`,
+    state: input.state,
+    stage: "done",
+    toastMessage: "Unsupported combat interrupt.",
+    toastTone: "error",
+    nextSubAttackRecommended: false,
+    subAttackIndex: 1,
+    subAttackTotal: 1,
+    endedAttackerActivation: false,
+  };
+}
+
 /**
- * Deterministically drains any active `combat_scatter`, `combat_pre_injury`, or
- * `combat_post_damage` reaction (used by `BenchTourBar` Beat-1 Space auto-execution).
+ * Deterministically drains any active `combat_scatter`, `combat_pre_injury`,
+ * `combat_ledge_fall`, `combat_post_damage`, or combat-owned `interruptStack`
+ * reaction (used by `BenchTourBar` Beat-1 Space auto-execution).
  */
 export function drainPendingMultiStepCombat(
   state: MatchState,
@@ -5224,7 +6547,28 @@ export function drainPendingMultiStepCombat(
   rng?: () => number
 ): MatchState {
   let cur = state;
-  for (let guard = 0; guard < 6; guard++) {
+  for (let guard = 0; guard < 12; guard++) {
+    const topInt = peekInterruptFrame(cur);
+    if (topInt && isCombatOwnedInterruptFrame(topInt)) {
+      const defaultOpt =
+        topInt.options.find((o) => o.id === "roll_shield")?.id ??
+        topInt.options.find((o) => o.id === "keep_target")?.id ??
+        topInt.options.find((o) => o.id === "keep_failure")?.id ??
+        topInt.options.find((o) => o.id === "let_end")?.id ??
+        topInt.options[0]?.id ??
+        "";
+      const res = resolveCombatInterruptFrame({
+        state: cur,
+        ruleset,
+        frameId: topInt.frameId,
+        optionId: defaultOpt,
+        autoDrainSteps: true,
+        rng,
+      });
+      if (!res.ok) break;
+      cur = res.state;
+      continue;
+    }
     const sc = getPendingCombatScatter(cur);
     if (sc) {
       const res = resolveMultiStepCombatScatter({

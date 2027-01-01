@@ -137,6 +137,10 @@ export function getAwaitingSide(
   state: MatchState,
   ruleset?: RulesetConstants
 ): Side | null {
+  if (state.interruptStack && state.interruptStack.length > 0) {
+    const top = state.interruptStack[state.interruptStack.length - 1];
+    if (top) return top.controllerSide;
+  }
   if (state.pendingReaction) {
     return state.pendingReaction.awaitingSide;
   }
@@ -2755,6 +2759,13 @@ export function sanitizeLedgeDropOffLanding(input: {
   };
 }
 
+export type StraightLineHaltCause =
+  | "terrain"
+  | "unit"
+  | "board_edge"
+  | "engagement"
+  | null;
+
 export interface StraightLineDisplacementResult {
   x: number;
   y: number;
@@ -2764,6 +2775,8 @@ export interface StraightLineDisplacementResult {
   maxSingleDropInches: number;
   totalDropFromPeakInches: number;
   haltedByObstacle: boolean;
+  haltedBy?: StraightLineHaltCause;
+  haltingTerrainLabel?: string | null;
 }
 
 /**
@@ -2799,6 +2812,8 @@ export function resolveSafeStraightLineDisplacement(input: {
   moverSide?: Side;
   /** Optional custom enemy engagement buffer in inches (defaults to `movementRules.meleeRangeInches ?? 1.0`). */
   enemyEngagementBufferInches?: number;
+  /** Optional minimum terrain obstacle height above current floor that halts displacement (e.g. `0.5"` for bull-rush slams). */
+  stopTerrainMinHeightInches?: number;
 }): StraightLineDisplacementResult {
   const {
     start,
@@ -2815,11 +2830,17 @@ export function resolveSafeStraightLineDisplacement(input: {
     forbidEnemyEngagementZone = false,
     moverSide,
     enemyEngagementBufferInches,
+    stopTerrainMinHeightInches,
   } = input;
   const trenchTag = movementRules.trenchTag || "trench";
   const impassableTag = movementRules.impassableTag || "impassable";
   const slopeTags = movementRules.slopeTags ?? ["slope", "ramp"];
   const freeStep = movementRules.freeStepUpMaxInches ?? 1.0;
+  const effectiveUpwardStopThreshold =
+    typeof stopTerrainMinHeightInches === "number" &&
+    Number.isFinite(stopTerrainMinHeightInches)
+      ? Math.min(freeStep, stopTerrainMinHeightInches)
+      : freeStep;
   const meleeBuffer =
     enemyEngagementBufferInches ?? movementRules.meleeRangeInches ?? 1.0;
   const minSupportRatio = Math.max(
@@ -2939,7 +2960,10 @@ export function resolveSafeStraightLineDisplacement(input: {
     return { violated: false, nextEngagedGaps: nextGaps };
   };
 
-  const overlapsImpassableOrBarrier = (pt: Point2D, zVal: number): boolean => {
+  const findBlockingImpassableOrBarrier = (
+    pt: Point2D,
+    zVal: number
+  ): TerrainPiece | null => {
     const fp = { center: pt, rot, base };
     for (const piece of terrain) {
       if (piece.points.length < 3) continue;
@@ -2956,20 +2980,41 @@ export function resolveSafeStraightLineDisplacement(input: {
       const isBar =
         isNonStandableBarrierPiece(piece) &&
         doesPieceSolidMassOverlapUnitZ(piece, zVal, effHeight);
-      if (!isImp && !isBar) continue;
+      const isLowStopTerrain =
+        typeof stopTerrainMinHeightInches === "number" &&
+        Number.isFinite(stopTerrainMinHeightInches) &&
+        Math.max(piece.blockingZ, piece.floorZ) - zVal >
+          stopTerrainMinHeightInches + 1e-4 &&
+        (piece.blockingZ - piece.floorZ > stopTerrainMinHeightInches + 1e-4 ||
+          piece.floorZ - zVal > stopTerrainMinHeightInches + 1e-4) &&
+        !isSlopePiece(piece);
+      if (!isImp && !isBar && !isLowStopTerrain) continue;
       if (
         pointInPolygon(pt, piece.points) ||
         areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
       ) {
-        return true;
+        // Ignore the piece the unit is already standing on top of when checking low-stop terrain
+        if (
+          isLowStopTerrain &&
+          !isImp &&
+          !isBar &&
+          piece.floorZ <= zVal + 1e-3 &&
+          piece.blockingZ <= zVal + stopTerrainMinHeightInches! + 1e-4
+        ) {
+          continue;
+        }
+        return piece;
       }
     }
-    return false;
+    return null;
   };
 
+  const overlapsImpassableOrBarrier = (pt: Point2D, zVal: number): boolean =>
+    findBlockingImpassableOrBarrier(pt, zVal) !== null;
+
   // Evaluates whether stepping from `(curZ, curRampId)` to `pt` is legally traversable
-  // and returns `{ ok, nextZ, nextRampId, nextExiting, nextEngagedGaps }` without ever
-  // tunneling across sheer walls, ladders, open_trench walls, or tall ramp side cheeks.
+  // and returns `{ ok, nextZ, nextRampId, nextExiting, nextEngagedGaps, haltCause, haltTerrainLabel }`
+  // without ever tunneling across sheer walls, ladders, open_trench walls, or tall ramp side cheeks.
   const evaluateSweepStep = (
     pt: Point2D,
     curZ: number,
@@ -2982,16 +3027,23 @@ export function resolveSafeStraightLineDisplacement(input: {
     nextRampId: string | null;
     nextExiting: Set<string>;
     nextEngagedGaps: Map<string, number>;
+    haltCause: StraightLineHaltCause;
+    haltTerrainLabel: string | null;
   } => {
-    const failRes = () => ({
+    const failRes = (
+      haltCause: StraightLineHaltCause = "terrain",
+      haltTerrainLabel: string | null = null
+    ) => ({
       ok: false,
       nextZ: curZ,
       nextRampId: curRampId,
       nextExiting: new Set(exitingHighPieces),
       nextEngagedGaps: new Map(engagedGaps),
+      haltCause,
+      haltTerrainLabel,
     });
 
-    if (!isInsideBoard(pt)) return failRes();
+    if (!isInsideBoard(pt)) return failRes("board_edge", null);
 
     const stackedFloors = getStackedWalkableFloorsAtPoint(
       pt,
@@ -3050,24 +3102,28 @@ export function resolveSafeStraightLineDisplacement(input: {
       }
     }
 
-    // Block EVERY discrete upward elevation step `ΔZ > +1.0"` when `!allowUpwardClimb`
+    // Block EVERY discrete upward elevation step `ΔZ > effectiveUpwardStopThreshold` when `!allowUpwardClimb`
     // (including open_trench walls, +3" ledges, and 🪜 LADDER / climbable faces!)
     const deltaZ = nextZ - curZ;
-    if (!allowUpwardClimb && deltaZ > freeStep + 1e-4) {
-      return failRes();
+    if (!allowUpwardClimb && deltaZ > effectiveUpwardStopThreshold + 1e-4) {
+      return failRes("terrain", candTop?.label ?? "Elevated Terrain");
     }
 
     // Block downward drops `ΔZ < -1.0"` when `allowDownwardDrop === false`
     if (!allowDownwardDrop && deltaZ < -freeStep - 1e-4) {
-      return failRes();
+      return failRes("terrain", candTop?.label ?? "Ledge");
     }
 
     // Check impassable / non-standable barriers at both transition elevations
-    if (
-      overlapsImpassableOrBarrier(pt, curZ) ||
-      (Math.abs(nextZ - curZ) > 1e-3 && overlapsImpassableOrBarrier(pt, nextZ))
-    ) {
-      return failRes();
+    const blockingTerrainCur = findBlockingImpassableOrBarrier(pt, curZ);
+    if (blockingTerrainCur) {
+      return failRes("terrain", blockingTerrainCur.label);
+    }
+    if (Math.abs(nextZ - curZ) > 1e-3) {
+      const blockingTerrainNext = findBlockingImpassableOrBarrier(pt, nextZ);
+      if (blockingTerrainNext) {
+        return failRes("terrain", blockingTerrainNext.label);
+      }
     }
 
     // Track elevated decks being exited during a downward drop so the base's trailing
@@ -3165,7 +3221,7 @@ export function resolveSafeStraightLineDisplacement(input: {
         }
 
         const pieceRise = piece.floorZ - effectiveFloorForClearance;
-        if (pieceRise <= freeStep + 1e-4) continue;
+        if (pieceRise <= effectiveUpwardStopThreshold + 1e-4) continue;
 
         // If the unit is already ascending a continuous open_slope ramp whose crest docks flush
         // to this piece, allow leading rim overhang onto the crest while climbing upslope.
@@ -3190,20 +3246,20 @@ export function resolveSafeStraightLineDisplacement(input: {
           pointInPolygon(pt, piece.points) ||
           areBaseAndPolygonOverlapping2D(fp, piece.points, 1e-3)
         ) {
-          return failRes();
+          return failRes("terrain", piece.label);
         }
       }
     }
 
     // Check unit base collisions at nextZ
     if (overlapsUnitBlocker(pt, nextZ)) {
-      return failRes();
+      return failRes("unit", null);
     }
 
     // Check enemy 1.0" engagement zone prohibition
     const engCheck = violatesEnemyEngagementZone(pt, nextZ, engagedGaps);
     if (engCheck.violated) {
-      return failRes();
+      return failRes("engagement", null);
     }
 
     return {
@@ -3212,6 +3268,8 @@ export function resolveSafeStraightLineDisplacement(input: {
       nextRampId,
       nextExiting,
       nextEngagedGaps: engCheck.nextEngagedGaps,
+      haltCause: null,
+      haltTerrainLabel: null,
     };
   };
 
@@ -3294,6 +3352,8 @@ export function resolveSafeStraightLineDisplacement(input: {
   const stepInches = 0.05;
   const totalSteps = Math.max(1, Math.ceil(maxDist / stepInches));
   let haltedByObstacle = false;
+  let haltedBy: StraightLineHaltCause = null;
+  let haltingTerrainLabel: string | null = null;
   let lastValidD = 0;
   let lastValidZ = curZ;
   let lastValidRampId = curRampId;
@@ -3315,6 +3375,8 @@ export function resolveSafeStraightLineDisplacement(input: {
     );
     if (!res.ok) {
       haltedByObstacle = true;
+      haltedBy = res.haltCause;
+      haltingTerrainLabel = res.haltTerrainLabel;
       // Bisect between `lastValidD` and `d` to halt `0.00"` flush against the obstacle face
       let lo = lastValidD;
       let hi = d;
@@ -3420,6 +3482,8 @@ export function resolveSafeStraightLineDisplacement(input: {
     maxSingleDropInches: finalMaxDrop,
     totalDropFromPeakInches,
     haltedByObstacle,
+    haltedBy,
+    haltingTerrainLabel,
   };
 }
 
@@ -5849,6 +5913,7 @@ export interface ResolveSideMoraleInput {
     | "great_banner_pass"
     | "great_banner_flee";
   manualDice?: readonly number[];
+  fixedDieValues?: readonly number[];
   diceModOverride?: number;
 }
 
@@ -6023,6 +6088,7 @@ export function resolveSideMoraleCheck(
       rulesetDice: ruleset.dice,
       mode: "action",
       diceMod,
+      fixedDieValues: input.fixedDieValues,
       turn: draft.turn,
       actorLabel: `${draft.rosters[side].name} (Morale Check)`,
       rng,

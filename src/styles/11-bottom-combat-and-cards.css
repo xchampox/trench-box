@@ -1267,3 +1267,115 @@
   min-width: 0;
   font-size: 10.5px;
 }
+
+/* M8B.1 Priority-0 Controller-Scoped Interrupt Bar & Inline Silver 6 Chip */
+.cbt-interrupt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.cbt-interrupt-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cbt-interrupt-side-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.cbt-interrupt-side-badge.is-south {
+  background: var(--status-info-bg, rgba(30, 58, 138, 0.42));
+  border: 1px solid var(--status-info-border, rgba(96, 165, 250, 0.72));
+  color: var(--status-info-text, #bfdbfe);
+}
+
+.cbt-interrupt-side-badge.is-north {
+  background: var(--status-warn-bg, rgba(120, 53, 15, 0.45));
+  border: 1px solid var(--status-warn-border, rgba(251, 191, 36, 0.75));
+  color: var(--status-warn-text, #fde68a);
+}
+
+.cbt-interrupt-title {
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.cbt-interrupt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.cbt-interrupt-summary {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+
+.cbt-int-evade-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #e2e8f0;
+  align-self: flex-start;
+}
+
+.cbt-int-evade-pill.is-valid {
+  background: var(--status-good-bg, rgba(6, 78, 59, 0.42));
+  border-color: var(--status-good-border, rgba(52, 211, 153, 0.72));
+  color: var(--status-good-text, #a7f3d0);
+}
+
+.cbt-int-evade-pill.is-invalid {
+  background: var(--status-bad-bg, rgba(127, 29, 29, 0.42));
+  border-color: var(--status-bad-border, rgba(248, 113, 113, 0.72));
+  color: var(--status-bad-text, #fecaca);
+}
+
+.cbt-int-contest-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cbt-interrupt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cbt-silver-chip {
+  border-color: rgba(212, 168, 67, 0.55);
+  color: #fde68a;
+}
+
+.cbt-silver-chip.is-active,
+.cbt-silver-chip.active {
+  background: rgba(212, 168, 67, 0.28);
+  border-color: rgba(251, 191, 36, 0.9);
+  color: #fef3c7;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+}

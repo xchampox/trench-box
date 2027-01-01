@@ -63,14 +63,11 @@ export const NEW_ANTIOCH_FACTION_IDS = {
  * - Wear and Tear (`rl_wearandtear`, `ab_wearandtear`)
  * - Grenade Harness (`ab_grenadeharness`)
  * - Mercy Dog (`ab_mercydog`, `up_mercydog`)
- * - SKIRMISHER-dependent (`eq_bloodcloak`, `ab_fianna`, `up_fianna`, `rl_fianna`, `rl_looseformation`)
- * - Simultaneous dual-unit FIRETEAM / joint-activation rules queued for v0.2
- *   (`rl_newantiochfireteams`, `rl_expertfireteams`, `ab_loyalhound`, `up_loyalhound`;
- *   `rl_concentratedattack` 3-Blood Bloodbath payoff stays active & scripted)
  * ========================================================================== */
 
 export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   // Equipment & Relics
+  "eq_bloodcloak",
   "eq_engineerbodyarmour",
   "eq_holysmoke",
   "eq_tanksplittersword",
@@ -112,6 +109,10 @@ export const NEW_ANTIOCH_SCRIPTED_IDS: readonly string[] = [
   "ab_blessedpsalm",
   "ab_ariseandbehealed",
   "ab_ariseandbehealedaction",
+  "ab_fianna",
+  "up_fianna",
+  "rl_fianna",
+  "rl_looseformation",
   "ab_berserker",
   "up_berserker",
   "ab_awayserpentsaction",
